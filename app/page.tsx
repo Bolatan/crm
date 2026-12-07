@@ -115,12 +115,12 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button>
-          <Plus className="h-4 w-4 mr-1.5" /> Add Lead
+          <Plus className="h-4 w-4 mr-1.5" /> Add Prospect
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>New lead</DialogTitle>
+          <DialogTitle>New prospect</DialogTitle>
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="grid gap-1.5">
@@ -167,13 +167,13 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
               </Select>
             </div>
             <div className="grid gap-1.5">
-              <Label>Est. value ($)</Label>
+              <Label>Estimated property value (₦)</Label>
               <Input
                 type="number"
                 min="0"
                 value={form.value}
                 onChange={(e) => setForm({ ...form, value: e.target.value })}
-                placeholder="500"
+                placeholder="50000000"
               />
             </div>
           </div>
@@ -200,7 +200,7 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
             Cancel
           </Button>
           <Button onClick={submit} disabled={saving || !form.name.trim()}>
-            {saving ? 'Saving…' : 'Add lead'}
+            {saving ? 'Saving…' : 'Add prospect'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -290,8 +290,8 @@ export default function Dashboard() {
               <Users className="h-5 w-5 text-white" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-semibold text-lg leading-tight">LeadCRM</h1>
-              <p className="text-xs text-slate-500 leading-tight">Lead capture & pipeline</p>
+              <h1 className="font-semibold text-lg leading-tight">OIK Investments</h1>
+              <p className="text-xs text-slate-500 leading-tight">Real Estate Sales CRM</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -308,7 +308,7 @@ export default function Dashboard() {
           <Card>
             <CardHeader className="pb-1 pt-4 px-4">
               <CardTitle className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
-                <Users className="h-3.5 w-3.5" /> Total leads
+                <Users className="h-3.5 w-3.5" /> Total prospects
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
@@ -318,7 +318,7 @@ export default function Dashboard() {
           <Card>
             <CardHeader className="pb-1 pt-4 px-4">
               <CardTitle className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
-                <TrendingUp className="h-3.5 w-3.5" /> In pipeline
+                <TrendingUp className="h-3.5 w-3.5" /> Active opportunities
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
@@ -328,19 +328,19 @@ export default function Dashboard() {
           <Card>
             <CardHeader className="pb-1 pt-4 px-4">
               <CardTitle className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
-                <DollarSign className="h-3.5 w-3.5" /> Pipeline value
+                <DollarSign className="h-3.5 w-3.5" /> Pipeline value (NGN)
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
               <p className="text-2xl font-semibold">
-                ${stats.value.toLocaleString()}
+                ₦{stats.value.toLocaleString('en-NG')}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader className="pb-1 pt-4 px-4">
               <CardTitle className="text-xs font-medium text-slate-500 flex items-center gap-1.5">
-                <TrendingUp className="h-3.5 w-3.5" /> Win rate
+                <TrendingUp className="h-3.5 w-3.5" /> Conversion rate
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
@@ -355,7 +355,7 @@ export default function Dashboard() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, email, campaign…"
+              placeholder="Search prospect, email, phone or campaign…"
               className="pl-8 bg-white"
             />
           </div>
@@ -382,7 +382,7 @@ export default function Dashboard() {
           <Card className="border-dashed">
             <CardContent className="py-12 text-center text-slate-500">
               <UserPlus className="h-8 w-8 mx-auto mb-3 text-slate-300" />
-              <p className="font-medium text-slate-700">No leads yet</p>
+              <p className="font-medium text-slate-700">No prospects yet</p>
               <p className="text-sm mt-1">
                 Leads captured from your ads and forms will appear here. Share your
                 capture form or point an ad webhook at the capture endpoint.
@@ -429,7 +429,7 @@ export default function Dashboard() {
                       {lead.phone && <span>{lead.phone}</span>}
                       {lead.value != null && Number(lead.value) > 0 && (
                         <span className="text-emerald-600 font-medium">
-                          ${Number(lead.value).toLocaleString()}
+                          ₦{Number(lead.value).toLocaleString('en-NG')}
                         </span>
                       )}
                       {lead.form_name && (
@@ -479,9 +479,9 @@ export default function Dashboard() {
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete this lead?</AlertDialogTitle>
+            <AlertDialogTitle>Delete this prospect?</AlertDialogTitle>
             <AlertDialogDescription>
-              {deleting?.name} will be permanently removed from your pipeline.
+              {deleting?.name} will be permanently removed from your prospect pipeline.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

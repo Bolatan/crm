@@ -5,8 +5,8 @@ import { Inter } from 'next/font/google';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'LeadCRM — Lead Capture & Pipeline',
-  description: 'Capture leads from Facebook, Instagram, TikTok and Google ads and manage your pipeline.',
+  title: 'OIK Investments | Real Estate CRM',
+  description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
   openGraph: {
     images: [
       {
