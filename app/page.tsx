@@ -575,6 +575,14 @@ export default function Dashboard() {
                           {lead.campaign}
                         </span>
                       )}
+                      {typeof lead.score === 'number' && lead.score > 0 && (
+                        <Badge variant="outline" className="text-[11px]">Score {lead.score}</Badge>
+                      )}
+                      {lead.owner && (
+                        <span className="text-xs text-slate-500">
+                          Owner: {typeof lead.owner === 'string' ? 'Assigned' : lead.owner.name}
+                        </span>
+                      )}
                       {Boolean(lead.conversation_ids?.length) && (
                         <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[11px] gap-1">
                           <MessageCircle className="h-3 w-3" /> Conversation
