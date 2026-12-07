@@ -9,12 +9,10 @@ import LeadActivity from '../models/LeadActivity.js';
 import CRMRecord from '../models/CRMRecord.js';
 import { requireRole } from '../middleware/session.js';
 import { findDuplicate } from '../services/duplicates.js';
-import { normaliseEmail, normalisePhone } from '../services/normalize.js';
 
 const router = Router();
 router.use(async (_req, _res, next) => { try { await connectDB(); next(); } catch (error) { next(error); } });
 const objectId = (v) => mongoose.isValidObjectId(v);
-const cleanName = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').replace(/(^|[\s'-])([a-z])/g, (_, p, c) => p + c.toUpperCase());
 const idParam = (req, res, next) => objectId(req.params.id) ? next() : res.status(400).json({ error: 'Invalid lead id' });
 const writeActivity = (lead, actor, type, details = {}) =>
   LeadActivity.create({ lead: lead._id, actor: actor?.id ?? null, type, details });
@@ -75,6 +73,18 @@ async function chooseOwner(lead, strategy = 'round_robin', exclude = []) {
 router.get('/assignees', async (_req, res) => {
   const users = await User.find({ active: true }).select('name email role territories languages available').sort({ name: 1 }).lean();
   res.json({ users });
+});
+
+router.get('/notifications', async (req, res) => {
+  const alerts = await Alert.find({ userId: req.user.id }).sort({ createdAt: -1 }).limit(100);
+  res.json({ alerts });
+});
+
+router.patch('/notifications/:alertId/acknowledge', async (req, res) => {
+  if (!objectId(req.params.alertId)) return res.status(400).json({ error: 'Invalid notification id' });
+  const alert = await Alert.findOneAndUpdate({ _id: req.params.alertId, userId: req.user.id }, { $set: { acknowledged: true, acknowledgedAt: new Date(), acknowledgedBy: req.user.id } }, { new: true });
+  if (!alert) return res.status(404).json({ error: 'Notification not found' });
+  res.json({ alert });
 });
 
 router.get('/views', async (req, res) => {
@@ -168,9 +178,19 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
+        target.email = target.email || lead.email;
+        target.phone = target.phone || lead.phone;
+        target.company = target.company || lead.company;
+        target.normalised_email = target.normalised_email || lead.normalised_email;
+        target.normalised_phone = target.normalised_phone || lead.normalised_phone;
+        target.message = target.message || lead.message;
+        target.notes = [target.notes, lead.notes].filter(Boolean).join('\n\n--- Merged lead notes ---\n\n') || null;
+        target.tags = [...new Set([...(target.tags ?? []), ...(lead.tags ?? [])])];
+        target.conversation_ids = [...new Set([...(target.conversation_ids ?? []).map(String), ...(lead.conversation_ids ?? []).map(String)])];
+        target.is_duplicate = false;
+        await target.save({ session });
         await LeadActivity.updateMany({ lead: lead._id }, { $set: { lead: target._id } }, { session });
-        await LeadActivity.create([{ lead: target._id, actor: req.user.id, type: 'duplicate_merged', details: { mergedLeadId: lead.id, mergedName: lead.name } }], { session });
-        await Lead.updateOne({ _id: target._id }, { $set: { is_duplicate: false }, $addToSet: { conversation_ids: { $each: lead.conversation_ids ?? [] } } }, { session });
+        await LeadActivity.create([{ lead: target._id, actor: req.user.id, type: 'duplicate_merged', details: { mergedLeadId: lead.id, mergedName: lead.name, source: lead.source, campaign: lead.campaign, sourceMeta: lead.source_meta, createdAt: lead.created_at } }], { session });
         await Lead.deleteOne({ _id: lead._id }, { session });
       });
     } finally { await session.endSession(); }
