@@ -78,6 +78,7 @@ export interface Lead {
   consent_captured_at: string | null;
   consent_source: string | null;
   is_duplicate: boolean;
+  duplicate_resolution?: 'pending' | 'linked' | 'dismissed' | null;
   duplicate_of: string | null;
   normalised_email: string | null;
   normalised_phone: string | null;
