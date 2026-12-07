@@ -79,6 +79,7 @@ const schema = new Schema(
     duplicate_resolution: { type: String, enum: ['pending', 'linked', 'merged', 'dismissed', null], default: null },
     normalised_email: String,
     normalised_phone: String,
+    validation_flags: [{ type: String }],
 
     // First-response SLA.
     first_contacted_at: Date,
