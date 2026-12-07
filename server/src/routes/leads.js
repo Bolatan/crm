@@ -90,7 +90,7 @@ router.post('/', async (req, res) => {
   const validation_flags = [];
   if (email && !normalised_email) validation_flags.push('invalid_email');
   if (d.phone && !normalised_phone) validation_flags.push('invalid_phone');
-  const duplicate = await findDuplicate({ email: normalised_email, phone: normalised_phone });
+  const duplicate = await findDuplicate({ email: normalised_email, phone: normalised_phone, name: titleCase(d.name), company: d.company ? titleCase(d.company) : null, includeNameCompany: true });
   const now = new Date();
   const lead = await Lead.create({
     ...d,
