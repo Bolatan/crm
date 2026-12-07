@@ -7,6 +7,7 @@ import User from '../models/User.js';
 import Alert from '../models/Alert.js';
 import LeadActivity from '../models/LeadActivity.js';
 import CRMRecord from '../models/CRMRecord.js';
+import Conversation from '../models/Conversation.js';
 import { requireRole } from '../middleware/session.js';
 import { findDuplicate } from '../services/duplicates.js';
 
@@ -200,9 +201,11 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
         target.notes = [target.notes, lead.notes].filter(Boolean).join('\n\n--- Merged lead notes ---\n\n') || null;
         target.tags = [...new Set([...(target.tags ?? []), ...(lead.tags ?? [])])];
         target.conversation_ids = [...new Set([...(target.conversation_ids ?? []).map(String), ...(lead.conversation_ids ?? []).map(String)])];
+        target.primary_conversation_id = target.primary_conversation_id || lead.primary_conversation_id;
         target.is_duplicate = false;
         await target.save({ session });
         await LeadActivity.updateMany({ lead: lead._id }, { $set: { lead: target._id } }, { session });
+        await Conversation.updateMany({ leadId: lead._id }, { $set: { leadId: target._id } }, { session });
         await LeadActivity.create([{ lead: target._id, actor: req.user.id, type: 'duplicate_merged', details: { mergedLeadId: lead.id, mergedName: lead.name, source: lead.source, campaign: lead.campaign, sourceMeta: lead.source_meta, createdAt: lead.created_at } }], { session });
         await Lead.deleteOne({ _id: lead._id }, { session });
       });
@@ -236,6 +239,8 @@ router.post('/:id/convert', idParam, async (req, res) => {
   const records = await CRMRecord.create(docs);
   lead.status = 'converted';
   lead.converted_at = new Date();
+  lead.first_response_at = lead.first_response_at || new Date();
+  lead.first_contacted_at = lead.first_contacted_at || new Date();
   lead.conversion = { recordIds: records.map((r) => r.id), convertedBy: req.user.id };
   await lead.save();
   await writeActivity(lead, req.user, 'converted', { recordIds: records.map((r) => r.id), source: snapshot });
