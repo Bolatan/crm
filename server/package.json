@@ -1,0 +1,19 @@
+{
+  "name": "crm-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file=.env src/dev.js",
+    "start": "node --env-file=.env src/dev.js",
+    "indexes": "node --env-file=.env src/scripts/sync-indexes.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "mongoose": "^8.24.12",
+    "zod": "^4.6.7"
+  }
+}
