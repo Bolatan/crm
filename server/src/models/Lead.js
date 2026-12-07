@@ -17,6 +17,6 @@ const schema = new Schema({
  ingestion_error:String,raw_payload:{type:Schema.Types.Mixed,select:false},source_meta:Schema.Types.Mixed
 },{timestamps:{createdAt:'created_at',updatedAt:'updated_at'}});
 schema.index({platform:1,platform_lead_id:1},{unique:true,partialFilterExpression:{platform_lead_id:{$type:'string'}}});
-schema.index({email:1}); schema.index({phone:1}); schema.index({status:1,created_at:-1});
+schema.index({email:1}); schema.index({phone:1}); schema.index({normalised_email:1}); schema.index({normalised_phone:1}); schema.index({status:1,created_at:-1});
 schema.set('toJSON',{transform:(_d,r)=>{r.id=r._id.toString();delete r._id;delete r.__v;delete r.raw_payload;return r;}});
 export default mongoose.models.Lead ?? mongoose.model('Lead',schema);

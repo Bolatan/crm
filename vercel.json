@@ -1,4 +1,5 @@
 {
   "installCommand": "npm install",
-  "rewrites": [{ "source": "/backend/:path*", "destination": "/api/index?path=/backend/:path*" }]
+  "rewrites": [{ "source": "/backend/:path*", "destination": "/api/index?path=/backend/:path*" }],
+  "crons": [{ "path": "/backend/jobs/retry-failed", "schedule": "0 6 * * *" }]
 }

@@ -1,8 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import jwt from 'jsonwebtoken';
 
-process.env.API_KEY = 'test-key';
+process.env.JWT_SECRET = 'x'.repeat(40);
 process.env.META_APP_SECRET = 'app-secret';
 process.env.META_VERIFY_TOKEN = 'verify-me';
 delete process.env.MONGODB_URI;
@@ -20,6 +21,8 @@ before(async () => {
 });
 after(() => server.close());
 
+// A signed-in session, as issued by POST /v1/auth/login.
+const session = () => `crm_session=${jwt.sign({ role: 'manager' }, process.env.JWT_SECRET, { subject: 'u1' })}`;
 const sign = (body) => 'sha256=' + createHmac('sha256', 'app-secret').update(body).digest('hex');
 
 test('health check needs no database', async () => {
@@ -27,14 +30,14 @@ test('health check needs no database', async () => {
   assert.equal(res.status, 200);
 });
 
-test('lead routes require the API key', async () => {
+test('lead routes require a signed-in session', async () => {
   assert.equal((await fetch(`${base}/v1/leads`)).status, 401);
-  const wrong = await fetch(`${base}/v1/leads`, { headers: { 'x-api-key': 'nope' } });
+  const wrong = await fetch(`${base}/v1/leads`, { headers: { cookie: 'crm_session=not-a-real-token' } });
   assert.equal(wrong.status, 401);
 });
 
 test('creating a lead validates input before touching the database', async () => {
-  const headers = { 'x-api-key': 'test-key', 'content-type': 'application/json' };
+  const headers = { cookie: session(), 'content-type': 'application/json' };
   const bad = await fetch(`${base}/v1/leads`, {
     method: 'POST',
     headers,
@@ -115,8 +118,11 @@ test('mapMetaLead keeps answers and ad attribution', () => {
   assert.equal(lead.phone, '+2348012345678');
   assert.equal(lead.answers.budget_range, '1m, 2m');
   assert.deepEqual(
-    [lead.source.provider, lead.source.platform, lead.source.platformLeadId, lead.source.pageId],
-    ['meta', 'instagram', '555', '999'],
+    [lead.source, lead.platform, lead.platform_lead_id, lead.page_name],
+    ['instagram', 'instagram', '555', '999'],
   );
-  assert.equal(lead.source.adId, 'a1');
+  assert.deepEqual(
+    [lead.source_meta.provider, lead.source_meta.pageId, lead.source_meta.campaignName, lead.source_meta.adId],
+    ['meta', '999', 'Campaign', 'a1'],
+  );
 });
