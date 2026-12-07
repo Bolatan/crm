@@ -97,16 +97,23 @@ export async function upsertLeadFromMapped(mapped, rawPayload) {
     if (existing) return { lead: existing, idempotentHit: true };
   }
 
-  const normalised_email = normaliseEmail(mapped.email);
+  const email = mapped.email ? String(mapped.email).trim().toLowerCase() : null;
+  const normalised_email = normaliseEmail(email);
   const normalised_phone = normalisePhone(mapped.phone);
+  const validation_flags = [];
+  if (email && !normalised_email) validation_flags.push('invalid_email');
+  if (mapped.phone && !normalised_phone) validation_flags.push('invalid_phone');
   const duplicate = await findDuplicate({ email: normalised_email, phone: normalised_phone });
 
   try {
     const lead = await Lead.create({
       ...mapped,
+      email,
+      phone: normalised_phone || mapped.phone || null,
       platform_lead_id: platformLeadId,
       normalised_email,
       normalised_phone,
+      validation_flags,
       is_duplicate: Boolean(duplicate),
       duplicate_of: duplicate?._id ?? null,
       raw_payload: rawPayload,
