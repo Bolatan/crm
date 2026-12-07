@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { connectDB } from '../db.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import Lead, { LEAD_STATUSES } from '../models/Lead.js';
@@ -11,6 +12,7 @@ import { findDuplicate } from '../services/duplicates.js';
 import { normaliseEmail, normalisePhone } from '../services/normalize.js';
 
 const router = Router();
+router.use(async (_req, _res, next) => { try { await connectDB(); next(); } catch (error) { next(error); } });
 const objectId = (v) => mongoose.isValidObjectId(v);
 const cleanName = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').replace(/(^|[\s'-])([a-z])/g, (_, p, c) => p + c.toUpperCase());
 const idParam = (req, res, next) => objectId(req.params.id) ? next() : res.status(400).json({ error: 'Invalid lead id' });
