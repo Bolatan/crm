@@ -5,6 +5,9 @@ import WebhookEvent from '../models/WebhookEvent.js';
 import Connector from '../models/Connector.js';
 import { MAX_ATTEMPTS, processWebhookEvent, runConnectorPoll } from '../services/ingestion.js';
 import { checkAllConnectorsHealth } from '../services/connectorHealth.js';
+import Lead from '../models/Lead.js';
+import User from '../models/User.js';
+import Alert from '../models/Alert.js';
 
 const router = Router();
 
@@ -68,6 +71,46 @@ router.get('/check-health', requireCronSecret, async (_req, res) => {
       ...health,
     })),
   });
+});
+
+// First-response SLA monitor. Configure this endpoint in the deployment scheduler.
+router.get('/check-lead-sla', requireCronSecret, async (_req, res) => {
+  await connectDB();
+  const now = new Date();
+  const breached = await Lead.find({
+    status: 'new',
+    first_response_at: null,
+    sla_due_at: { $lte: now },
+    sla_breached: { $ne: true },
+  }).select('_id name owner sla_due_at');
+  if (!breached.length) return res.json({ checked: 0, breached: 0, escalated: 0 });
+  await Lead.updateMany({ _id: { $in: breached.map((lead) => lead._id) } }, { $set: { sla_breached: true, sla_escalated_at: now } });
+  const managers = await User.find({ active: true, role: { $in: ['admin', 'manager'] } }).select('_id');
+  const alerts = [];
+  for (const lead of breached) {
+    for (const manager of managers) {
+      alerts.push({
+        type: 'lead_sla_breached',
+        severity: 'critical',
+        userId: manager._id,
+        leadId: lead._id,
+        title: 'Lead first-response SLA breached',
+        message: `No first response has been recorded for ${lead.name} before the SLA deadline.`,
+        actionUrl: `/?lead=${lead._id}`,
+      });
+    }
+  }
+  if (alerts.length) await Alert.insertMany(alerts);
+  const webhookUrl = process.env.LEAD_NOTIFICATION_WEBHOOK_URL;
+  if (webhookUrl) {
+    fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event: 'lead.sla_breached', leads: breached.map((lead) => ({ id: String(lead._id), name: lead.name })) }),
+      signal: AbortSignal.timeout(4000),
+    }).catch((err) => console.error('Lead SLA webhook failed:', err?.message ?? err));
+  }
+  res.json({ checked: breached.length, breached: breached.length, escalated: alerts.length });
 });
 
 export default router;
