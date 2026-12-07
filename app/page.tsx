@@ -59,6 +59,9 @@ const STATUS_STYLES: Record<LeadStatus, string> = {
   new: 'bg-sky-100 text-sky-800 border-sky-200',
   contacted: 'bg-amber-100 text-amber-800 border-amber-200',
   qualified: 'bg-violet-100 text-violet-800 border-violet-200',
+  nurturing: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+  disqualified: 'bg-rose-100 text-rose-800 border-rose-200',
+  converted: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   won: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   lost: 'bg-slate-200 text-slate-600 border-slate-300',
 };
@@ -389,26 +392,33 @@ export default function Dashboard() {
 
   const stats = useMemo(() => {
     const total = leads.length;
-    const won = leads.filter((l) => l.status === 'won');
-    const pipeline = leads.filter((l) => !['won', 'lost'].includes(l.status));
+    const won = leads.filter((l) => ['won', 'converted'].includes(l.status));
+    const pipeline = leads.filter((l) => !['won', 'lost', 'converted', 'disqualified'].includes(l.status));
     const value = pipeline.reduce((sum, l) => sum + (Number(l.value) || 0), 0);
     const convRate = total ? Math.round((won.length / total) * 100) : 0;
     return { total, won: won.length, pipeline: pipeline.length, value, convRate };
   }, [leads]);
 
   const changeStatus = async (lead: Lead, status: LeadStatus) => {
+    const disqualifiedReason = status === 'disqualified'
+      ? window.prompt('Enter the reason for disqualifying this lead:')
+      : undefined;
+    if (status === 'disqualified' && !disqualifiedReason?.trim()) return;
     setBusyId(lead.id);
     const prev = leads;
     setLeads((ls) => ls.map((l) => (l.id === lead.id ? { ...l, status } : l)));
-    const res = await apiFetch(`/backend/v1/leads/${lead.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    if (!res.ok) {
+    try {
+      const res = await apiFetch(`/backend/v1/leads/${lead.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, ...(disqualifiedReason ? { disqualified_reason: disqualifiedReason } : {}) }),
+      });
+      if (!res.ok) setLeads(prev);
+    } catch {
       setLeads(prev);
+    } finally {
+      setBusyId(null);
     }
-    setBusyId(null);
   };
 
   const removeLead = async (lead: Lead) => {
@@ -565,6 +575,14 @@ export default function Dashboard() {
                           {lead.campaign}
                         </span>
                       )}
+                      {typeof lead.score === 'number' && lead.score > 0 && (
+                        <Badge variant="outline" className="text-[11px]">Score {lead.score}</Badge>
+                      )}
+                      {lead.owner && (
+                        <span className="text-xs text-slate-500">
+                          Owner: {typeof lead.owner === 'string' ? 'Assigned' : lead.owner.name}
+                        </span>
+                      )}
                       {Boolean(lead.conversation_ids?.length) && (
                         <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[11px] gap-1">
                           <MessageCircle className="h-3 w-3" /> Conversation
@@ -580,9 +598,7 @@ export default function Dashboard() {
                           No consent
                         </Badge>
                       )}
-                      {lead.status === 'new' &&
-                        !lead.first_contacted_at &&
-                        Date.now() - new Date(lead.created_at).getTime() > 5 * 60 * 1000 && (
+                      {lead.sla_breached && (
                           <Badge className="bg-red-100 text-red-700 border-red-200 text-[11px]">
                             SLA breached
                           </Badge>

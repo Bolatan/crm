@@ -36,6 +36,11 @@ test('lead routes require a signed-in session', async () => {
   assert.equal(wrong.status, 401);
 });
 
+test('lead management routes require a signed-in session', async () => {
+  assert.equal((await fetch(`${base}/v1/lead-management/assignees`)).status, 401);
+  assert.equal((await fetch(`${base}/v1/lead-management/bulk`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+});
+
 test('creating a lead validates input before touching the database', async () => {
   const headers = { cookie: session(), 'content-type': 'application/json' };
   const bad = await fetch(`${base}/v1/leads`, {
