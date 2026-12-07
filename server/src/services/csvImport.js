@@ -123,10 +123,13 @@ export async function importCsvLeads({
         }
       }
 
-      const email = normaliseEmail(mapped.email) ?? (mapped.email ? String(mapped.email).toLowerCase() : null);
-      const phone = mapped.phone ? String(mapped.phone) : null;
+      const email = mapped.email ? String(mapped.email).trim().toLowerCase() : null;
       const normalised_email = normaliseEmail(email);
-      const normalised_phone = normalisePhone(phone);
+      const normalised_phone = normalisePhone(mapped.phone);
+      const phone = normalised_phone || (mapped.phone ? String(mapped.phone) : null);
+      const validation_flags = [];
+      if (email && !normalised_email) validation_flags.push('invalid_email');
+      if (mapped.phone && !normalised_phone) validation_flags.push('invalid_phone');
       const dup = await findDuplicate({ email: normalised_email, phone: normalised_phone });
 
       const consent = Boolean(mapped.consent_marketing);
@@ -168,6 +171,7 @@ export async function importCsvLeads({
         custom_fields: mapped.custom_fields,
         normalised_email,
         normalised_phone,
+        validation_flags,
         is_duplicate: Boolean(dup),
         duplicate_of: dup?._id ?? null,
         raw_payload: row,
