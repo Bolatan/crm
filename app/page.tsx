@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { supabase, Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/supabase';
+import { Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -96,7 +96,7 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
     if (!form.name.trim()) return;
     setSaving(true);
     try {
-      const res = await fetch('/api/leads', {
+      const res = await fetch('/backend/v1/leads', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, value: form.value ? Number(form.value) : null }),
@@ -220,7 +220,7 @@ export default function Dashboard() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/leads');
+      const res = await fetch('/backend/v1/leads?limit=1000');
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       const json = await res.json();
       if (!Array.isArray(json.leads)) throw new Error('Unexpected response');
@@ -260,7 +260,7 @@ export default function Dashboard() {
     setBusyId(lead.id);
     const prev = leads;
     setLeads((ls) => ls.map((l) => (l.id === lead.id ? { ...l, status } : l)));
-    const res = await fetch(`/api/leads/${lead.id}`, {
+    const res = await fetch(`/backend/v1/leads/${lead.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status }),
@@ -275,7 +275,7 @@ export default function Dashboard() {
     setDeleting(null);
     const prev = leads;
     setLeads((ls) => ls.filter((l) => l.id !== lead.id));
-    const res = await fetch(`/api/leads/${lead.id}`, { method: 'DELETE' });
+    const res = await fetch(`/backend/v1/leads/${lead.id}`, { method: 'DELETE' });
     if (!res.ok) {
       setLeads(prev);
     }

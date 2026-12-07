@@ -1,0 +1,4 @@
+{
+  "installCommand": "npm install",
+  "rewrites": [{ "source": "/backend/:path*", "destination": "/api/index?path=/backend/:path*" }]
+}

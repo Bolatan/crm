@@ -62,7 +62,7 @@ export default function CapturePage() {
         utm_content: params.get('utm_content'),
         utm_term: params.get('utm_term'),
       };
-      const res = await fetch('/api/leads/capture', {
+      const res = await fetch('/backend/v1/leads/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, consent, ...utm }),
