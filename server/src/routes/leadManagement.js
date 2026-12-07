@@ -88,8 +88,8 @@ router.patch('/assignees/:userId/routing', requireRole('admin', 'manager'), asyn
     workingHours: z.object({
       timezone: z.string().trim().min(1).max(80),
       days: z.array(z.enum(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'])).max(7),
-      start: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
-      end: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
+      start: z.string().refine((v) => { const [h, m] = v.split(':').map(Number); return v.length === 5 && v[2] === ':' && Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59; }),
+      end: z.string().refine((v) => { const [h, m] = v.split(':').map(Number); return v.length === 5 && v[2] === ':' && Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59; }),
     }).nullable(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid routing configuration', details: parsed.error.issues });
