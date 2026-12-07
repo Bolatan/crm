@@ -13,5 +13,5 @@ export async function findDuplicate({ email, phone, name, company, includeNameCo
   if (!or.length) return null;
   return Lead.findOne({ $or: or, ...(excludeId && { _id: { $ne: excludeId } }) })
     .sort({ created_at: 1 })
-    .select('_id');
+    .select('_id name email phone company notes tags conversation_ids primary_conversation_id normalised_email normalised_phone');
 }
