@@ -72,8 +72,34 @@ async function chooseOwner(lead, strategy = 'round_robin', exclude = []) {
 }
 
 router.get('/assignees', async (_req, res) => {
-  const users = await User.find({ active: true }).select('name email role territories languages available').sort({ name: 1 }).lean();
+  const users = await User.find({ active: true }).select('name email role territories languages campaigns forms available maxOpenLeads workingHours').sort({ name: 1 }).lean();
   res.json({ users });
+});
+
+router.patch('/assignees/:userId/routing', requireRole('admin', 'manager'), async (req, res) => {
+  if (!objectId(req.params.userId)) return res.status(400).json({ error: 'Invalid user id' });
+  const parsed = z.object({
+    available: z.boolean(),
+    maxOpenLeads: z.number().int().min(1).max(10000),
+    territories: z.array(z.string().trim().min(1).max(100)).max(100),
+    languages: z.array(z.string().trim().min(2).max(40)).max(50),
+    campaigns: z.array(z.string().trim().min(1).max(200)).max(200),
+    forms: z.array(z.string().trim().min(1).max(200)).max(200),
+    workingHours: z.object({
+      timezone: z.string().trim().min(1).max(80),
+      days: z.array(z.enum(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'])).max(7),
+      start: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
+      end: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/),
+    }).nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid routing configuration', details: parsed.error.issues });
+  const user = await User.findOneAndUpdate(
+    { _id: req.params.userId, active: true, role: { $in: ['rep', 'manager'] } },
+    { $set: parsed.data },
+    { new: true, runValidators: true, select: 'name email role territories languages campaigns forms available maxOpenLeads workingHours' },
+  );
+  if (!user) return res.status(404).json({ error: 'Active team member not found' });
+  res.json({ user });
 });
 
 router.get('/notifications', async (req, res) => {
