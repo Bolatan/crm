@@ -103,6 +103,26 @@ router.post('/views', async (req, res) => {
 router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
   const filter = {};
   for (const key of ['status', 'source', 'campaign', 'owner']) if (req.query[key]) filter[key] = String(req.query[key]);
+  if (filter.owner === 'unassigned') filter.owner = null;
+  const term = String(req.query.search || '').trim();
+  if (term) {
+    const escaped = term.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
+  const filter = {};
+  for (const key of ['status', 'source', 'campaign', 'owner']) if (req.query[key]) filter[key] = String(req.query[key]);
+  const leads = await Lead.find(filter).sort({ created_at: -1 }).limit(10000).lean();');
+    const rx = new RegExp(escaped, 'i');
+    filter.$or = [{ name: rx }, { email: rx }, { phone: rx }, { company: rx }, { campaign: rx }];
+  }
+  if (req.query.minScore !== undefined || req.query.maxScore !== undefined) {
+    filter.score = {};
+    if (req.query.minScore !== undefined) filter.score.$gte = Number(req.query.minScore);
+    if (req.query.maxScore !== undefined) filter.score.$lte = Number(req.query.maxScore);
+  }
+  if (req.query.from || req.query.to) {
+    filter.created_at = {};
+    if (req.query.from) filter.created_at.$gte = new Date(String(req.query.from));
+    if (req.query.to) filter.created_at.$lte = new Date(String(req.query.to));
+  }
   const leads = await Lead.find(filter).sort({ created_at: -1 }).limit(10000).lean();
   const columns = ['name', 'email', 'phone', 'company', 'status', 'source', 'campaign', 'owner', 'score', 'created_at'];
   const escape = (value) => '"' + String(value ?? '').replace(/"/g, '""') + '"';
