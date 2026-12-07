@@ -220,7 +220,7 @@ export default function Dashboard() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/backend/v1/leads');
+      const res = await fetch('/backend/v1/leads?limit=1000');
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       const json = await res.json();
       if (!Array.isArray(json.leads)) throw new Error('Unexpected response');
