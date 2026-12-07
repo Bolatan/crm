@@ -3,9 +3,17 @@ import mongoose from 'mongoose';
 import { connectDB } from '../db.js';
 import Lead from '../models/Lead.js';
 import WebhookEvent from '../models/WebhookEvent.js';
+import Connector from '../models/Connector.js';
+import FieldMapping from '../models/FieldMapping.js';
+import Alert from '../models/Alert.js';
+import Conversation from '../models/Conversation.js';
 
 await connectDB();
 await Lead.syncIndexes();
 await WebhookEvent.syncIndexes();
+await Connector.syncIndexes();
+await FieldMapping.syncIndexes();
+await Alert.syncIndexes();
+await Conversation.syncIndexes();
 console.log('Indexes are in sync');
 await mongoose.disconnect();

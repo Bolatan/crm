@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -19,6 +19,8 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { normaliseEmail, normalisePhone } from '@/lib/validation';
 
 export default function CapturePage() {
+  const [embedMode, setEmbedMode] = useState(false);
+  const [formIdParam, setFormIdParam] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: '',
     email: '',
@@ -30,6 +32,14 @@ export default function CapturePage() {
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setEmbedMode(params.get('embed') === '1');
+    setFormIdParam(params.get('form_id'));
+    const src = params.get('source');
+    if (src) setForm((prev) => ({ ...prev, source: src }));
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,20 +62,44 @@ export default function CapturePage() {
     setSaving(true);
     setError(null);
     try {
-      // Carry ad click identifiers through so attribution survives to the CRM
-      // (FR-SC-04). Fallbacks cover gclid-style links that lack full UTM tags.
+      // Carry ad click identifiers and UTM tags through so attribution survives to the CRM (FR-SC-04, FR-SC-08).
       const params = new URLSearchParams(window.location.search);
-      const utm = {
-        utm_source: params.get('utm_source') ?? (params.get('gclid') ? 'google' : null),
-        utm_medium: params.get('utm_medium') ?? (params.get('gclid') ? 'cpc' : null),
+      const fbclid = params.get('fbclid');
+      const gclid = params.get('gclid');
+      const ttclid = params.get('ttclid');
+      const li_fat_id = params.get('li_fat_id');
+      const click_id = params.get('click_id') ?? fbclid ?? gclid ?? ttclid ?? li_fat_id;
+
+      const inferredSource = gclid
+        ? 'google'
+        : fbclid
+          ? 'facebook'
+          : ttclid
+            ? 'tiktok'
+            : li_fat_id
+              ? 'linkedin'
+              : null;
+
+      const attribution = {
+        utm_source: params.get('utm_source') ?? inferredSource,
+        utm_medium: params.get('utm_medium') ?? (inferredSource ? 'cpc' : null),
         utm_campaign: params.get('utm_campaign'),
         utm_content: params.get('utm_content'),
         utm_term: params.get('utm_term'),
+        fbclid,
+        gclid,
+        ttclid,
+        li_fat_id,
+        click_id,
+        form_id: formIdParam ?? 'website-capture-form',
+        form_name: formIdParam ?? 'Website Capture Form',
+        consent_source: embedMode ? 'embed_iframe' : 'website_form',
       };
+
       const res = await fetch('/backend/v1/leads/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, consent, ...utm }),
+        body: JSON.stringify({ ...form, consent, ...attribution }),
       });
       if (!res.ok) {
         const json = await res.json().catch(() => null);
@@ -81,7 +115,11 @@ export default function CapturePage() {
 
   if (done) {
     return (
-      <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100 flex items-center justify-center p-4">
+      <div
+        className={`${
+          embedMode ? 'p-2 bg-transparent' : 'min-h-screen bg-gradient-to-b from-slate-50 to-slate-100 p-4'
+        } flex items-center justify-center`}
+      >
         <Card className="max-w-md w-full">
           <CardContent className="py-10 px-6 text-center">
             <CheckCircle2 className="h-12 w-12 text-emerald-500 mx-auto mb-4" />
@@ -99,16 +137,22 @@ export default function CapturePage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100 flex items-center justify-center p-4">
+    <div
+      className={`${
+        embedMode ? 'p-2 bg-transparent' : 'min-h-screen bg-gradient-to-b from-slate-50 to-slate-100 p-4'
+      } flex items-center justify-center`}
+    >
       <div className="w-full max-w-md">
-        <div className="mb-4">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800 transition-colors"
-          >
-            <ArrowLeft className="h-4 w-4" /> Back to dashboard
-          </Link>
-        </div>
+        {!embedMode && (
+          <div className="mb-4">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-800 transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" /> Back to dashboard
+            </Link>
+          </div>
+        )}
         <Card className="shadow-sm">
           <CardContent className="p-6 sm:p-8">
             <h1 className="text-2xl font-semibold tracking-tight">Get in touch</h1>
@@ -158,7 +202,9 @@ export default function CapturePage() {
                   <SelectContent>
                     <SelectItem value="facebook">Facebook</SelectItem>
                     <SelectItem value="instagram">Instagram</SelectItem>
+                    <SelectItem value="linkedin">LinkedIn</SelectItem>
                     <SelectItem value="tiktok">TikTok</SelectItem>
+                    <SelectItem value="whatsapp">WhatsApp</SelectItem>
                     <SelectItem value="google">Google</SelectItem>
                     <SelectItem value="website">Website</SelectItem>
                   </SelectContent>

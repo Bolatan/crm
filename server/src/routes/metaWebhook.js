@@ -1,18 +1,14 @@
 import { Router } from 'express';
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { connectDB } from '../db.js';
-import WebhookEvent from '../models/WebhookEvent.js';
-import { processMetaEvent } from '../services/metaLeads.js';
+import Connector from '../models/Connector.js';
+import { verifyHmacSignature } from '../services/crypto.js';
+import { processWebhookEvent, recordWebhookEvent } from '../services/ingestion.js';
+import { extractMessagingEvents, processInboundConversationEvent } from '../services/conversations.js';
 
 const router = Router();
 
 export function validSignature(rawBody, header, secret) {
-  if (!rawBody || !header || !header.startsWith('sha256=')) return false;
-  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-  const given = header.slice('sha256='.length);
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return verifyHmacSignature(rawBody, header, secret, { prefix: 'sha256=' });
 }
 
 // Meta calls this once when you save the webhook in the app dashboard.
@@ -28,18 +24,17 @@ router.get('/', (req, res) => {
   res.sendStatus(403);
 });
 
-async function recordEvent(leadgenId, payload) {
-  const filter = { provider: 'meta', externalId: leadgenId };
-  try {
-    return await WebhookEvent.findOneAndUpdate(
-      filter,
-      { $setOnInsert: { payload, status: 'received' } },
-      { upsert: true, new: true },
-    );
-  } catch (err) {
-    if (err?.code !== 11000) throw err; // two identical deliveries raced
-    return WebhookEvent.findOne(filter);
+async function isFormSyncEnabled(pageId, formId) {
+  if (!pageId && !formId) return true;
+  const connector = await Connector.findOne({ provider: 'meta', status: { $ne: 'disconnected' } }).select('pages');
+  if (!connector || !connector.pages?.length) return true; // env-only mode: accept all
+  const page = pageId ? connector.pages.find((p) => p.pageId === String(pageId)) : null;
+  if (page && !page.enabled) return false;
+  if (page && formId && page.forms?.length) {
+    const form = page.forms.find((f) => f.formId === String(formId));
+    if (form && !form.enabled) return false;
   }
+  return true;
 }
 
 router.post('/', async (req, res) => {
@@ -54,13 +49,29 @@ router.post('/', async (req, res) => {
     .filter((change) => change.field === 'leadgen' && change.value?.leadgen_id)
     .map((change) => change.value);
 
-  if (leads.length) {
+  const messagingEvents = extractMessagingEvents(req.body);
+
+  if (leads.length || messagingEvents.length) {
     await connectDB(); // a database failure returns 500, so Meta redelivers
+
     for (const value of leads) {
-      const event = await recordEvent(String(value.leadgen_id), value);
-      if (event.status !== 'processed') await processMetaEvent(event);
+      const allowed = await isFormSyncEnabled(value.page_id, value.form_id);
+      if (!allowed) continue;
+      const event = await recordWebhookEvent({
+        provider: 'meta',
+        externalId: String(value.leadgen_id),
+        payload: value,
+        eventType: 'lead',
+        formId: value.form_id ? String(value.form_id) : null,
+      });
+      if (event.status !== 'processed') await processWebhookEvent(event);
+    }
+
+    for (const msgEvent of messagingEvents) {
+      await processInboundConversationEvent(msgEvent);
     }
   }
+
   res.sendStatus(200);
 });
 

@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
+import Link from 'next/link';
+import { ConversationRecord, Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
 import { apiFetch, signOut } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,7 +25,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,6 +49,10 @@ import {
   Trash2,
   RefreshCw,
   LogOut,
+  Plug,
+  MessageCircle,
+  Linkedin,
+  Eye,
 } from 'lucide-react';
 
 const STATUS_STYLES: Record<LeadStatus, string> = {
@@ -63,9 +67,14 @@ function SourceIcon({ source }: { source: Lead['source'] }) {
   const cls = 'h-3.5 w-3.5';
   switch (source) {
     case 'facebook':
+    case 'messenger':
       return <Facebook className={`${cls} text-[#1877F2]`} />;
     case 'instagram':
       return <Instagram className={`${cls} text-pink-600`} />;
+    case 'linkedin':
+      return <Linkedin className={`${cls} text-[#0A66C2]`} />;
+    case 'whatsapp':
+      return <MessageCircle className={`${cls} text-emerald-600`} />;
     case 'tiktok':
       return <Music2 className={cls} />;
     case 'google':
@@ -210,23 +219,151 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
   );
 }
 
+function LeadDetailDialog({ lead, onClose }: { lead: Lead | null; onClose: () => void }) {
+  const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [loadingConv, setLoadingConv] = useState(false);
+
+  useEffect(() => {
+    if (!lead) return;
+    setLoadingConv(true);
+    apiFetch(`/backend/v1/leads/${lead.id}/conversations`)
+      .then((r) => (r.ok ? r.json() : { conversations: [] }))
+      .then((d) => setConversations(Array.isArray(d.conversations) ? d.conversations : []))
+      .catch(() => setConversations([]))
+      .finally(() => setLoadingConv(false));
+  }, [lead]);
+
+  if (!lead) return null;
+
+  const attributionRows: [string, string | null | undefined][] = [
+    ['Platform', lead.platform],
+    ['Page', lead.page_name || lead.page_id],
+    ['Form', lead.form_name || lead.form_id],
+    ['Campaign', lead.campaign || lead.campaign_id],
+    ['Ad Set', lead.ad_set || lead.adset_id],
+    ['Ad', lead.ad_name || lead.ad_id],
+    ['Platform Lead ID', lead.platform_lead_id],
+    ['Submission Time', lead.submission_time ? new Date(lead.submission_time).toLocaleString() : null],
+    ['UTM Source / Medium', [lead.utm_source, lead.utm_medium].filter(Boolean).join(' / ') || null],
+    ['UTM Campaign', lead.utm_campaign],
+    ['UTM Content / Term', [lead.utm_content, lead.utm_term].filter(Boolean).join(' / ') || null],
+    ['Click IDs', [lead.fbclid && `fbclid:${lead.fbclid}`, lead.gclid && `gclid:${lead.gclid}`, lead.ttclid && `ttclid:${lead.ttclid}`, lead.li_fat_id && `li_fat_id:${lead.li_fat_id}`, lead.click_id && `click:${lead.click_id}`].filter(Boolean).join(', ') || null],
+  ];
+
+  const answersEntries = Object.entries({ ...(lead.answers ?? {}), ...(lead.custom_fields ?? {}) });
+
+  return (
+    <Dialog open={!!lead} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <span>{lead.name}</span>
+            <Badge variant="outline" className="gap-1 text-xs">
+              <SourceIcon source={lead.source} />
+              {sourceLabel(lead.source)}
+            </Badge>
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-5 text-sm">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
+              Source & Ad Attribution
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border bg-slate-50 p-3">
+              {attributionRows.map(([label, val]) => (
+                <div key={label} className="min-w-0">
+                  <span className="text-xs text-slate-400 block">{label}</span>
+                  <span className="font-medium text-slate-800 break-all">{val || '—'}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {answersEntries.length > 0 && (
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
+                Form Responses & Custom Fields
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border p-3">
+                {answersEntries.map(([k, v]) => (
+                  <div key={k}>
+                    <span className="text-xs text-slate-400 block">{k}</span>
+                    <span className="text-slate-800 break-words">{String(v)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
+              Linked Conversations (Messenger / Instagram DM / WhatsApp)
+            </h3>
+            {loadingConv ? (
+              <p className="text-xs text-slate-400">Loading conversations…</p>
+            ) : conversations.length === 0 ? (
+              <p className="text-xs text-slate-400">No linked social messaging threads.</p>
+            ) : (
+              <div className="space-y-3">
+                {conversations.map((conv) => (
+                  <div key={conv.id} className="rounded-lg border p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Badge variant="outline" className="capitalize">
+                        {conv.channel.replace('_', ' ')}
+                      </Badge>
+                      {conv.adId && (
+                        <span className="text-xs text-slate-500">Click-to-Message Ad: {conv.adId}</span>
+                      )}
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {conv.messages.map((m) => (
+                        <div key={m.externalMessageId} className="rounded bg-slate-50 px-2.5 py-1.5 text-xs">
+                          <div className="flex justify-between text-slate-400 mb-0.5">
+                            <span className="capitalize">{m.direction}</span>
+                            <span>{new Date(m.timestamp).toLocaleString()}</span>
+                          </div>
+                          <p className="text-slate-800">{m.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function Dashboard() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [deleting, setDeleting] = useState<Lead | null>(null);
+  const [inspecting, setInspecting] = useState<Lead | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [openAlertsCount, setOpenAlertsCount] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch('/backend/v1/leads?limit=1000');
+      const [res, alertRes] = await Promise.all([
+        apiFetch('/backend/v1/leads?limit=1000'),
+        apiFetch('/backend/v1/ingestion/alerts?acknowledged=false'),
+      ]);
       if (!res.ok) throw new Error(`Request failed (${res.status})`);
       const json = await res.json();
       if (!Array.isArray(json.leads)) throw new Error('Unexpected response');
       setLeads(json.leads);
+      if (alertRes.ok) {
+        const alertJson = await alertRes.json().catch(() => ({ alerts: [] }));
+        setOpenAlertsCount(Array.isArray(alertJson.alerts) ? alertJson.alerts.length : 0);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load leads');
     } finally {
@@ -245,7 +382,8 @@ export default function Dashboard() {
       (l) =>
         l.name.toLowerCase().includes(q) ||
         (l.email ?? '').toLowerCase().includes(q) ||
-        (l.campaign ?? '').toLowerCase().includes(q)
+        (l.phone ?? '').toLowerCase().includes(q) ||
+        (l.campaign ?? '').toLowerCase().includes(q),
     );
   }, [leads, search]);
 
@@ -297,6 +435,17 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <Link href="/connectors">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <Plug className="h-4 w-4" />
+                <span className="hidden sm:inline">Connectors</span>
+                {openAlertsCount > 0 && (
+                  <Badge className="bg-red-600 text-white text-[10px] px-1.5 py-0">
+                    {openAlertsCount}
+                  </Badge>
+                )}
+              </Button>
+            </Link>
             <Button variant="outline" size="sm" onClick={load} disabled={loading}>
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </Button>
@@ -389,8 +538,7 @@ export default function Dashboard() {
               <UserPlus className="h-8 w-8 mx-auto mb-3 text-slate-300" />
               <p className="font-medium text-slate-700">No prospects yet</p>
               <p className="text-sm mt-1">
-                Leads captured from your ads and forms will appear here. Share your
-                capture form or point an ad webhook at the capture endpoint.
+                Leads captured from your social connectors, capture forms, or CSV imports will appear here.
               </p>
             </CardContent>
           </Card>
@@ -401,7 +549,13 @@ export default function Dashboard() {
                 <CardContent className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium">{lead.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setInspecting(lead)}
+                        className="font-medium hover:underline text-left"
+                      >
+                        {lead.name}
+                      </button>
                       <Badge variant="outline" className="gap-1 text-[11px]">
                         <SourceIcon source={lead.source} />
                         {sourceLabel(lead.source)}
@@ -410,6 +564,11 @@ export default function Dashboard() {
                         <span className="text-xs text-slate-400 truncate max-w-[200px]">
                           {lead.campaign}
                         </span>
+                      )}
+                      {Boolean(lead.conversation_ids?.length) && (
+                        <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[11px] gap-1">
+                          <MessageCircle className="h-3 w-3" /> Conversation
+                        </Badge>
                       )}
                       {lead.is_duplicate && (
                         <Badge className="bg-orange-100 text-orange-800 border-orange-200 text-[11px]">
@@ -448,6 +607,15 @@ export default function Dashboard() {
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-slate-400 hover:text-slate-800"
+                      onClick={() => setInspecting(lead)}
+                      aria-label={`View attribution for ${lead.name}`}
+                    >
+                      <Eye className="h-4 w-4" />
+                    </Button>
                     <Select
                       value={lead.status}
                       onValueChange={(v) => changeStatus(lead, v as LeadStatus)}
@@ -480,6 +648,8 @@ export default function Dashboard() {
           </div>
         )}
       </main>
+
+      <LeadDetailDialog lead={inspecting} onClose={() => setInspecting(null)} />
 
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
