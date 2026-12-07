@@ -99,6 +99,18 @@ router.post('/views', async (req, res) => {
   res.status(201).json({ ok: true });
 });
 
+router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
+  const filter = {};
+  for (const key of ['status', 'source', 'campaign', 'owner']) if (req.query[key]) filter[key] = String(req.query[key]);
+  const leads = await Lead.find(filter).sort({ created_at: -1 }).limit(10000).lean();
+  const columns = ['name', 'email', 'phone', 'company', 'status', 'source', 'campaign', 'owner', 'score', 'created_at'];
+  const escape = (value) => '"' + String(value ?? '').replace(/"/g, '""') + '"';
+  const lines = [columns.join(','), ...leads.map((lead) => columns.map((key) => escape(key === 'owner' ? lead.owner : lead[key])).join(','))];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="crm-leads.csv"');
+  res.send(lines.join('\r\n'));
+});
+
 router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
   const parsed = z.object({
     ids: z.array(z.string().refine(objectId)).min(1).max(500),
@@ -115,7 +127,7 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
   if (action === 'assign') {
     const owner = await User.findOne({ _id: parsed.data.ownerId, active: true });
     if (!owner) return res.status(404).json({ error: 'Active owner not found' });
-    await Lead.updateMany({ _id: { $in: ids } }, { $set: { owner: owner._id, assigned_at: new Date(), assignment_method: 'bulk' } });
+    await Lead.updateMany({ _id: { $in: ids } }, { $set: { owner: owner._id, assigned_at: new Date(), assignment_method: 'bulk', assignment_queue: null } });
     await LeadActivity.insertMany(ids.map((lead) => ({ lead, actor: req.user.id, type: 'assigned', details: { ownerId: owner.id, method: 'bulk' } })));
   } else if (action === 'tag') {
     await Lead.updateMany({ _id: { $in: ids } }, { $addToSet: { tags: parsed.data.tag.toLowerCase() } });
@@ -141,6 +153,7 @@ router.post('/:id/assign', idParam, requireRole('admin', 'manager'), async (req,
   lead.owner = owner._id;
   lead.assigned_at = new Date();
   lead.assignment_method = parsed.data.ownerId ? 'manual' : parsed.data.strategy;
+  lead.assignment_queue = null;
   await lead.save();
   await writeActivity(lead, req.user, 'assigned', { ownerId: owner.id, method: lead.assignment_method });
   const alert = await Alert.create({
@@ -171,7 +184,7 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
   if (!parsed.success) return res.status(400).json({ error: 'Invalid duplicate action' });
   const lead = await Lead.findById(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-  const target = parsed.data.targetLeadId ? await Lead.findById(parsed.data.targetLeadId) : await findDuplicate({ email: lead.normalised_email, phone: lead.normalised_phone, excludeId: lead._id });
+  const target = parsed.data.targetLeadId ? await Lead.findById(parsed.data.targetLeadId) : await findDuplicate({ email: lead.normalised_email, phone: lead.normalised_phone, name: lead.name, company: lead.company, includeNameCompany: true, excludeId: lead._id });
   if (parsed.data.action !== 'flag' && parsed.data.action !== 'dismiss' && !target) return res.status(404).json({ error: 'Target duplicate not found' });
   if (target && String(target._id) === String(lead._id)) return res.status(400).json({ error: 'A lead cannot be linked to itself' });
   if (parsed.data.action === 'merge') {
