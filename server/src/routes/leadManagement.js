@@ -32,13 +32,28 @@ const scoreLead = (lead) => {
   return { score: Math.min(100, Object.values(breakdown).reduce((a, b) => a + b, 0)), breakdown };
 };
 
+function withinWorkingHours(user, now = new Date()) {
+  const hours = user.workingHours;
+  if (!hours) return true;
+  const timezone = hours.timezone || 'UTC';
+  const local = new Date(now.toLocaleString('en-US', { timeZone: timezone }));
+  const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][local.getDay()];
+  if (Array.isArray(hours.days) && !hours.days.includes(day)) return false;
+  const [startHour, startMinute] = String(hours.start || '00:00').split(':').map(Number);
+  const [endHour, endMinute] = String(hours.end || '23:59').split(':').map(Number);
+  const current = local.getHours() * 60 + local.getMinutes();
+  return current >= startHour * 60 + startMinute && current <= endHour * 60 + endMinute;
+}
+
 async function chooseOwner(lead, strategy = 'round_robin', exclude = []) {
   const filter = { active: true, role: { $in: ['rep', 'manager'] }, _id: { $nin: exclude.filter(objectId) } };
-  if (lead.territory) filter.territories = lead.territory;
-  if (lead.language) filter.languages = lead.language;
-  const users = await User.find(filter).select('_id name email role maxOpenLeads territories languages available workingHours').lean();
+  if (strategy === 'territory' && lead.territory) filter.territories = lead.territory;
+  if (strategy === 'language' && lead.language) filter.languages = lead.language;
+  if (strategy === 'campaign' && (lead.campaign_id || lead.campaign)) filter.campaigns = lead.campaign_id || lead.campaign;
+  if (strategy === 'form' && lead.form_id) filter.forms = lead.form_id;
+  const users = await User.find(filter).select('_id name email role maxOpenLeads territories languages campaigns forms available workingHours').lean();
   if (!users.length) return null;
-  const eligible = users.filter((u) => u.available !== false);
+  const eligible = users.filter((u) => u.available !== false && withinWorkingHours(u));
   if (!eligible.length) return null;
   if (strategy === 'workload') {
     const ids = eligible.map((u) => u._id);
@@ -47,8 +62,9 @@ async function chooseOwner(lead, strategy = 'round_robin', exclude = []) {
       { $group: { _id: '$owner', count: { $sum: 1 } } },
     ]);
     const countMap = new Map(counts.map((x) => [String(x._id), x.count]));
-    eligible.sort((a, b) => (countMap.get(String(a._id)) ?? 0) - (countMap.get(String(b._id)) ?? 0));
-    return eligible[0];
+    const underCapacity = eligible.filter((u) => (countMap.get(String(u._id)) ?? 0) < (u.maxOpenLeads ?? 100));
+    underCapacity.sort((a, b) => (countMap.get(String(a._id)) ?? 0) - (countMap.get(String(b._id)) ?? 0));
+    return underCapacity[0] ?? null;
   }
   if (strategy === 'territory' || strategy === 'language') return eligible[0];
   const last = await Lead.findOne({ owner: { $in: eligible.map((u) => u._id) } }).sort({ assigned_at: -1 }).select('owner').lean();
@@ -104,7 +120,7 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
 });
 
 router.post('/:id/assign', idParam, requireRole('admin', 'manager'), async (req, res) => {
-  const parsed = z.object({ ownerId: z.string().optional(), strategy: z.enum(['round_robin', 'workload', 'territory', 'language']).default('round_robin') }).safeParse(req.body);
+  const parsed = z.object({ ownerId: z.string().optional(), strategy: z.enum(['round_robin', 'workload', 'territory', 'campaign', 'form', 'language']).default('round_robin') }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid assignment request' });
   const lead = await Lead.findById(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
