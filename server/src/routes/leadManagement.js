@@ -205,6 +205,7 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
         target.conversation_ids = [...new Set([...(target.conversation_ids ?? []).map(String), ...(lead.conversation_ids ?? []).map(String)])];
         target.primary_conversation_id = target.primary_conversation_id || lead.primary_conversation_id;
         target.is_duplicate = false;
+        target.duplicate_resolution = null;
         await target.save({ session });
         await LeadActivity.updateMany({ lead: lead._id }, { $set: { lead: target._id } }, { session });
         await Conversation.updateMany({ leadId: lead._id }, { $set: { leadId: target._id } }, { session });
