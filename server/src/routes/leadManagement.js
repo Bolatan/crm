@@ -106,10 +106,7 @@ router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
   if (filter.owner === 'unassigned') filter.owner = null;
   const term = String(req.query.search || '').trim();
   if (term) {
-    const escaped = term.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
-  const filter = {};
-  for (const key of ['status', 'source', 'campaign', 'owner']) if (req.query[key]) filter[key] = String(req.query[key]);
-  const leads = await Lead.find(filter).sort({ created_at: -1 }).limit(10000).lean();');
+    const escaped = term.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
     const rx = new RegExp(escaped, 'i');
     filter.$or = [{ name: rx }, { email: rx }, { phone: rx }, { company: rx }, { campaign: rx }];
   }
