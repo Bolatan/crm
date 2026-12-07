@@ -333,7 +333,7 @@ export default function Dashboard() {
             </CardHeader>
             <CardContent className="px-4 pb-4 pt-0">
               <p className="text-2xl font-semibold">
-                ${stats.value.toLocaleString()}
+                ₦{stats.value.toLocaleString('en-NG')}
               </p>
             </CardContent>
           </Card>
@@ -429,7 +429,7 @@ export default function Dashboard() {
                       {lead.phone && <span>{lead.phone}</span>}
                       {lead.value != null && Number(lead.value) > 0 && (
                         <span className="text-emerald-600 font-medium">
-                          ${Number(lead.value).toLocaleString()}
+                          ₦{Number(lead.value).toLocaleString('en-NG')}
                         </span>
                       )}
                       {lead.form_name && (
