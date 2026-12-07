@@ -59,6 +59,9 @@ const STATUS_STYLES: Record<LeadStatus, string> = {
   new: 'bg-sky-100 text-sky-800 border-sky-200',
   contacted: 'bg-amber-100 text-amber-800 border-amber-200',
   qualified: 'bg-violet-100 text-violet-800 border-violet-200',
+  nurturing: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+  disqualified: 'bg-rose-100 text-rose-800 border-rose-200',
+  converted: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   won: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   lost: 'bg-slate-200 text-slate-600 border-slate-300',
 };
@@ -389,8 +392,8 @@ export default function Dashboard() {
 
   const stats = useMemo(() => {
     const total = leads.length;
-    const won = leads.filter((l) => l.status === 'won');
-    const pipeline = leads.filter((l) => !['won', 'lost'].includes(l.status));
+    const won = leads.filter((l) => ['won', 'converted'].includes(l.status));
+    const pipeline = leads.filter((l) => !['won', 'lost', 'converted', 'disqualified'].includes(l.status));
     const value = pipeline.reduce((sum, l) => sum + (Number(l.value) || 0), 0);
     const convRate = total ? Math.round((won.length / total) * 100) : 0;
     return { total, won: won.length, pipeline: pipeline.length, value, convRate };
@@ -580,9 +583,7 @@ export default function Dashboard() {
                           No consent
                         </Badge>
                       )}
-                      {lead.status === 'new' &&
-                        !lead.first_contacted_at &&
-                        Date.now() - new Date(lead.created_at).getTime() > 5 * 60 * 1000 && (
+                      {lead.sla_breached && (
                           <Badge className="bg-red-100 text-red-700 border-red-200 text-[11px]">
                             SLA breached
                           </Badge>
