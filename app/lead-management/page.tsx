@@ -57,7 +57,7 @@ export default function LeadManagementPage() {
   const [detail, setDetail] = useState<Lead | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(true);\n  const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [bulkAction, setBulkAction] = useState('assign');
@@ -99,7 +99,7 @@ export default function LeadManagementPage() {
     setLoading(true);
     setError('');
     try {
-      const [leadData, ownerData, viewData, alertData, slaData] = await Promise.all([
+      const me = await request('/backend/v1/auth/me');\n      if (!['admin', 'manager'].includes(me.user?.role)) { setAuthorized(false); throw new Error('This workspace is restricted to CRM administrators and managers.'); }\n      setAuthorized(true);\n      const [leadData, ownerData, viewData, alertData, slaData] = await Promise.all([
         request(`/backend/v1/leads?${queryString}`),
         request('/backend/v1/lead-management/assignees'),
         request('/backend/v1/lead-management/views'),
@@ -263,7 +263,7 @@ export default function LeadManagementPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1500px] space-y-6 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-[1500px] space-y-6 px-4 py-6 sm:px-6">\n        {authorized === false && <div className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">This administration workspace is available to CRM administrators and managers only.</div>}
         {error && <div role="alert" className="flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>{error}</span><button onClick={() => setError('')}><X className="h-4 w-4" /></button></div>}
         {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
 
