@@ -15,6 +15,8 @@ const schema = new Schema({
   active: { type: Boolean, default: true },
   territories: [{ type: String, trim: true }],
   languages: [{ type: String, lowercase: true, trim: true }],
+  campaigns: [{ type: String, trim: true }],
+  forms: [{ type: String, trim: true }],
   available: { type: Boolean, default: true },
   maxOpenLeads: { type: Number, min: 1, default: 100 },
   workingHours: { type: Schema.Types.Mixed, default: null },
