@@ -24,7 +24,7 @@ type AlertItem = { id?: string; _id?: string; title: string; message: string; ty
 type Filters = { search: string; status: string; source: string; campaign: string; owner: string; minScore: string; maxScore: string; from: string; to: string };
 
 const initialFilters: Filters = { search: '', status: 'all', source: 'all', campaign: '', owner: 'all', minScore: '', maxScore: '', from: '', to: '' };
-const statuses: LeadStatus[] = [...LEAD_STATUSES];
+const statuses: LeadStatus[] = LEAD_STATUSES.map((status) => status.value);
 const label = (value: string) => value.replaceAll('_', ' ').replace(/\b\w/g, (m) => m.toUpperCase());
 const idOf = (item: { id?: string; _id?: string }) => item.id || item._id || '';
 const dateLabel = (value?: string | null) => value ? new Date(value).toLocaleString() : '—';
