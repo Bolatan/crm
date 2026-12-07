@@ -132,8 +132,7 @@ router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
   if (filter.owner === 'unassigned') filter.owner = null;
   const term = String(req.query.search || '').trim();
   if (term) {
-    const escaped = term.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
-    const rx = new RegExp(escaped, 'i');
+    const rx = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     filter.$or = [{ name: rx }, { email: rx }, { phone: rx }, { company: rx }, { campaign: rx }];
   }
   if (req.query.minScore !== undefined || req.query.maxScore !== undefined) {
