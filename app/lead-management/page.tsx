@@ -282,7 +282,7 @@ export default function LeadManagementPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
             <div className="flex flex-wrap gap-1">
               {([
-                ['leads', 'All leads'], ['duplicates', 'Duplicates'], ['sla', 'SLA breaches'], ['notifications', 'Notifications'],
+                ['leads', 'All leads'], ['duplicates', 'Duplicates'], ['sla', 'SLA breaches'], ['notifications', 'Notifications'], ['routing', 'Team routing'],
               ] as const).map(([key, text]) => <button key={key} onClick={() => setTab(key)} className={`rounded-md px-3 py-2 text-sm font-medium ${tab === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{text}{key === 'sla' && stats.breached > 0 ? ` · ${stats.breached}` : key === 'duplicates' && stats.duplicates > 0 ? ` · ${stats.duplicates}` : ''}</button>)}
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -348,6 +348,44 @@ export default function LeadManagementPage() {
           {tab === 'sla' && <div className="p-4">
             <div className="mb-3 flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-rose-600" /><h2 className="font-semibold">First-response SLA breaches</h2></div>
             {breaches.length === 0 ? <p className="rounded-lg border border-dashed p-8 text-center text-sm text-slate-500">No overdue first-response leads.</p> : <div className="space-y-2">{breaches.map((lead) => <div key={lead.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-medium">{lead.name}</p><p className="text-xs text-slate-500">Deadline: {dateLabel(lead.sla_due_at)} · {lead.email || lead.phone || 'No contact details'}</p></div><div className="flex items-center gap-2"><Badge variant="destructive">Overdue</Badge><Button size="sm" variant="outline" onClick={() => openDetail(lead)}>Open lead</Button></div></div>)}</div>}
+          </div>}
+
+          {tab === 'routing' && <div className="grid gap-5 p-4 lg:grid-cols-[280px_1fr]">
+            <div>
+              <h2 className="mb-2 font-semibold">Team members</h2>
+              <p className="mb-3 text-xs text-slate-500">Configure eligibility, capacity and working hours for automatic lead assignment.</p>
+              <div className="space-y-2">
+                {assignees.filter((a) => ['rep', 'manager'].includes(a.role)).map((a) => <button key={idOf(a)} onClick={() => selectRoutingMember(idOf(a))} className={'flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm hover:bg-slate-50 ' + (routingMemberId === idOf(a) ? 'border-indigo-300 bg-indigo-50' : '')}>
+                  <span><span className="block font-medium">{a.name}</span><span className="text-xs text-slate-500">{a.role} · {a.email}</span></span>
+                  <Badge variant="outline">{a.available === false ? 'Unavailable' : 'Available'}</Badge>
+                </button>)}
+              </div>
+            </div>
+            <div className="rounded-lg border p-4">
+              {!routingMemberId ? <p className="py-12 text-center text-sm text-slate-500">Select a team member to edit routing configuration.</p> : <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div><h3 className="font-semibold">{assignees.find((a) => idOf(a) === routingMemberId)?.name}</h3><p className="text-xs text-slate-500">Lead assignment profile</p></div>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={routingForm.available} onChange={(e) => setRoutingForm({ ...routingForm, available: e.target.checked })} />Available for assignment</label>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div><label className="mb-1 block text-xs font-medium">Maximum open leads</label><Input type="number" min="1" value={routingForm.maxOpenLeads} onChange={(e) => setRoutingForm({ ...routingForm, maxOpenLeads: e.target.value })} /></div>
+                  <div><label className="mb-1 block text-xs font-medium">Territories (comma-separated)</label><Input value={routingForm.territories} onChange={(e) => setRoutingForm({ ...routingForm, territories: e.target.value })} placeholder="Lagos, Ogun" /></div>
+                  <div><label className="mb-1 block text-xs font-medium">Languages</label><Input value={routingForm.languages} onChange={(e) => setRoutingForm({ ...routingForm, languages: e.target.value })} placeholder="en, yo" /></div>
+                  <div><label className="mb-1 block text-xs font-medium">Campaign IDs / names</label><Input value={routingForm.campaigns} onChange={(e) => setRoutingForm({ ...routingForm, campaigns: e.target.value })} placeholder="campaign-q4" /></div>
+                  <div className="sm:col-span-2"><label className="mb-1 block text-xs font-medium">Form IDs</label><Input value={routingForm.forms} onChange={(e) => setRoutingForm({ ...routingForm, forms: e.target.value })} placeholder="website-contact-form" /></div>
+                </div>
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={routingForm.useHours} onChange={(e) => setRoutingForm({ ...routingForm, useHours: e.target.checked })} />Restrict assignment to working hours</label>
+                  {routingForm.useHours && <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div><label className="mb-1 block text-xs font-medium">Timezone</label><Input value={routingForm.timezone} onChange={(e) => setRoutingForm({ ...routingForm, timezone: e.target.value })} placeholder="Africa/Lagos" /></div>
+                    <div><label className="mb-1 block text-xs font-medium">Days (sun,mon,tue…)</label><Input value={routingForm.days} onChange={(e) => setRoutingForm({ ...routingForm, days: e.target.value })} /></div>
+                    <div><label className="mb-1 block text-xs font-medium">Start time</label><Input type="time" value={routingForm.start} onChange={(e) => setRoutingForm({ ...routingForm, start: e.target.value })} /></div>
+                    <div><label className="mb-1 block text-xs font-medium">End time</label><Input type="time" value={routingForm.end} onChange={(e) => setRoutingForm({ ...routingForm, end: e.target.value })} /></div>
+                  </div>}
+                </div>
+                <Button onClick={saveRouting} disabled={busy || !routingForm.maxOpenLeads || Number(routingForm.maxOpenLeads) < 1}>Save routing profile</Button>
+              </div>}
+            </div>
           </div>}
 
           {tab === 'notifications' && <div className="space-y-2 p-4">
