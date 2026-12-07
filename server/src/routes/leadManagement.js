@@ -175,6 +175,7 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
     if (!owner) return res.status(404).json({ error: 'Active owner not found' });
     await Lead.updateMany({ _id: { $in: ids } }, { $set: { owner: owner._id, assigned_at: new Date(), assignment_method: 'bulk', assignment_queue: null } });
     await LeadActivity.insertMany(ids.map((lead) => ({ lead, actor: req.user.id, type: 'assigned', details: { ownerId: owner.id, method: 'bulk' } })));
+    await Alert.insertMany(ids.map((leadId) => ({ type: 'lead_assigned', severity: 'info', userId: owner._id, leadId, title: 'New leads assigned', message: 'One or more leads have been assigned to you.', actionUrl: '/lead-management' })));
   } else if (action === 'tag') {
     await Lead.updateMany({ _id: { $in: ids } }, { $addToSet: { tags: parsed.data.tag.toLowerCase() } });
     await LeadActivity.insertMany(ids.map((lead) => ({ lead, actor: req.user.id, type: 'tagged', details: { tag: parsed.data.tag } })));
