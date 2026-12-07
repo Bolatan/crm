@@ -17,7 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 
-type Assignee = { _id?: string; id?: string; name: string; email: string; role: string; available?: boolean };
+type Assignee = { _id?: string; id?: string; name: string; email: string; role: string; available?: boolean; territories?: string[]; languages?: string[]; campaigns?: string[]; forms?: string[]; maxOpenLeads?: number; workingHours?: { timezone?: string; days?: string[]; start?: string; end?: string } | null };
 type ActivityItem = { id?: string; _id?: string; type: string; details?: Record<string, unknown>; created_at: string; actor?: { name?: string; email?: string } };
 type SavedView = { name: string; filters: Record<string, string>; createdAt?: string };
 type AlertItem = { id?: string; _id?: string; title: string; message: string; type: string; severity: string; acknowledged?: boolean; createdAt?: string; actionUrl?: string };
@@ -52,7 +52,7 @@ export default function LeadManagementPage() {
   const [breaches, setBreaches] = useState<Lead[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [filters, setFilters] = useState<Filters>(initialFilters);
-  const [tab, setTab] = useState<'leads' | 'duplicates' | 'sla' | 'notifications'>('leads');
+  const [tab, setTab] = useState<'leads' | 'duplicates' | 'sla' | 'notifications' | 'routing'>('leads');
   const [selected, setSelected] = useState<string[]>([]);
   const [detail, setDetail] = useState<Lead | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -70,6 +70,8 @@ export default function LeadManagementPage() {
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [duplicateTarget, setDuplicateTarget] = useState('');
   const [duplicateAction, setDuplicateAction] = useState('merge');
+  const [routingMemberId, setRoutingMemberId] = useState('');
+  const [routingForm, setRoutingForm] = useState({ available: true, maxOpenLeads: '100', territories: '', languages: '', campaigns: '', forms: '', timezone: 'Africa/Lagos', days: 'mon,tue,wed,thu,fri', start: '09:00', end: '17:00', useHours: false });
 
   const request = useCallback(async (path: string, init?: RequestInit) => {
     const res = await apiFetch(path, init);
@@ -198,6 +200,45 @@ export default function LeadManagementPage() {
     await mutate(`/backend/v1/lead-management/${lead.id}/convert`, {});
     setDetail(null);
   };
+  const selectRoutingMember = (id: string) => {
+    setRoutingMemberId(id);
+    const member = assignees.find((a) => idOf(a) === id);
+    if (!member) return;
+    const hours = member.workingHours;
+    setRoutingForm({
+      available: member.available !== false,
+      maxOpenLeads: String(member.maxOpenLeads ?? 100),
+      territories: (member.territories ?? []).join(', '),
+      languages: (member.languages ?? []).join(', '),
+      campaigns: (member.campaigns ?? []).join(', '),
+      forms: (member.forms ?? []).join(', '),
+      timezone: hours?.timezone || 'Africa/Lagos',
+      days: (hours?.days ?? ['mon', 'tue', 'wed', 'thu', 'fri']).join(','),
+      start: hours?.start || '09:00',
+      end: hours?.end || '17:00',
+      useHours: Boolean(hours),
+    });
+  };
+
+  const saveRouting = async () => {
+    if (!routingMemberId) return;
+    const split = (value: string) => value.split(',').map((v) => v.trim()).filter(Boolean);
+    await mutate('/backend/v1/lead-management/assignees/' + routingMemberId + '/routing', {
+      available: routingForm.available,
+      maxOpenLeads: Number(routingForm.maxOpenLeads),
+      territories: split(routingForm.territories),
+      languages: split(routingForm.languages),
+      campaigns: split(routingForm.campaigns),
+      forms: split(routingForm.forms),
+      workingHours: routingForm.useHours ? {
+        timezone: routingForm.timezone,
+        days: split(routingForm.days).map((d) => d.toLowerCase()),
+        start: routingForm.start,
+        end: routingForm.end,
+      } : null,
+    }, 'PATCH');
+  };
+
   const acknowledge = async (alert: AlertItem) => {
     await mutate(`/backend/v1/lead-management/notifications/${idOf(alert)}/acknowledge`, {}, 'PATCH');
   };
