@@ -1,4 +1,4 @@
-export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'won' | 'lost';
+export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'nurturing' | 'disqualified' | 'converted' | 'won' | 'lost';
 
 export type LeadSource =
   | 'facebook'
@@ -21,6 +21,20 @@ export interface Lead {
   email: string | null;
   phone: string | null;
   company?: string | null;
+  country?: string;
+  language?: string | null;
+  territory?: string | null;
+  owner?: { id: string; name: string; email: string } | string | null;
+  assigned_at?: string | null;
+  assignment_method?: string | null;
+  tags?: string[];
+  score?: number;
+  score_breakdown?: Record<string, number>;
+  disqualified_reason?: string | null;
+  converted_at?: string | null;
+  sla_due_at?: string | null;
+  first_response_at?: string | null;
+  validation_flags?: string[];
   message: string | null;
   source: LeadSource;
   campaign: string | null;
@@ -205,6 +219,9 @@ export const LEAD_STATUSES: { value: LeadStatus; label: string }[] = [
   { value: 'new', label: 'New' },
   { value: 'contacted', label: 'Contacted' },
   { value: 'qualified', label: 'Qualified' },
+  { value: 'nurturing', label: 'Nurturing' },
+  { value: 'disqualified', label: 'Disqualified' },
+  { value: 'converted', label: 'Converted' },
   { value: 'won', label: 'Won' },
   { value: 'lost', label: 'Lost' },
 ];
