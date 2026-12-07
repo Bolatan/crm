@@ -4,7 +4,7 @@ export const LEAD_STATUSES = ['new','contacted','qualified','won','lost'];
 export const LEAD_SOURCES = ['facebook','instagram','tiktok','google','website','manual','linkedin','whatsapp'];
 const schema = new Schema({
  name:{type:String,required:true,trim:true,maxlength:200}, email:{type:String,lowercase:true,trim:true,default:null},
- phone:{type:String,trim:true,default:null}, message:{type:String,default:null}, source:{type:String,enum:LEAD_SOURCES,default:'manual'},
+ phone:{type:String,trim:true,default:null}, company:{type:String,trim:true,default:null}, answers:Schema.Types.Mixed, message:{type:String,default:null}, source:{type:String,enum:LEAD_SOURCES,default:'manual'},
  campaign:{type:String,default:null}, status:{type:String,enum:LEAD_STATUSES,default:'new'}, value:{type:Number,min:0,default:null},
  notes:{type:String,default:null}, platform:{type:String,default:null}, platform_lead_id:{type:String,default:null},
  page_name:String,form_name:String,ad_set:String,ad_name:String,utm_source:String,utm_medium:String,utm_campaign:String,
