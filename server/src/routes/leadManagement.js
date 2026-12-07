@@ -124,6 +124,8 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: 'Invalid bulk action', details: parsed.error.issues });
   const { ids, action } = parsed.data;
   if (action === 'assign' && !objectId(parsed.data.ownerId)) return res.status(400).json({ error: 'A valid ownerId is required' });
+  if (action === 'tag' && !parsed.data.tag) return res.status(400).json({ error: 'A tag is required' });
+  if (action === 'status' && !parsed.data.status) return res.status(400).json({ error: 'A status is required' });
   if (action === 'status' && parsed.data.status === 'disqualified' && !parsed.data.reason) return res.status(400).json({ error: 'A disqualification reason is required' });
   if (action === 'assign') {
     const owner = await User.findOne({ _id: parsed.data.ownerId, active: true });
