@@ -78,6 +78,14 @@ GET /backend/jobs/check-lead-sla
 
 The scheduler should call this endpoint at a cadence appropriate to the SLA policy (for example, every minute). It marks overdue new leads as breached and creates in-app alerts for active administrators/managers.
 
+After deploying the schema changes, run the existing index synchronization script once from the `server` directory:
+
+```bash
+npm run indexes
+```
+
+This synchronizes indexes for leads, activity history, conversion records and notifications.
+
 ## Integration boundaries
 
 The repository currently implements in-app notifications and a generic outbound webhook. Native email, browser/mobile push, Slack, Microsoft Teams and WhatsApp delivery require provider credentials and channel adapters; the webhook is the extension point, not a claim that those channels are already connected. Third-party enrichment and predictive scoring remain future integrations. SLA deadlines currently use elapsed minutes; business-calendar-aware SLA pausing is a future enhancement.
