@@ -7,6 +7,8 @@ import Connector from '../models/Connector.js';
 import FieldMapping from '../models/FieldMapping.js';
 import Alert from '../models/Alert.js';
 import Conversation from '../models/Conversation.js';
+import LeadActivity from '../models/LeadActivity.js';
+import CRMRecord from '../models/CRMRecord.js';
 
 await connectDB();
 await Lead.syncIndexes();
@@ -15,5 +17,7 @@ await Connector.syncIndexes();
 await FieldMapping.syncIndexes();
 await Alert.syncIndexes();
 await Conversation.syncIndexes();
+await LeadActivity.syncIndexes();
+await CRMRecord.syncIndexes();
 console.log('Indexes are in sync');
 await mongoose.disconnect();
