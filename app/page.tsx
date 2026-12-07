@@ -400,18 +400,25 @@ export default function Dashboard() {
   }, [leads]);
 
   const changeStatus = async (lead: Lead, status: LeadStatus) => {
+    const disqualifiedReason = status === 'disqualified'
+      ? window.prompt('Enter the reason for disqualifying this lead:')
+      : undefined;
+    if (status === 'disqualified' && !disqualifiedReason?.trim()) return;
     setBusyId(lead.id);
     const prev = leads;
     setLeads((ls) => ls.map((l) => (l.id === lead.id ? { ...l, status } : l)));
-    const res = await apiFetch(`/backend/v1/leads/${lead.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    if (!res.ok) {
+    try {
+      const res = await apiFetch(`/backend/v1/leads/${lead.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, ...(disqualifiedReason ? { disqualified_reason: disqualifiedReason } : {}) }),
+      });
+      if (!res.ok) setLeads(prev);
+    } catch {
       setLeads(prev);
+    } finally {
+      setBusyId(null);
     }
-    setBusyId(null);
   };
 
   const removeLead = async (lead: Lead) => {
