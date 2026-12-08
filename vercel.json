@@ -2,8 +2,8 @@
   "installCommand": "npm install",
   "rewrites": [{ "source": "/backend/:path*", "destination": "/api/index?path=/backend/:path*" }],
   "crons": [
-    { "path": "/backend/jobs/retry-failed", "schedule": "0 8 * * *" },
-    { "path": "/backend/jobs/poll-connectors", "schedule": "0 8 * * *" },
-    { "path": "/backend/jobs/check-health", "schedule": "0 8 * * *" }
+    { "path": "/backend/jobs/retry-failed", "schedule": "0 0 * * *" },
+    { "path": "/backend/jobs/poll-connectors", "schedule": "0 0 * * *" },
+    { "path": "/backend/jobs/check-health", "schedule": "0 0 * * *" }
   ]
 }
