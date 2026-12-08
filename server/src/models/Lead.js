@@ -41,6 +41,9 @@ const schema = new Schema(
     conversion: { type: Schema.Types.Mixed, default: null },
 
     // Attribution & source details.
+    first_touch: { type: Schema.Types.Mixed, default: null },
+    last_touch: { type: Schema.Types.Mixed, default: null },
+    touch_history: { type: [Schema.Types.Mixed], default: [] },
     platform: { type: String, default: null },
     platform_lead_id: { type: String, default: null },
     page_id: { type: String, default: null },
@@ -113,6 +116,34 @@ schema.index({ name: 1, company: 1 });
 schema.index({ sla_due_at: 1, first_response_at: 1, sla_breached: 1 });
 
 schema.pre('save', function captureAutomationChanges() {
+  const attributionFields = [
+    'source', 'platform', 'campaign', 'campaign_id', 'adset_id', 'ad_set', 'ad_id', 'ad_name',
+    'form_id', 'form_name', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+  ];
+  const hasAttributionChange = attributionFields.some((field) => this.isModified(field));
+  if (this.isNew || hasAttributionChange) {
+    const touch = {
+      source: this.platform || this.source || null,
+      platform: this.platform || null,
+      campaign: this.campaign || this.campaign_id || this.utm_campaign || null,
+      campaign_id: this.campaign_id || null,
+      adset_id: this.adset_id || null,
+      ad_set: this.ad_set || null,
+      ad_id: this.ad_id || null,
+      ad_name: this.ad_name || null,
+      form_id: this.form_id || null,
+      form_name: this.form_name || null,
+      utm_source: this.utm_source || null,
+      utm_medium: this.utm_medium || null,
+      utm_campaign: this.utm_campaign || null,
+      utm_content: this.utm_content || null,
+      utm_term: this.utm_term || null,
+      captured_at: new Date(),
+    };
+    if (this.isNew || !this.first_touch) this.first_touch = touch;
+    this.last_touch = touch;
+    this.touch_history = [...(this.touch_history || []), touch].slice(-50);
+  }
   if (this.$locals.skipAutomation) return;
   this.$locals.automationEvent = {
     created: this.isNew,
