@@ -41,6 +41,12 @@ test('lead management routes require a signed-in session', async () => {
   assert.equal((await fetch(`${base}/v1/lead-management/bulk`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
 });
 
+test('user management is restricted to administrators', async () => {
+  assert.equal((await fetch(`${base}/v1/users`)).status, 401);
+  const managerRes = await fetch(`${base}/v1/users`, { headers: { cookie: session() } });
+  assert.equal(managerRes.status, 403);
+});
+
 test('creating a lead validates input before touching the database', async () => {
   const headers = { cookie: session(), 'content-type': 'application/json' };
   const bad = await fetch(`${base}/v1/leads`, {
