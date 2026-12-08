@@ -39,6 +39,8 @@ test('lead routes require a signed-in session', async () => {
 test('lead management routes require a signed-in session', async () => {
   assert.equal((await fetch(`${base}/v1/lead-management/assignees`)).status, 401);
   assert.equal((await fetch(`${base}/v1/lead-management/bulk`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+  assert.equal((await fetch(`${base}/v1/lead-management/64b000000000000000000003/tasks`)).status, 401);
+  assert.equal((await fetch(`${base}/v1/lead-management/64b000000000000000000003/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Unauthorized task' }) })).status, 401);
 });
 
 test('user management is restricted to administrators', async () => {

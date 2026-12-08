@@ -8,6 +8,7 @@ import Alert from '../models/Alert.js';
 import LeadActivity from '../models/LeadActivity.js';
 import CRMRecord from '../models/CRMRecord.js';
 import Conversation from '../models/Conversation.js';
+import WorkflowTask from '../models/WorkflowTask.js';
 import { requireRole } from '../middleware/session.js';
 import { findDuplicate } from '../services/duplicates.js';
 
@@ -223,6 +224,89 @@ router.get('/:id/activities', idParam, async (req, res) => {
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const activities = await LeadActivity.find({ lead: lead._id }).sort({ created_at: -1 }).limit(500).populate('actor', 'name email');
   res.json({ activities });
+});
+
+router.post('/:id/activities', idParam, async (req, res) => {
+  const parsed = z.object({
+    type: z.enum(['call', 'email', 'meeting', 'note']),
+    subject: z.string().trim().min(1).max(200),
+    body: z.string().trim().max(5000).optional().default(''),
+    occurredAt: z.string().datetime().optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid activity details', details: parsed.error.issues });
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const occurredAt = parsed.data.occurredAt ? new Date(parsed.data.occurredAt) : new Date();
+  const activity = await LeadActivity.create({
+    lead: lead._id,
+    actor: req.user.id,
+    type: parsed.data.type,
+    details: { subject: parsed.data.subject, body: parsed.data.body, occurredAt },
+    created_at: occurredAt,
+  });
+  if (['call', 'email'].includes(parsed.data.type) && !lead.first_response_at) {
+    lead.first_response_at = occurredAt;
+    lead.first_contacted_at = occurredAt;
+    lead.sla_breached = false;
+    await lead.save();
+  }
+  await activity.populate('actor', 'name email');
+  res.status(201).json({ activity });
+});
+
+router.get('/:id/tasks', idParam, async (req, res) => {
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) }).select('_id').lean();
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const filter = { lead: lead._id };
+  if (!['admin', 'manager'].includes(req.user?.role)) filter.assignedTo = req.user.id;
+  const tasks = await WorkflowTask.find(filter).sort({ dueAt: 1, createdAt: -1 }).populate('assignedTo', 'name email').lean();
+  res.json({ tasks });
+});
+
+router.post('/:id/tasks', idParam, async (req, res) => {
+  const parsed = z.object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(2000).optional().default(''),
+    dueAt: z.string().datetime().nullable().optional(),
+    assignedTo: z.string().refine(objectId).optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid task details', details: parsed.error.issues });
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const canAssign = ['admin', 'manager'].includes(req.user?.role);
+  if (parsed.data.assignedTo && !canAssign && parsed.data.assignedTo !== String(req.user.id)) {
+    return res.status(403).json({ error: 'Only managers can assign tasks to another team member' });
+  }
+  const assigneeId = parsed.data.assignedTo || req.user.id;
+  if (canAssign || parsed.data.assignedTo) {
+    const assignee = await User.findOne({ _id: assigneeId, active: true, role: { $in: ['rep', 'manager', 'admin'] } }).select('_id');
+    if (!assignee) return res.status(400).json({ error: 'Assignee must be an active team member' });
+  }
+  const task = await WorkflowTask.create({
+    title: parsed.data.title,
+    description: parsed.data.description,
+    lead: lead._id,
+    assignedTo: assigneeId,
+    dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
+    source: 'manual',
+  });
+  await writeActivity(lead, req.user, 'task_created', { taskId: String(task._id), title: task.title, dueAt: task.dueAt });
+  await task.populate('assignedTo', 'name email');
+  res.status(201).json({ task });
+});
+
+router.patch('/:id/tasks/:taskId', idParam, async (req, res) => {
+  if (!objectId(req.params.taskId)) return res.status(400).json({ error: 'Invalid task id' });
+  const parsed = z.object({ status: z.enum(['open', 'in_progress', 'completed', 'cancelled']) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid task status', details: parsed.error.issues });
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) }).select('_id').lean();
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const taskFilter = { _id: req.params.taskId, lead: lead._id };
+  if (!['admin', 'manager'].includes(req.user?.role)) taskFilter.assignedTo = req.user.id;
+  const task = await WorkflowTask.findOneAndUpdate(taskFilter, { $set: { status: parsed.data.status } }, { new: true, runValidators: true }).populate('assignedTo', 'name email');
+  if (!task) return res.status(404).json({ error: 'Task not found' });
+  await writeActivity(lead, req.user, 'task_status_changed', { taskId: String(task._id), title: task.title, status: task.status });
+  res.json({ task });
 });
 
 router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), async (req, res) => {

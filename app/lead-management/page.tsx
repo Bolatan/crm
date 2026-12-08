@@ -19,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea';
 
 type Assignee = { _id?: string; id?: string; name: string; email: string; role: string; available?: boolean; territories?: string[]; languages?: string[]; campaigns?: string[]; forms?: string[]; maxOpenLeads?: number; workingHours?: { timezone?: string; days?: string[]; start?: string; end?: string } | null };
 type ActivityItem = { id?: string; _id?: string; type: string; details?: Record<string, unknown>; created_at: string; actor?: { name?: string; email?: string } };
+type LeadTask = { id?: string; _id?: string; title: string; description?: string; status: 'open' | 'in_progress' | 'completed' | 'cancelled'; dueAt?: string | null; assignedTo?: { name?: string; email?: string } | string | null };
 type SavedView = { name: string; filters: Record<string, string>; createdAt?: string };
 type AlertItem = { id?: string; _id?: string; title: string; message: string; type: string; severity: string; acknowledged?: boolean; createdAt?: string; actionUrl?: string };
 type Filters = { search: string; status: string; source: string; campaign: string; owner: string; minScore: string; maxScore: string; from: string; to: string };
@@ -51,6 +52,14 @@ export default function LeadManagementPage() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [breaches, setBreaches] = useState<Lead[]>([]);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
+  const [leadTasks, setLeadTasks] = useState<LeadTask[]>([]);
+  const [activityType, setActivityType] = useState<'call' | 'email' | 'meeting' | 'note'>('call');
+  const [activitySubject, setActivitySubject] = useState('');
+  const [activityBody, setActivityBody] = useState('');
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskDescription, setTaskDescription] = useState('');
+  const [taskDueAt, setTaskDueAt] = useState('');
+  const [taskAssignee, setTaskAssignee] = useState('');
   const [filters, setFilters] = useState<Filters>(initialFilters);
   const [tab, setTab] = useState<'leads' | 'duplicates' | 'sla' | 'notifications' | 'routing'>('leads');
   const [selected, setSelected] = useState<string[]>([]);
@@ -146,12 +155,51 @@ export default function LeadManagementPage() {
   };
 
   const openDetail = async (lead: Lead) => {
-    setDetail(lead); setLoadingDetail(true); setActivities([]);
+    setDetail(lead); setLoadingDetail(true); setActivities([]); setLeadTasks([]);
+    setTaskTitle(''); setTaskDescription(''); setTaskDueAt(''); setTaskAssignee('');
     try {
-      const data = await request(`/backend/v1/lead-management/${lead.id}/activities`);
-      setActivities(Array.isArray(data.activities) ? data.activities : []);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not load lead activity'); }
+      const [activityData, taskData] = await Promise.all([
+        request(`/backend/v1/lead-management/${lead.id}/activities`),
+        request(`/backend/v1/lead-management/${lead.id}/tasks`),
+      ]);
+      setActivities(Array.isArray(activityData.activities) ? activityData.activities : []);
+      setLeadTasks(Array.isArray(taskData.tasks) ? taskData.tasks : []);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not load lead activity and tasks'); }
     finally { setLoadingDetail(false); }
+  };
+
+  const createLeadTask = async (lead: Lead) => {
+    if (!taskTitle.trim()) return;
+    setBusy(true); setError('');
+    try {
+      const data = await request(`/backend/v1/lead-management/${lead.id}/tasks`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: taskTitle.trim(), description: taskDescription.trim(),
+          dueAt: taskDueAt ? new Date(taskDueAt).toISOString() : null,
+          ...(taskAssignee ? { assignedTo: taskAssignee } : {}),
+        }),
+      });
+      setLeadTasks((current) => [data.task, ...current]);
+      setTaskTitle(''); setTaskDescription(''); setTaskDueAt(''); setTaskAssignee('');
+      setNotice('Task added to the lead timeline.');
+      const activityData = await request(`/backend/v1/lead-management/${lead.id}/activities`);
+      setActivities(Array.isArray(activityData.activities) ? activityData.activities : []);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not create task'); }
+    finally { setBusy(false); }
+  };
+
+  const updateLeadTask = async (lead: Lead, task: LeadTask, status: LeadTask['status']) => {
+    const taskId = idOf(task);
+    if (!taskId) return;
+    try {
+      const data = await request(`/backend/v1/lead-management/${lead.id}/tasks/${taskId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }),
+      });
+      setLeadTasks((current) => current.map((item) => idOf(item) === taskId ? data.task : item));
+      const activityData = await request(`/backend/v1/lead-management/${lead.id}/activities`);
+      setActivities(Array.isArray(activityData.activities) ? activityData.activities : []);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not update task'); }
   };
 
   const assignOne = async (lead: Lead, ownerId?: string) => {
@@ -416,6 +464,22 @@ export default function LeadManagementPage() {
                 {detail.validation_flags?.length ? <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Validation warnings: {detail.validation_flags.map(label).join(', ')}</div> : null}
                 {detail.notes && <div><h3 className="mb-1 text-sm font-semibold">Notes</h3><p className="whitespace-pre-wrap text-sm text-slate-600">{detail.notes}</p></div>}
                 {detail.tags?.length ? <div className="flex flex-wrap gap-1">{detail.tags.map((t) => <Badge key={t} variant="secondary">{t}</Badge>)}</div> : null}
+                <section aria-label="Lead tasks and reminders" className="rounded-lg border p-3">
+                  <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Tasks &amp; reminders</h3><span className="text-xs text-slate-500">{leadTasks.length} task{leadTasks.length === 1 ? '' : 's'}</span></div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid gap-1.5"><label htmlFor="lead-task-title" className="text-xs font-medium">Task title</label><Input id="lead-task-title" maxLength={200} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Call back about the property" /></div>
+                    <div className="grid gap-1.5"><label htmlFor="lead-task-due" className="text-xs font-medium">Reminder date (optional)</label><Input id="lead-task-due" type="datetime-local" value={taskDueAt} onChange={(event) => setTaskDueAt(event.target.value)} /></div>
+                    <div className="grid gap-1.5"><label htmlFor="lead-task-description" className="text-xs font-medium">Notes (optional)</label><Textarea id="lead-task-description" rows={2} maxLength={2000} value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} placeholder="Add a short reminder" /></div>
+                    <div className="grid content-start gap-1.5"><label htmlFor="lead-task-assignee" className="text-xs font-medium">Assigned to</label><select id="lead-task-assignee" className="h-9 rounded-md border bg-background px-2 text-sm" value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Me</option>{assignees.filter((member) => ['rep', 'manager'].includes(member.role)).map((member) => <option key={idOf(member)} value={idOf(member)}>{member.name}</option>)}</select></div>
+                  </div>
+                  <Button className="mt-3" size="sm" onClick={() => createLeadTask(detail)} disabled={busy || !taskTitle.trim()}>Add task</Button>
+                  <div className="mt-3 flex flex-col gap-2">
+                    {loadingDetail ? <p className="text-sm text-slate-500">Loading tasks…</p> : leadTasks.length === 0 ? <p className="text-sm text-slate-500">No tasks scheduled for this lead.</p> : leadTasks.map((task) => <div key={idOf(task)} className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-slate-50 p-2.5">
+                      <div className="min-w-0"><p className="break-words text-sm font-medium">{task.title}</p>{task.description && <p className="mt-0.5 text-xs text-slate-600">{task.description}</p>}<p className="mt-1 text-xs text-slate-500">Due {dateLabel(task.dueAt)} · {typeof task.assignedTo === 'object' && task.assignedTo ? task.assignedTo.name || task.assignedTo.email || 'Assigned' : 'Me'}</p></div>
+                      <label className="sr-only" htmlFor={`task-status-${idOf(task)}`}>Status for {task.title}</label><select id={`task-status-${idOf(task)}`} className="h-8 rounded-md border bg-background px-2 text-xs" value={task.status} onChange={(event) => updateLeadTask(detail, task, event.target.value as LeadTask['status'])}><option value="open">Open</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select>
+                    </div>)}
+                  </div>
+                </section>
                 <div><h3 className="mb-2 flex items-center gap-2 text-sm font-semibold"><Activity className="h-4 w-4" />Activity timeline</h3>{loadingDetail ? <p className="text-sm text-slate-500">Loading activity…</p> : activities.length === 0 ? <p className="text-sm text-slate-500">No activity recorded yet.</p> : <div className="space-y-3 border-l pl-4">{activities.map((a,i) => <div key={a.id || a._id || i} className="relative"><span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-indigo-500" /><p className="text-sm font-medium">{label(a.type)}</p><p className="text-xs text-slate-500">{dateLabel(a.created_at)} · {a.actor?.name || 'System'}</p>{a.details && Object.keys(a.details).length > 0 && <p className="mt-1 break-words text-xs text-slate-500">{JSON.stringify(a.details)}</p>}</div>)}</div>}</div>
               </div>
               <aside className="space-y-3 rounded-lg border p-3">
