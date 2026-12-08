@@ -445,7 +445,7 @@ export default function Dashboard() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Link href="/connectors">
+            <Link href="/lead-management">\n              <Button variant="outline" size="sm" className="gap-1.5">\n                <UserPlus className="h-4 w-4" />\n                <span className="hidden sm:inline">Lead management</span>\n              </Button>\n            </Link>\n            <Link href="/connectors">
               <Button variant="outline" size="sm" className="gap-1.5">
                 <Plug className="h-4 w-4" />
                 <span className="hidden sm:inline">Connectors</span>

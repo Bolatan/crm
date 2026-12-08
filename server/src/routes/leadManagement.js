@@ -72,8 +72,34 @@ async function chooseOwner(lead, strategy = 'round_robin', exclude = []) {
 }
 
 router.get('/assignees', async (_req, res) => {
-  const users = await User.find({ active: true }).select('name email role territories languages available').sort({ name: 1 }).lean();
+  const users = await User.find({ active: true }).select('name email role territories languages campaigns forms available maxOpenLeads workingHours').sort({ name: 1 }).lean();
   res.json({ users });
+});
+
+router.patch('/assignees/:userId/routing', requireRole('admin', 'manager'), async (req, res) => {
+  if (!objectId(req.params.userId)) return res.status(400).json({ error: 'Invalid user id' });
+  const parsed = z.object({
+    available: z.boolean(),
+    maxOpenLeads: z.number().int().min(1).max(10000),
+    territories: z.array(z.string().trim().min(1).max(100)).max(100),
+    languages: z.array(z.string().trim().min(2).max(40)).max(50),
+    campaigns: z.array(z.string().trim().min(1).max(200)).max(200),
+    forms: z.array(z.string().trim().min(1).max(200)).max(200),
+    workingHours: z.object({
+      timezone: z.string().trim().min(1).max(80),
+      days: z.array(z.enum(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'])).max(7),
+      start: z.string().refine((v) => { const [h, m] = v.split(':').map(Number); return v.length === 5 && v[2] === ':' && Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59; }),
+      end: z.string().refine((v) => { const [h, m] = v.split(':').map(Number); return v.length === 5 && v[2] === ':' && Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59; }),
+    }).nullable(),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid routing configuration', details: parsed.error.issues });
+  const user = await User.findOneAndUpdate(
+    { _id: req.params.userId, active: true, role: { $in: ['rep', 'manager'] } },
+    { $set: parsed.data },
+    { new: true, runValidators: true, select: 'name email role territories languages campaigns forms available maxOpenLeads workingHours' },
+  );
+  if (!user) return res.status(404).json({ error: 'Active team member not found' });
+  res.json({ user });
 });
 
 router.get('/notifications', async (req, res) => {
@@ -103,6 +129,22 @@ router.post('/views', async (req, res) => {
 router.get('/export', requireRole('admin', 'manager'), async (req, res) => {
   const filter = {};
   for (const key of ['status', 'source', 'campaign', 'owner']) if (req.query[key]) filter[key] = String(req.query[key]);
+  if (filter.owner === 'unassigned') filter.owner = null;
+  const term = String(req.query.search || '').trim();
+  if (term) {
+    const rx = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ name: rx }, { email: rx }, { phone: rx }, { company: rx }, { campaign: rx }];
+  }
+  if (req.query.minScore !== undefined || req.query.maxScore !== undefined) {
+    filter.score = {};
+    if (req.query.minScore !== undefined) filter.score.$gte = Number(req.query.minScore);
+    if (req.query.maxScore !== undefined) filter.score.$lte = Number(req.query.maxScore);
+  }
+  if (req.query.from || req.query.to) {
+    filter.created_at = {};
+    if (req.query.from) filter.created_at.$gte = new Date(String(req.query.from));
+    if (req.query.to) filter.created_at.$lte = new Date(String(req.query.to));
+  }
   const leads = await Lead.find(filter).sort({ created_at: -1 }).limit(10000).lean();
   const columns = ['name', 'email', 'phone', 'company', 'status', 'source', 'campaign', 'owner', 'score', 'created_at'];
   const escape = (value) => '"' + String(value ?? '').replace(/"/g, '""') + '"';
@@ -132,6 +174,7 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
     if (!owner) return res.status(404).json({ error: 'Active owner not found' });
     await Lead.updateMany({ _id: { $in: ids } }, { $set: { owner: owner._id, assigned_at: new Date(), assignment_method: 'bulk', assignment_queue: null } });
     await LeadActivity.insertMany(ids.map((lead) => ({ lead, actor: req.user.id, type: 'assigned', details: { ownerId: owner.id, method: 'bulk' } })));
+    await Alert.insertMany(ids.map((leadId) => ({ type: 'lead_assigned', severity: 'info', userId: owner._id, leadId, title: 'New leads assigned', message: 'One or more leads have been assigned to you.', actionUrl: '/lead-management' })));
   } else if (action === 'tag') {
     await Lead.updateMany({ _id: { $in: ids } }, { $addToSet: { tags: parsed.data.tag.toLowerCase() } });
     await LeadActivity.insertMany(ids.map((lead) => ({ lead, actor: req.user.id, type: 'tagged', details: { tag: parsed.data.tag } })));

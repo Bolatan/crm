@@ -59,6 +59,7 @@ router.get('/', async (req, res) => {
   for (const key of filters) {
     if (req.query[key]) f[key] = String(req.query[key]);
   }
+  if (f.owner === 'unassigned') f.owner = null;
   if (f.status && !LEAD_STATUSES.includes(f.status)) return res.status(400).json({ error: 'Invalid status' });
   if (req.query.minScore !== undefined || req.query.maxScore !== undefined) {
     f.score = {};
