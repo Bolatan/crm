@@ -112,6 +112,31 @@ schema.index({ owner: 1, status: 1, created_at: -1 });
 schema.index({ name: 1, company: 1 });
 schema.index({ sla_due_at: 1, first_response_at: 1, sla_breached: 1 });
 
+schema.pre('save', function captureAutomationChanges() {
+  if (this.$locals.skipAutomation) return;
+  this.$locals.automationEvent = {
+    created: this.isNew,
+    changedFields: [...new Set([...this.modifiedPaths(), ...(this.$locals.automationChangedFields || [])])],
+    previousStatus: this.isNew ? null : this.$locals.previousStatus,
+  };
+  delete this.$locals.automationChangedFields;
+});
+schema.post('save', async function dispatchAutomation(doc) {
+  const event = doc.$locals.automationEvent;
+  delete doc.$locals.automationEvent;
+  if (!event) return;
+  try {
+    const { dispatchLeadEvent } = await import('../services/automation.js');
+    if (event.created) await dispatchLeadEvent(doc, 'lead_created', event.changedFields);
+    else {
+      if (event.changedFields.includes('status')) await dispatchLeadEvent(doc, 'stage_changed', ['status']);
+      await dispatchLeadEvent(doc, 'field_changed', event.changedFields);
+    }
+  } catch (error) {
+    console.error('Lead automation dispatch failed:', error?.message ?? error);
+  }
+});
+
 schema.pre('validate', function setFirstResponseDeadline(next) {
   if (this.isNew && !this.sla_due_at && this.status === 'new') {
     this.sla_due_at = new Date(Date.now() + Math.max(1, Number(process.env.LEAD_FIRST_RESPONSE_SLA_MINUTES) || 15) * 60_000);

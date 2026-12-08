@@ -1,98 +1,33 @@
-import { Router } from 'express';
+import {Router} from 'express';
 import mongoose from 'mongoose';
-import { z } from 'zod';
-import { connectDB } from '../db.js';
-import { Opportunity, Pipeline, Product } from '../models/Opportunity.js';
+import {z} from 'zod';
+import {connectDB} from '../db.js';
+import {Opportunity,Pipeline,Product,Quote,Counter} from '../models/Opportunity.js';
 import User from '../models/User.js';
-import { requireRole } from '../middleware/session.js';
-
-const router = Router();
-router.use(async (_req, _res, next) => { try { await connectDB(); next(); } catch (e) { next(e); } });
-const validId = (v) => mongoose.isValidObjectId(v);
-const idCheck = (req, res, next) => validId(req.params.id) ? next() : res.status(400).json({ error: 'Invalid id' });
-const canManage = requireRole('admin', 'manager');
-const opportunityInput = z.object({
-  name: z.string().trim().min(1).max(200), account: z.string().max(200).optional(), contact: z.string().max(200).optional(),
-  pipelineId: z.string().refine(validId), stageId: z.string().refine(validId), value: z.coerce.number().min(0),
-  currency: z.enum(['NGN','USD','GBP','EUR']).default('NGN'), expectedCloseDate: z.string().optional(),
-  ownerId: z.string().optional(), nextStep: z.string().max(1000).optional(),
-});
-router.get('/pipelines', async (_req, res) => res.json({ pipelines: await Pipeline.find({ active: true }).sort({ createdAt: 1 }).lean() }));
-router.post('/pipelines', canManage, async (req, res) => {
-  const parsed = z.object({ name: z.string().trim().min(1).max(100), stages: z.array(z.object({ name: z.string().trim().min(1), probability: z.number().min(0).max(100), requiredFields: z.array(z.string()).default([]) })).min(1) }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Invalid pipeline', details: parsed.error.issues });
-  const pipeline = await Pipeline.create(parsed.data); res.status(201).json({ pipeline });
-});
-router.patch('/pipelines/:id', canManage, async (req, res) => {
-  if (!validId(req.params.id)) return res.status(400).json({ error: 'Invalid pipeline id' });
-  const parsed = z.object({ name: z.string().trim().min(1).optional(), stages: z.array(z.object({ _id: z.string().optional(), name: z.string().trim().min(1), probability: z.number().min(0).max(100), requiredFields: z.array(z.string()).default([]) })).min(1).optional(), active: z.boolean().optional() }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Invalid pipeline configuration' });
-  const pipeline = await Pipeline.findByIdAndUpdate(req.params.id, { $set: parsed.data }, { new: true, runValidators: true });
-  if (!pipeline) return res.status(404).json({ error: 'Pipeline not found' }); res.json({ pipeline });
-});
-router.get('/opportunities', async (req, res) => {
-  const filter = {};
-  if (req.query.pipeline && validId(req.query.pipeline)) filter.pipeline = req.query.pipeline;
-  if (req.query.owner && validId(req.query.owner)) filter.owner = req.query.owner;
-  if (req.query.stage && validId(req.query.stage)) filter.stage = req.query.stage;
-  if (req.query.currency) filter.currency = String(req.query.currency);
-  const opportunities = await Opportunity.find(filter).populate('owner', 'name email').sort({ updatedAt: -1 }).limit(1000).lean();
-  res.json({ opportunities });
-});
-router.post('/opportunities', async (req, res) => {
-  const parsed = opportunityInput.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: 'Invalid opportunity', details: parsed.error.issues });
-  const data = parsed.data;
-  const pipeline = await Pipeline.findById(data.pipelineId);
-  const stage = pipeline?.stages.id(data.stageId);
-  if (!pipeline || !stage) return res.status(400).json({ error: 'Select a valid pipeline stage' });
-  if (stage.requiredFields.some((field) => !data[field] && !data[({expectedCloseDate:'expectedCloseDate',ownerId:'ownerId'}[field] || field)])) return res.status(400).json({ error: 'Required stage fields are missing', requiredFields: stage.requiredFields });
-  if (data.ownerId && (!validId(data.ownerId) || !(await User.exists({ _id: data.ownerId, active: true })))) return res.status(400).json({ error: 'Invalid opportunity owner' });
-  const opportunity = await Opportunity.create({ name:data.name, account:data.account, contact:data.contact, pipeline:pipeline._id, stage:stage._id, stageName:stage.name, probability:stage.probability, value:data.value, currency:data.currency, expectedCloseDate:data.expectedCloseDate || null, owner:data.ownerId || req.user.id, nextStep:data.nextStep, createdBy:req.user.id, stageHistory:[{ stageId:stage._id, stageName:stage.name, probability:stage.probability, changedBy:req.user.id }] });
-  res.status(201).json({ opportunity });
-});
-router.patch('/opportunities/:id', idCheck, async (req, res) => {
-  const opportunity = await Opportunity.findById(req.params.id);
-  if (!opportunity) return res.status(404).json({ error: 'Opportunity not found' });
-  const parsed = z.object({ name:z.string().trim().min(1).max(200).optional(), account:z.string().max(200).optional(), contact:z.string().max(200).optional(), value:z.coerce.number().min(0).optional(), currency:z.enum(['NGN','USD','GBP','EUR']).optional(), expectedCloseDate:z.string().nullable().optional(), ownerId:z.string().nullable().optional(), nextStep:z.string().max(1000).optional() }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error:'Invalid opportunity update' });
-  const d = parsed.data;
-  if (d.ownerId && (!validId(d.ownerId) || !(await User.exists({ _id:d.ownerId, active:true })))) return res.status(400).json({ error:'Invalid owner' });
-  for (const [key,value] of Object.entries(d)) opportunity[key === 'ownerId' ? 'owner' : key] = value === '' ? null : value;
-  await opportunity.save(); res.json({ opportunity });
-});
-router.patch('/opportunities/:id/stage', idCheck, async (req, res) => {
-  const opportunity = await Opportunity.findById(req.params.id);
-  if (!opportunity) return res.status(404).json({ error:'Opportunity not found' });
-  const parsed = z.object({ stageId:z.string().refine(validId), lossReason:z.string().trim().max(500).optional() }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error:'Invalid stage change' });
-  const pipeline = await Pipeline.findById(opportunity.pipeline);
-  const stage = pipeline?.stages.id(parsed.data.stageId);
-  if (!stage) return res.status(400).json({ error:'Stage does not belong to this pipeline' });
-  const required = stage.requiredFields.filter((field) => {
-    const value = field === 'owner' ? opportunity.owner : field === 'expectedCloseDate' ? opportunity.expectedCloseDate : opportunity[field];
-    return value === undefined || value === null || value === '';
-  });
-  if (required.length) return res.status(422).json({ error:'Complete required fields before moving to this stage', requiredFields:required });
-  if (/lost/i.test(stage.name) && !parsed.data.lossReason) return res.status(422).json({ error:'A loss reason is required when marking an opportunity lost' });
-  opportunity.stage = stage._id; opportunity.stageName = stage.name; opportunity.probability = stage.probability;
-  opportunity.lossReason = /lost/i.test(stage.name) ? parsed.data.lossReason : null;
-  opportunity.closedAt = /won|lost/i.test(stage.name) ? new Date() : null;
-  opportunity.stageHistory.push({ stageId:stage._id, stageName:stage.name, probability:stage.probability, changedAt:new Date(), changedBy:req.user.id, note:opportunity.lossReason || '' });
-  await opportunity.save(); res.json({ opportunity });
-});
-router.get('/forecast', async (req, res) => {
-  const match = {};
-  if (req.query.pipeline && validId(req.query.pipeline)) match.pipeline = new mongoose.Types.ObjectId(req.query.pipeline);
-  if (req.query.currency) match.currency = String(req.query.currency);
-  if (req.query.from || req.query.to) { match.expectedCloseDate = {}; if (req.query.from) match.expectedCloseDate.$gte = new Date(String(req.query.from)); if (req.query.to) match.expectedCloseDate.$lte = new Date(String(req.query.to)); }
-  const rows = await Opportunity.aggregate([{ $match:match }, { $group:{ _id:{ owner:'$owner', currency:'$currency' }, count:{ $sum:1 }, total:{ $sum:'$value' }, weighted:{ $sum:{ $multiply:['$value',{ $divide:['$probability',100] }] } } } }]);
-  res.json({ forecast:rows });
-});
-router.get('/products', async (_req, res) => res.json({ products:await Product.find({ active:true }).sort({ name:1 }).lean() }));
-router.post('/products', canManage, async (req, res) => {
- const parsed=z.object({name:z.string().trim().min(1),sku:z.string().optional(),description:z.string().optional(),prices:z.array(z.object({currency:z.enum(['NGN','USD','GBP','EUR']),amount:z.number().min(0),priceBook:z.string().default('Default')})).default([])}).safeParse(req.body);
- if(!parsed.success)return res.status(400).json({error:'Invalid product'});
- const product=await Product.create(parsed.data);res.status(201).json({product});
-});
+import {requireRole} from '../middleware/session.js';
+import { dispatchOpportunityStageEvent } from '../services/automation.js';
+const router=Router();
+router.use(async(_req,_res,next)=>{try{await connectDB();next();}catch(e){next(e);}});
+const validId=v=>mongoose.isValidObjectId(v), currencies=['NGN','USD','GBP','EUR'], manager=requireRole('admin','manager');
+const stageFields=['owner','expectedCloseDate','account','contact','nextStep'];
+const stagesSchema=z.array(z.object({_id:z.string().refine(validId).optional(),name:z.string().trim().min(1).max(80),probability:z.number().min(0).max(100),requiredFields:z.array(z.enum(stageFields)).default([])})).min(1).max(30);
+const pipelineSchema=z.object({name:z.string().trim().min(1).max(100),description:z.string().max(500).optional(),stages:stagesSchema});
+router.get('/pipelines',async(_q,res)=>res.json({pipelines:await Pipeline.find({active:true}).sort({isDefault:-1,createdAt:1}).lean()}));
+router.post('/pipelines',manager,async(req,res)=>{const p=pipelineSchema.safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid pipeline',details:p.error.issues});const pipeline=await Pipeline.create({...p.data,createdBy:req.user.id});res.status(201).json({pipeline});});
+router.patch('/pipelines/:id',manager,async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid pipeline id'});const schema=z.object({name:z.string().trim().min(1).max(100).optional(),description:z.string().max(500).optional(),stages:stagesSchema.optional(),active:z.boolean().optional(),isDefault:z.boolean().optional()});const p=schema.safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid pipeline',details:p.error.issues});const existing=await Pipeline.findById(req.params.id);if(!existing)return res.status(404).json({error:'Pipeline not found'});if(p.data.stages){const retained=p.data.stages.filter(s=>s._id).map(s=>String(s._id));const removed=existing.stages.filter(s=>!retained.includes(String(s._id))).map(s=>s._id);if(removed.length&&await Opportunity.exists({pipeline:existing._id,stage:{$in:removed}}))return res.status(409).json({error:'Cannot remove a stage that still contains opportunities. Move those opportunities first.'});}if(p.data.isDefault)await Pipeline.updateMany({_id:{$ne:req.params.id}},{isDefault:false});Object.assign(existing,p.data);await existing.save();if(p.data.stages){for(const s of existing.stages){await Opportunity.updateMany({pipeline:existing._id,stage:s._id},{$set:{stageName:s.name,probability:s.probability}});}}res.json({pipeline:existing});});
+router.post('/pipelines/:id/set-default',manager,async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid id'});const p=await Pipeline.findOne({_id:req.params.id,active:true});if(!p)return res.status(404).json({error:'Active pipeline not found'});await Pipeline.updateMany({},{$set:{isDefault:false}});p.isDefault=true;await p.save();res.json({pipeline:p});});
+const oppSchema=z.object({name:z.string().trim().min(1).max(200),account:z.string().optional(),contact:z.string().optional(),contactEmail:z.string().email().or(z.literal('')).optional(),pipelineId:z.string().refine(validId),stageId:z.string().refine(validId),value:z.coerce.number().min(0),currency:z.enum(currencies).default('NGN'),expectedCloseDate:z.string().refine(v=>!v||!isNaN(new Date(v).getTime())).optional(),ownerId:z.string().optional(),nextStep:z.string().optional()});
+router.get('/opportunities',async(req,res)=>{const f={};for(const k of ['pipeline','owner','stage'])if(req.query[k]&&validId(req.query[k]))f[k]=req.query[k];if(currencies.includes(String(req.query.currency)))f.currency=String(req.query.currency);if(req.query.from||req.query.to){f.expectedCloseDate={};if(req.query.from)f.expectedCloseDate.$gte=new Date(String(req.query.from));if(req.query.to)f.expectedCloseDate.$lte=new Date(String(req.query.to));}const opportunities=await Opportunity.find(f).populate('owner','name email role').sort({updatedAt:-1}).limit(1000).lean();res.json({opportunities});});
+router.post('/opportunities',async(req,res)=>{const p=oppSchema.safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid opportunity',details:p.error.issues});const d=p.data,pipeline=await Pipeline.findOne({_id:d.pipelineId,active:true}),stage=pipeline?.stages.id(d.stageId);if(!stage)return res.status(400).json({error:'Select a valid active pipeline stage'});const missing=stage.requiredFields.filter(k=>{const v=k==='owner'?(d.ownerId||req.user.id):d[k];return v===undefined||v===null||v==='';});if(missing.length)return res.status(422).json({error:'Complete required stage fields',requiredFields:missing});if(d.ownerId&&(!validId(d.ownerId)||!await User.exists({_id:d.ownerId,active:true})))return res.status(400).json({error:'Invalid owner'});const opportunity=await Opportunity.create({name:d.name,account:d.account,contact:d.contact,contactEmail:d.contactEmail,pipeline:pipeline._id,stage:stage._id,stageName:stage.name,probability:stage.probability,value:d.value,currency:d.currency,expectedCloseDate:d.expectedCloseDate||null,owner:d.ownerId||req.user.id,nextStep:d.nextStep,createdBy:req.user.id,stageHistory:[{stageId:stage._id,stageName:stage.name,probability:stage.probability,changedBy:req.user.id}]});await opportunity.populate('owner','name email role');res.status(201).json({opportunity});});
+router.patch('/opportunities/:id',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid id'});const o=await Opportunity.findById(req.params.id);if(!o)return res.status(404).json({error:'Opportunity not found'});const p=z.object({name:z.string().trim().min(1).optional(),account:z.string().optional(),contact:z.string().optional(),contactEmail:z.string().email().or(z.literal('')).optional(),value:z.coerce.number().min(0).optional(),currency:z.enum(currencies).optional(),expectedCloseDate:z.string().nullable().optional(),ownerId:z.string().nullable().optional(),nextStep:z.string().optional()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid update'});if(p.data.ownerId&&(!validId(p.data.ownerId)||!await User.exists({_id:p.data.ownerId,active:true})))return res.status(400).json({error:'Invalid owner'});for(const[k,v]of Object.entries(p.data))o[k==='ownerId'?'owner':k]=v||null;await o.save();await o.populate('owner','name email role');res.json({opportunity:o});});
+router.patch('/opportunities/:id/stage',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid id'});const o=await Opportunity.findById(req.params.id);if(!o)return res.status(404).json({error:'Opportunity not found'});const p=z.object({stageId:z.string().refine(validId),lossReason:z.string().trim().max(500).optional()}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid stage change'});const pipeline=await Pipeline.findById(o.pipeline),stage=pipeline?.stages.id(p.data.stageId);if(!stage)return res.status(400).json({error:'Stage does not belong to pipeline'});const missing=stage.requiredFields.filter(k=>{const v=k==='owner'?o.owner:o[k];return v===undefined||v===null||v==='';});if(missing.length)return res.status(422).json({error:'Complete required fields',requiredFields:missing});if(/lost/i.test(stage.name)&&!p.data.lossReason)return res.status(422).json({error:'A loss reason is required'});const previousStage=o.stageName;o.stage=stage._id;o.stageName=stage.name;o.probability=stage.probability;o.lossReason=/lost/i.test(stage.name)?p.data.lossReason:null;o.closedAt=/won|lost/i.test(stage.name)?new Date():null;o.stageHistory.push({stageId:stage._id,stageName:stage.name,probability:stage.probability,changedBy:req.user.id,note:o.lossReason||''});await o.save();await dispatchOpportunityStageEvent(o,previousStage);await o.populate('owner','name email role');res.json({opportunity:o});});
+// Forecast totals and breakdowns are grouped by currency, owner/team role, stage and expected-close month.
+router.get('/forecast',async(req,res)=>{const from=req.query.from?new Date(String(req.query.from)):new Date(new Date().getFullYear(),new Date().getMonth(),1),to=req.query.to?new Date(String(req.query.to)):new Date(new Date().getFullYear(),new Date().getMonth()+1,0,23,59,59,999);if(isNaN(from.getTime())||isNaN(to.getTime())||from>to)return res.status(400).json({error:'Invalid forecast date range'});const match={expectedCloseDate:{$gte:from,$lte:to}};if(req.query.pipeline&&validId(req.query.pipeline))match.pipeline=new mongoose.Types.ObjectId(String(req.query.pipeline));if(currencies.includes(String(req.query.currency)))match.currency=String(req.query.currency);const sums=[{ $sum:'$value' }];const [totals,byOwner,byTeam,byStage,byMonth]=await Promise.all([Opportunity.aggregate([{$match:match},{$group:{_id:'$currency',count:{$sum:1},total:{$sum:'$value'},weighted:{$sum:{$multiply:['$value',{$divide:['$probability',100]}]}}}}]),Opportunity.aggregate([{$match:match},{$group:{_id:{owner:'$owner',currency:'$currency'},count:{$sum:1},total:{$sum:'$value'},weighted:{$sum:{$multiply:['$value',{$divide:['$probability',100]}]}}}},{$lookup:{from:'users',localField:'_id.owner',foreignField:'_id',as:'u'}},{$unwind:{path:'$u',preserveNullAndEmptyArrays:true}},{$project:{count:1,total:1,weighted:1,currency:'$_id.currency',ownerId:'$_id.owner',ownerName:{$ifNull:['$u.name','Unassigned']},teamRole:{$ifNull:['$u.role','unassigned']}}}]),Opportunity.aggregate([{$match:match},{$lookup:{from:'users',localField:'owner',foreignField:'_id',as:'u'}},{$unwind:{path:'$u',preserveNullAndEmptyArrays:true}},{$group:{_id:{team:{$ifNull:['$u.role','unassigned']},currency:'$currency'},count:{$sum:1},total:{$sum:'$value'},weighted:{$sum:{$multiply:['$value',{$divide:['$probability',100]}]}}}},{$sort:{'_id.team':1}}]),Opportunity.aggregate([{$match:match},{$group:{_id:{stage:'$stageName',currency:'$currency'},count:{$sum:1},total:{$sum:'$value'},weighted:{$sum:{$multiply:['$value',{$divide:['$probability',100]}]}}}}]),Opportunity.aggregate([{$match:match},{$group:{_id:{month:{$dateToString:{format:'%Y-%m',date:'$expectedCloseDate'}},currency:'$currency'},count:{$sum:1},total:{$sum:'$value'},weighted:{$sum:{$multiply:['$value',{$divide:['$probability',100]}]}}}},{$sort:{'_id.month':1}}])]);res.json({range:{from,to},totals,byOwner,byTeam,byStage,byMonth});});
+router.get('/products',async(_q,res)=>res.json({products:await Product.find({active:true}).sort({name:1}).lean()}));
+router.post('/products',manager,async(req,res)=>{const p=z.object({name:z.string().trim().min(1),sku:z.string().optional(),description:z.string().optional(),prices:z.array(z.object({currency:z.enum(currencies),amount:z.number().min(0),priceBook:z.string().default('Default')})).default([])}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid product'});const product=await Product.create(p.data);res.status(201).json({product});});
+const quoteInput=z.object({currency:z.enum(currencies),customerName:z.string().trim().min(1),customerEmail:z.string().email().or(z.literal('')).optional(),customerAddress:z.string().max(1000).optional(),validUntil:z.string(),discountPercent:z.coerce.number().min(0).max(100).default(0),taxPercent:z.coerce.number().min(0).max(100).default(0),lines:z.array(z.object({productId:z.string().optional(),description:z.string().trim().min(1),sku:z.string().optional(),quantity:z.coerce.number().positive(),unitPrice:z.coerce.number().min(0)})).min(1).max(100),notes:z.string().optional(),terms:z.string().optional()});
+router.get('/opportunities/:id/quotes',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid opportunity id'});res.json({quotes:await Quote.find({opportunity:req.params.id}).sort({version:-1}).populate('createdBy','name email').lean()});});
+router.post('/opportunities/:id/quotes',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid opportunity id'});const o=await Opportunity.findById(req.params.id);if(!o)return res.status(404).json({error:'Opportunity not found'});const p=quoteInput.safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid quotation',details:p.error.issues});const d=p.data;if(d.currency!==o.currency)return res.status(422).json({error:'Quote currency must match opportunity currency'});const validUntil=new Date(d.validUntil);if(isNaN(validUntil.getTime())||validUntil<=new Date())return res.status(422).json({error:'Valid-until date must be in the future'});const lines=[];for(const l of d.lines){let product=null;if(l.productId){if(!validId(l.productId))return res.status(400).json({error:'Invalid product id'});product=await Product.findOne({_id:l.productId,active:true});if(!product)return res.status(404).json({error:'Product not found'});}const amount=Math.round(l.quantity*l.unitPrice*100)/100;lines.push({product:product?._id||null,sku:l.sku||product?.sku||'',description:l.description,quantity:l.quantity,unitPrice:l.unitPrice,amount});}const subtotal=lines.reduce((s,l)=>s+l.amount,0),discountAmount=Math.round(subtotal*d.discountPercent)/100,taxAmount=Math.round(Math.max(0,subtotal-discountAmount)*d.taxPercent)/100,total=Math.round((subtotal-discountAmount+taxAmount)*100)/100;const previous=await Quote.findOne({opportunity:o._id}).sort({version:-1});if(previous?.status==='accepted')return res.status(409).json({error:'An accepted quotation is final; create a new opportunity for a new commercial proposal.'});if(previous&&['draft','sent'].includes(previous.status)){previous.status='superseded';await previous.save();}const version=(previous?.version||0)+1,year=new Date().getFullYear(),counter=await Counter.findByIdAndUpdate('quote-'+year,{$inc:{seq:1}},{new:true,upsert:true,setDefaultsOnInsert:true});const quote=await Quote.create({quoteNumber:'OIK-Q-'+year+'-'+String(counter.seq).padStart(5,'0'),opportunity:o._id,version,currency:d.currency,customerName:d.customerName,customerEmail:d.customerEmail||o.contactEmail,customerAddress:d.customerAddress,validUntil,lines,subtotal,discountPercent:d.discountPercent,discountAmount,taxPercent:d.taxPercent,taxAmount,total,notes:d.notes,terms:d.terms||'This quotation is valid until the stated date.',createdBy:req.user.id});res.status(201).json({quote});});
+router.get('/quotes/:id',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid quote id'});const quote=await Quote.findById(req.params.id).populate('opportunity','name account contact').populate('createdBy','name email').lean();if(!quote)return res.status(404).json({error:'Quotation not found'});res.json({quote});});
+router.patch('/quotes/:id/status',async(req,res)=>{if(!validId(req.params.id))return res.status(400).json({error:'Invalid quote id'});const p=z.object({status:z.enum(['sent','accepted','rejected','expired'])}).safeParse(req.body);if(!p.success)return res.status(400).json({error:'Invalid status'});const q=await Quote.findById(req.params.id);if(!q)return res.status(404).json({error:'Quotation not found'});if(q.status==='superseded'||q.status==='accepted'||q.status==='rejected'||q.status==='expired')return res.status(409).json({error:'This quotation is already final'});if(p.data.status==='sent'&&q.status!=='draft')return res.status(409).json({error:'Only draft quotes can be sent'});if(['accepted','rejected','expired'].includes(p.data.status)&&q.status!=='sent')return res.status(409).json({error:'Only sent quotes can be accepted, rejected or expired'});q.status=p.data.status;if(q.status==='sent')q.sentAt=new Date();if(q.status==='accepted')q.acceptedAt=new Date();if(q.status==='rejected')q.rejectedAt=new Date();await q.save();if(q.status==='accepted')await Opportunity.updateOne({_id:q.opportunity},{$set:{value:q.total,currency:q.currency}});res.json({quote:q});});
 export default router;

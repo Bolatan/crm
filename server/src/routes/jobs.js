@@ -8,6 +8,7 @@ import { checkAllConnectorsHealth } from '../services/connectorHealth.js';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import Alert from '../models/Alert.js';
+import { runInactivityWorkflows, runNurtureSequences } from '../services/automation.js';
 
 const router = Router();
 
@@ -111,6 +112,14 @@ router.get('/check-lead-sla', requireCronSecret, async (_req, res) => {
     }).catch((err) => console.error('Lead SLA webhook failed:', err?.message ?? err));
   }
   res.json({ checked: breached.length, breached: breached.length, escalated: alerts.length });
+});
+
+// Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).
+router.get('/run-automation', requireCronSecret, async (_req, res) => {
+  await connectDB();
+  const inactivity = await runInactivityWorkflows();
+  const nurture = await runNurtureSequences();
+  res.json({ ok: true, inactivity, nurture });
 });
 
 export default router;

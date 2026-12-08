@@ -1,31 +1,10 @@
-# Sales Pipeline (FR-OP)
+# Sales Pipeline and Quotation Management
 
-Implements configurable pipelines, stage win probabilities, Kanban/list views, multi-currency opportunities, expected close dates, ownership and next steps, stage history, required-field validation and loss reasons.
+- Multiple configurable pipelines, stage probabilities, required fields, active/default state.
+- Opportunity Kanban/list views, stage history, loss reason, ownership, expected close dates and multi-currency values.
+- Product catalogue with currency-specific named price-book entries.
+- Opportunity-linked quotations with product/custom line items, quantity, unit price, discount, tax, server-calculated totals, sequential quote number, versions and status lifecycle.
+- Printable quote page at /sales-pipeline/quotes/:id; use Print / Save PDF in the browser.
+- Forecast filters by expected close date and pipeline; totals by currency and breakdowns by owner/team role, stage and month. Raw and probability-weighted values are returned.
 
-## API
-- `GET/POST /backend/v1/opportunities/pipelines`
-- `PATCH /backend/v1/opportunities/pipelines/:id`
-- `GET/POST /backend/v1/opportunities/opportunities`
-- `PATCH /backend/v1/opportunities/opportunities/:id`
-- `PATCH /backend/v1/opportunities/opportunities/:id/stage`
-- `GET /backend/v1/opportunities/forecast`
-- `GET/POST /backend/v1/opportunities/products`
-
-All endpoints require an authenticated staff session. Pipeline and catalogue administration requires administrator or manager role. Stage changes validate stage-specific required fields; moving to a stage whose name contains "Lost" requires a loss reason. Forecast aggregation groups by owner and currency and returns raw and probability-weighted totals.
-
-## Initial setup
-Create the default OIK Investments pipeline using the authenticated administrator session and POST `/backend/v1/opportunities/pipelines` with:
-```json
-{
-  "name": "OIK Investments Sales",
-  "stages": [
-    {"name":"Qualification","probability":10,"requiredFields":[]},
-    {"name":"Needs Analysis","probability":25,"requiredFields":[]},
-    {"name":"Proposal","probability":50,"requiredFields":["expectedCloseDate","owner"]},
-    {"name":"Negotiation","probability":75,"requiredFields":["expectedCloseDate","owner"]},
-    {"name":"Closed Won","probability":100,"requiredFields":[]},
-    {"name":"Closed Lost","probability":0,"requiredFields":[]}
-  ]
-}
-```
-Products support currency-specific price entries and named price books. Quote document/PDF rendering is not included in this iteration.
+All endpoints require an authenticated staff session. Pipeline/product administration requires admin or manager role. Quote totals are calculated on the server. An accepted quote updates the linked opportunity value.

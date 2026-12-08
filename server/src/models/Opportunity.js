@@ -1,23 +1,16 @@
 import mongoose from 'mongoose';
-const { Schema } = mongoose;
-const stageSchema = new Schema({ name: { type: String, required: true, trim: true }, probability: { type: Number, min: 0, max: 100, default: 0 }, requiredFields: [{ type: String }] }, { _id: true });
-const pipelineSchema = new Schema({ name: { type: String, required: true, trim: true }, stages: { type: [stageSchema], default: [] }, active: { type: Boolean, default: true } }, { timestamps: true });
-export const Pipeline = mongoose.models.Pipeline ?? mongoose.model('Pipeline', pipelineSchema);
-const historySchema = new Schema({ stageId: Schema.Types.ObjectId, stageName: String, probability: Number, changedAt: { type: Date, default: Date.now }, changedBy: Schema.Types.ObjectId, note: String }, { _id: false });
-const opportunitySchema = new Schema({
-  name: { type: String, required: true, trim: true, maxlength: 200 },
-  account: { type: String, trim: true, default: '' }, contact: { type: String, trim: true, default: '' },
-  pipeline: { type: Schema.Types.ObjectId, ref: 'Pipeline', required: true },
-  stage: { type: Schema.Types.ObjectId, required: true }, stageName: { type: String, required: true },
-  probability: { type: Number, min: 0, max: 100, default: 0 },
-  value: { type: Number, min: 0, required: true }, currency: { type: String, enum: ['NGN','USD','GBP','EUR'], default: 'NGN' },
-  expectedCloseDate: { type: Date, default: null }, owner: { type: Schema.Types.ObjectId, ref: 'User', default: null },
-  nextStep: { type: String, trim: true, default: '' }, lossReason: { type: String, default: null },
-  stageHistory: { type: [historySchema], default: [] }, sourceLead: { type: Schema.Types.ObjectId, ref: 'Lead', default: null },
-  createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null }, closedAt: Date,
-}, { timestamps: true });
-opportunitySchema.index({ pipeline: 1, stage: 1, owner: 1 });
-opportunitySchema.index({ expectedCloseDate: 1, currency: 1 });
-export const Opportunity = mongoose.models.Opportunity ?? mongoose.model('Opportunity', opportunitySchema);
-const productSchema = new Schema({ name: { type: String, required: true, trim: true }, sku: { type: String, trim: true, unique: true, sparse: true }, description: String, active: { type: Boolean, default: true }, prices: [{ currency: { type: String, enum: ['NGN','USD','GBP','EUR'] }, amount: { type: Number, min: 0, required: true }, priceBook: { type: String, default: 'Default' } }] }, { timestamps: true });
-export const Product = mongoose.models.Product ?? mongoose.model('Product', productSchema);
+const {Schema}=mongoose;
+const stageSchema=new Schema({name:{type:String,required:true,trim:true},probability:{type:Number,min:0,max:100,required:true},requiredFields:[{type:String,enum:['owner','expectedCloseDate','account','contact','nextStep']}]});
+const pipelineSchema=new Schema({name:{type:String,required:true,trim:true},description:{type:String,default:''},stages:{type:[stageSchema],validate:v=>v.length>0},active:{type:Boolean,default:true},isDefault:{type:Boolean,default:false},createdBy:{type:Schema.Types.ObjectId,ref:'User'}},{timestamps:true});
+const opportunitySchema=new Schema({name:{type:String,required:true,trim:true},account:{type:String,default:''},contact:{type:String,default:''},contactEmail:{type:String,default:''},pipeline:{type:Schema.Types.ObjectId,ref:'Pipeline',required:true},stage:{type:Schema.Types.ObjectId,required:true},stageName:{type:String,required:true},probability:{type:Number,min:0,max:100,default:0},value:{type:Number,min:0,required:true},currency:{type:String,enum:['NGN','USD','GBP','EUR'],default:'NGN'},expectedCloseDate:{type:Date,default:null},owner:{type:Schema.Types.ObjectId,ref:'User',default:null},nextStep:{type:String,default:''},lossReason:String,stageHistory:[{stageId:Schema.Types.ObjectId,stageName:String,probability:Number,changedAt:{type:Date,default:Date.now},changedBy:{type:Schema.Types.ObjectId,ref:'User'},note:String}],createdBy:{type:Schema.Types.ObjectId,ref:'User'},closedAt:Date},{timestamps:true});
+opportunitySchema.index({pipeline:1,stage:1,owner:1});
+opportunitySchema.index({expectedCloseDate:1,currency:1});
+const productSchema=new Schema({name:{type:String,required:true,trim:true},sku:{type:String,trim:true,unique:true,sparse:true},description:String,active:{type:Boolean,default:true},prices:[{currency:{type:String,enum:['NGN','USD','GBP','EUR'],required:true},amount:{type:Number,min:0,required:true},priceBook:{type:String,default:'Default'}}]},{timestamps:true});
+const quoteSchema=new Schema({quoteNumber:{type:String,required:true,unique:true},opportunity:{type:Schema.Types.ObjectId,ref:'Opportunity',required:true},version:{type:Number,required:true},status:{type:String,enum:['draft','sent','accepted','rejected','expired','superseded'],default:'draft'},currency:{type:String,enum:['NGN','USD','GBP','EUR'],required:true},customerName:{type:String,required:true},customerEmail:String,customerAddress:String,issueDate:{type:Date,default:Date.now},validUntil:{type:Date,required:true},lines:[{product:{type:Schema.Types.ObjectId,ref:'Product'},sku:String,description:{type:String,required:true},quantity:{type:Number,min:0.0001,required:true},unitPrice:{type:Number,min:0,required:true},amount:{type:Number,min:0,required:true}}],subtotal:Number,discountPercent:Number,discountAmount:Number,taxPercent:Number,taxAmount:Number,total:Number,notes:String,terms:String,createdBy:{type:Schema.Types.ObjectId,ref:'User',required:true},sentAt:Date,acceptedAt:Date,rejectedAt:Date},{timestamps:true});
+quoteSchema.index({opportunity:1,version:-1},{unique:true});
+const counterSchema=new Schema({_id:String,seq:{type:Number,default:0}},{versionKey:false});
+export const Counter=mongoose.models.CrmCounter??mongoose.model('CrmCounter',counterSchema);
+export const Pipeline=mongoose.models.Pipeline??mongoose.model('Pipeline',pipelineSchema);
+export const Opportunity=mongoose.models.Opportunity??mongoose.model('Opportunity',opportunitySchema);
+export const Product=mongoose.models.Product??mongoose.model('Product',productSchema);
+export const Quote=mongoose.models.Quote??mongoose.model('Quote',quoteSchema);
