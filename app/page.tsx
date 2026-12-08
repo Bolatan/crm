@@ -43,6 +43,7 @@ import {
   Search,
   Plus,
   Users,
+  BarChart3,
   TrendingUp,
   Workflow,
   DollarSign,
@@ -456,6 +457,12 @@ export default function Dashboard() {
               <Button variant="outline" size="sm" className="gap-1.5">
                 <TrendingUp className="h-4 w-4" />
                 <span className="hidden sm:inline">Sales pipeline</span>
+              </Button>
+            </Link>
+            <Link href="/reports">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <BarChart3 className="h-4 w-4" />
+                <span className="hidden sm:inline">Reports</span>
               </Button>
             </Link>
             <Link href="/automation">
