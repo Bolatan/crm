@@ -11,6 +11,7 @@ router.use(async (_req, _res, next) => { try { await connectDB(); next(); } catc
 const validId = (v) => mongoose.isValidObjectId(v);
 const idCheck = (req, res, next) => validId(req.params.id) ? next() : res.status(400).json({ error: 'Invalid id' });
 const canManage = requireRole('admin', 'manager');
+const opportunityVisibility = (req) => ['admin', 'manager'].includes(req.user?.role) ? {} : { owner: req.user.id };
 const opportunityInput = z.object({
   name: z.string().trim().min(1).max(200), account: z.string().max(200).optional(), contact: z.string().max(200).optional(),
   pipelineId: z.string().refine(validId), stageId: z.string().refine(validId), value: z.coerce.number().min(0),
@@ -36,7 +37,8 @@ router.get('/opportunities', async (req, res) => {
   if (req.query.owner && validId(req.query.owner)) filter.owner = req.query.owner;
   if (req.query.stage && validId(req.query.stage)) filter.stage = req.query.stage;
   if (req.query.currency) filter.currency = String(req.query.currency);
-  const opportunities = await Opportunity.find(filter).populate('owner', 'name email').sort({ updatedAt: -1 }).limit(1000).lean();
+  const scopedFilter = { ...filter, ...opportunityVisibility(req) };
+  const opportunities = await Opportunity.find(scopedFilter).populate('owner', 'name email').sort({ updatedAt: -1 }).limit(1000).lean();
   res.json({ opportunities });
 });
 router.post('/opportunities', async (req, res) => {
@@ -48,7 +50,9 @@ router.post('/opportunities', async (req, res) => {
   if (!pipeline || !stage) return res.status(400).json({ error: 'Select a valid pipeline stage' });
   if (stage.requiredFields.some((field) => !data[field] && !data[({expectedCloseDate:'expectedCloseDate',ownerId:'ownerId'}[field] || field)])) return res.status(400).json({ error: 'Required stage fields are missing', requiredFields: stage.requiredFields });
   if (data.ownerId && (!validId(data.ownerId) || !(await User.exists({ _id: data.ownerId, active: true })))) return res.status(400).json({ error: 'Invalid opportunity owner' });
-  const opportunity = await Opportunity.create({ name:data.name, account:data.account, contact:data.contact, pipeline:pipeline._id, stage:stage._id, stageName:stage.name, probability:stage.probability, value:data.value, currency:data.currency, expectedCloseDate:data.expectedCloseDate || null, owner:data.ownerId || req.user.id, nextStep:data.nextStep, createdBy:req.user.id, stageHistory:[{ stageId:stage._id, stageName:stage.name, probability:stage.probability, changedBy:req.user.id }] });
+  const ownerId = ['admin', 'manager'].includes(req.user.role) ? (data.ownerId || req.user.id) : req.user.id;
+  if (ownerId && (!validId(ownerId) || !(await User.exists({ _id: ownerId, active: true })))) return res.status(400).json({ error: 'Invalid opportunity owner' });
+  const opportunity = await Opportunity.create({ name:data.name, account:data.account, contact:data.contact, pipeline:pipeline._id, stage:stage._id, stageName:stage.name, probability:stage.probability, value:data.value, currency:data.currency, expectedCloseDate:data.expectedCloseDate || null, owner:ownerId, nextStep:data.nextStep, createdBy:req.user.id, stageHistory:[{ stageId:stage._id, stageName:stage.name, probability:stage.probability, changedBy:req.user.id }] });
   res.status(201).json({ opportunity });
 });
 router.patch('/opportunities/:id', idCheck, async (req, res) => {
@@ -57,12 +61,13 @@ router.patch('/opportunities/:id', idCheck, async (req, res) => {
   const parsed = z.object({ name:z.string().trim().min(1).max(200).optional(), account:z.string().max(200).optional(), contact:z.string().max(200).optional(), value:z.coerce.number().min(0).optional(), currency:z.enum(['NGN','USD','GBP','EUR']).optional(), expectedCloseDate:z.string().nullable().optional(), ownerId:z.string().nullable().optional(), nextStep:z.string().max(1000).optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error:'Invalid opportunity update' });
   const d = parsed.data;
+  if (d.ownerId !== undefined && !['admin', 'manager'].includes(req.user.role)) return res.status(403).json({ error:'Only managers can reassign opportunities' });
   if (d.ownerId && (!validId(d.ownerId) || !(await User.exists({ _id:d.ownerId, active:true })))) return res.status(400).json({ error:'Invalid owner' });
   for (const [key,value] of Object.entries(d)) opportunity[key === 'ownerId' ? 'owner' : key] = value === '' ? null : value;
   await opportunity.save(); res.json({ opportunity });
 });
 router.patch('/opportunities/:id/stage', idCheck, async (req, res) => {
-  const opportunity = await Opportunity.findById(req.params.id);
+  const opportunity = await Opportunity.findOne({ _id: req.params.id, ...opportunityVisibility(req) });
   if (!opportunity) return res.status(404).json({ error:'Opportunity not found' });
   const parsed = z.object({ stageId:z.string().refine(validId), lossReason:z.string().trim().max(500).optional() }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error:'Invalid stage change' });
@@ -86,6 +91,7 @@ router.get('/forecast', async (req, res) => {
   if (req.query.pipeline && validId(req.query.pipeline)) match.pipeline = new mongoose.Types.ObjectId(req.query.pipeline);
   if (req.query.currency) match.currency = String(req.query.currency);
   if (req.query.from || req.query.to) { match.expectedCloseDate = {}; if (req.query.from) match.expectedCloseDate.$gte = new Date(String(req.query.from)); if (req.query.to) match.expectedCloseDate.$lte = new Date(String(req.query.to)); }
+  if (!['admin', 'manager'].includes(req.user.role)) match.owner = new mongoose.Types.ObjectId(req.user.id);
   const rows = await Opportunity.aggregate([{ $match:match }, { $group:{ _id:{ owner:'$owner', currency:'$currency' }, count:{ $sum:1 }, total:{ $sum:'$value' }, weighted:{ $sum:{ $multiply:['$value',{ $divide:['$probability',100] }] } } } }]);
   res.json({ forecast:rows });
 });

@@ -38,7 +38,14 @@ router.post('/', async (req, res) => {
     if (old) return res.json({ ok: true, duplicate: true, idempotent: true, lead: old });
   }
 
-  const consent = b.consent === true || b.consent_marketing === true || mapped?.consent_marketing === true;
+  const consents = {
+    marketing: b.consent_marketing === true || mapped?.consent_marketing === true,
+    email: b.consent_email === true || mapped?.consent_email === true,
+    sms: b.consent_sms === true || mapped?.consent_sms === true,
+    whatsapp: b.consent_whatsapp === true || mapped?.consent_whatsapp === true,
+    phone: b.consent_phone === true || mapped?.consent_phone === true,
+  };
+  const hasConsent = b.consent === true || Object.values(consents).some(Boolean);
   const normalised_email = normaliseEmail(email);
   const normalised_phone = normalisePhone(phone);
 
@@ -78,16 +85,16 @@ router.post('/', async (req, res) => {
       li_fat_id: clean(b.li_fat_id),
       click_id: clean(b.click_id) || clean(b.fbclid) || clean(b.gclid) || clean(b.ttclid) || clean(b.li_fat_id),
       submission_time: date(b.submission_time) || date(b.created_time) || new Date(),
-      consent_marketing: consent,
-      consent_email: consent,
-      consent_sms: consent,
-      consent_whatsapp: consent,
-      consent_phone: consent,
-      consent_text: consent ? clean(b.consent_text) : null,
-      consent_policy_url: clean(b.consent_policy_url),
-      consent_form_version: clean(b.consent_form_version),
-      consent_captured_at: consent ? new Date() : null,
-      consent_source: clean(b.consent_source) || 'api',
+      consent_marketing: consents.marketing,
+      consent_email: consents.email,
+      consent_sms: consents.sms,
+      consent_whatsapp: consents.whatsapp,
+      consent_phone: consents.phone,
+      consent_text: hasConsent ? clean(b.consent_text) : null,
+      consent_policy_url: hasConsent ? clean(b.consent_policy_url) : null,
+      consent_form_version: hasConsent ? clean(b.consent_form_version) : null,
+      consent_captured_at: hasConsent ? new Date() : null,
+      consent_source: hasConsent ? (clean(b.consent_source) || 'api') : null,
       normalised_email,
       normalised_phone,
       raw_payload: b,

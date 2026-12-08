@@ -49,6 +49,7 @@ const update = z.object({
 const id = (req, res, next) =>
   /^[a-f\d]{24}$/i.test(req.params.id) ? next() : res.status(400).json({ error: 'Invalid lead id' });
 const titleCase = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').replace(/(^|[\s'-])([a-z])/g, (_, p, c) => p + c.toUpperCase());
+const leadVisibility = (req) => ['admin', 'manager'].includes(req.user?.role) ? {} : { owner: req.user.id };
 
 router.get('/', async (req, res) => {
   const term = String(req.query.search || req.query.q || '').trim();
@@ -76,8 +77,9 @@ router.get('/', async (req, res) => {
     const rx = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     f.$or = [{ name: rx }, { email: rx }, { campaign: rx }, { phone: rx }, { company: rx }];
   }
-  const leads = await Lead.find(f).sort({ created_at: -1 }).limit(limit).populate('owner', 'name email');
-  res.json({ leads, total: await Lead.countDocuments(f) });
+  const scopedFilter = { ...f, ...leadVisibility(req) };
+  const leads = await Lead.find(scopedFilter).sort({ created_at: -1 }).limit(limit).populate('owner', 'name email');
+  res.json({ leads, total: await Lead.countDocuments(scopedFilter) });
 });
 
 router.post('/', async (req, res) => {
@@ -124,14 +126,16 @@ router.post('/import', async (req, res) => {
 
 router.get('/:id', id, async (req, res) => {
   await connectDB();
-  const lead = await Lead.findById(req.params.id).populate('owner', 'name email');
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) }).populate('owner', 'name email');
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   res.json({ lead });
 });
 
 router.get('/:id/conversations', id, async (req, res) => {
   await connectDB();
-  const conversations = await Conversation.find({ leadId: req.params.id }).sort({ lastMessageAt: -1 });
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) }).select('_id').lean();
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const conversations = await Conversation.find({ leadId: lead._id }).sort({ lastMessageAt: -1 });
   res.json({ conversations });
 });
 
@@ -139,7 +143,7 @@ router.patch('/:id', id, async (req, res) => {
   const p = update.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'Invalid update', details: p.error.issues });
   await connectDB();
-  const current = await Lead.findById(req.params.id);
+  const current = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
   if (!current) return res.status(404).json({ error: 'Lead not found' });
   const d = { ...p.data };
   if (d.status === 'disqualified' && !d.disqualified_reason?.trim() && !current.disqualified_reason) {
@@ -150,7 +154,8 @@ router.patch('/:id', id, async (req, res) => {
     d.first_response_at = new Date();
     d.sla_breached = false;
   }
-  const lead = await Lead.findByIdAndUpdate(req.params.id, { $set: d }, { new: true, runValidators: true }).populate('owner', 'name email');
+  const lead = await Lead.findOneAndUpdate({ _id: req.params.id, ...leadVisibility(req) }, { $set: d }, { new: true, runValidators: true }).populate('owner', 'name email');
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (d.status && d.status !== current.status) {
     await LeadActivity.create({ lead: lead._id, actor: req.user.id, type: 'status_changed', details: { from: current.status, to: d.status, reason: d.disqualified_reason ?? null } });
   }
@@ -159,7 +164,7 @@ router.patch('/:id', id, async (req, res) => {
 
 router.delete('/:id', id, requireRole('admin', 'manager'), async (req, res) => {
   await connectDB();
-  const lead = await Lead.findByIdAndDelete(req.params.id);
+  const lead = await Lead.findOneAndDelete({ _id: req.params.id, ...leadVisibility(req) });
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   res.json({ ok: true });
 });

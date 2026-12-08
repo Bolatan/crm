@@ -17,6 +17,7 @@ const objectId = (v) => mongoose.isValidObjectId(v);
 const idParam = (req, res, next) => objectId(req.params.id) ? next() : res.status(400).json({ error: 'Invalid lead id' });
 const writeActivity = (lead, actor, type, details = {}) =>
   LeadActivity.create({ lead: lead._id, actor: actor?.id ?? null, type, details });
+const leadVisibility = (req) => ['admin', 'manager'].includes(req.user?.role) ? {} : { owner: req.user.id };
 
 const scoreLead = (lead) => {
   const breakdown = {
@@ -190,7 +191,7 @@ router.post('/bulk', requireRole('admin', 'manager'), async (req, res) => {
 router.post('/:id/assign', idParam, requireRole('admin', 'manager'), async (req, res) => {
   const parsed = z.object({ ownerId: z.string().optional(), strategy: z.enum(['round_robin', 'workload', 'territory', 'campaign', 'form', 'language']).default('round_robin') }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid assignment request' });
-  const lead = await Lead.findById(req.params.id);
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const owner = parsed.data.ownerId
     ? await User.findOne({ _id: parsed.data.ownerId, active: true, role: { $in: ['rep', 'manager'] } })
@@ -218,7 +219,9 @@ router.post('/:id/assign', idParam, requireRole('admin', 'manager'), async (req,
 });
 
 router.get('/:id/activities', idParam, async (req, res) => {
-  const activities = await LeadActivity.find({ lead: req.params.id }).sort({ created_at: -1 }).limit(500).populate('actor', 'name email');
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) }).select('_id').lean();
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const activities = await LeadActivity.find({ lead: lead._id }).sort({ created_at: -1 }).limit(500).populate('actor', 'name email');
   res.json({ activities });
 });
 
@@ -228,7 +231,7 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
     targetLeadId: z.string().refine(objectId).optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid duplicate action' });
-  const lead = await Lead.findById(req.params.id);
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const target = parsed.data.targetLeadId ? await Lead.findById(parsed.data.targetLeadId) : await findDuplicate({ email: lead.normalised_email, phone: lead.normalised_phone, name: lead.name, company: lead.company, includeNameCompany: true, excludeId: lead._id });
   if (parsed.data.action !== 'flag' && parsed.data.action !== 'dismiss' && !target) return res.status(404).json({ error: 'Target duplicate not found' });
@@ -267,7 +270,7 @@ router.post('/:id/duplicate-action', idParam, requireRole('admin', 'manager'), a
 });
 
 router.post('/:id/convert', idParam, async (req, res) => {
-  const lead = await Lead.findById(req.params.id);
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (lead.status === 'disqualified') return res.status(409).json({ error: 'Disqualified leads cannot be converted' });
   const existing = await CRMRecord.findOne({ kind: 'contact', sourceLead: lead._id });
@@ -300,7 +303,7 @@ router.get('/sla/breaches', requireRole('admin', 'manager'), async (req, res) =>
 });
 
 router.post('/:id/score', idParam, requireRole('admin', 'manager'), async (req, res) => {
-  const lead = await Lead.findById(req.params.id);
+  const lead = await Lead.findOne({ _id: req.params.id, ...leadVisibility(req) });
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const result = scoreLead(lead);
   lead.score = result.score;
