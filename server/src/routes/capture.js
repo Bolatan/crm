@@ -38,7 +38,14 @@ router.post('/', async (req, res) => {
     if (old) return res.json({ ok: true, duplicate: true, idempotent: true, lead: old });
   }
 
-  const consent = b.consent === true || b.consent_marketing === true || mapped?.consent_marketing === true;
+  const consents = {
+    marketing: b.consent_marketing === true || mapped?.consent_marketing === true,
+    email: b.consent_email === true || mapped?.consent_email === true,
+    sms: b.consent_sms === true || mapped?.consent_sms === true,
+    whatsapp: b.consent_whatsapp === true || mapped?.consent_whatsapp === true,
+    phone: b.consent_phone === true || mapped?.consent_phone === true,
+  };
+  const hasConsent = b.consent === true || Object.values(consents).some(Boolean);
   const normalised_email = normaliseEmail(email);
   const normalised_phone = normalisePhone(phone);
 
