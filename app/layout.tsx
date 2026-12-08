@@ -8,19 +8,22 @@ export const metadata: Metadata = {
   title: 'OIK Investments | Real Estate CRM',
   description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
   openGraph: {
+    title: 'OIK Investments | Real Estate CRM',
+    description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
     images: [
       {
-        url: 'https://bolt.new/static/og_default.png',
+        url: '/nigerian-real-estate-social.png',
+        width: 1200,
+        height: 630,
+        alt: 'OIK Investments — Nigerian real estate CRM',
       },
     ],
   },
   twitter: {
     card: 'summary_large_image',
-    images: [
-      {
-        url: 'https://bolt.new/static/og_default.png',
-      },
-    ],
+    title: 'OIK Investments | Real Estate CRM',
+    description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
+    images: ['/nigerian-real-estate-social.png'],
   },
 };
 
