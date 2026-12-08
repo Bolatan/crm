@@ -38,6 +38,11 @@ const create = z.object({
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
   value: z.preprocess((v) => (v === '' || v === undefined ? null : v), z.coerce.number().min(0).nullable()),
   notes: text(),
+  consent_marketing: z.boolean().optional(),
+  consent_email: z.boolean().optional(),
+  consent_sms: z.boolean().optional(),
+  consent_whatsapp: z.boolean().optional(),
+  consent_phone: z.boolean().optional(),
 });
 const update = z.object({
   status: z.enum(LEAD_STATUSES).optional(),
@@ -45,6 +50,12 @@ const update = z.object({
   value: z.preprocess((v) => (v === '' ? null : v), z.coerce.number().min(0).nullable()).optional(),
   disqualified_reason: z.string().trim().max(500).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
+  consent_marketing: z.boolean().optional(),
+  consent_email: z.boolean().optional(),
+  consent_sms: z.boolean().optional(),
+  consent_whatsapp: z.boolean().optional(),
+  consent_phone: z.boolean().optional(),
+  meeting_booked: z.boolean().optional(),
 }).refine((v) => Object.values(v).some((x) => x !== undefined));
 const id = (req, res, next) =>
   /^[a-f\d]{24}$/i.test(req.params.id) ? next() : res.status(400).json({ error: 'Invalid lead id' });
@@ -154,8 +165,14 @@ router.patch('/:id', id, async (req, res) => {
     d.first_response_at = new Date();
     d.sla_breached = false;
   }
-  const lead = await Lead.findOneAndUpdate({ _id: req.params.id, ...leadVisibility(req) }, { $set: d }, { new: true, runValidators: true }).populate('owner', 'name email');
-  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (d.meeting_booked !== undefined) {
+    current.custom_fields = { ...(current.custom_fields || {}), meeting_booked: d.meeting_booked };
+    current.$locals.automationChangedFields = ['meeting_booked'];
+    delete d.meeting_booked;
+  }
+  current.set(d);
+  await current.save();
+  const lead = await Lead.findById(current._id).populate('owner', 'name email');
   if (d.status && d.status !== current.status) {
     await LeadActivity.create({ lead: lead._id, actor: req.user.id, type: 'status_changed', details: { from: current.status, to: d.status, reason: d.disqualified_reason ?? null } });
   }
