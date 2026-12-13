@@ -9,6 +9,8 @@ import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import Alert from '../models/Alert.js';
 import { runInactivityWorkflows, runNurtureSequences } from '../services/automation.js';
+import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import EnterpriseAudit from '../models/EnterpriseAudit.js';
 
 const router = Router();
 
@@ -112,6 +114,53 @@ router.get('/check-lead-sla', requireCronSecret, async (_req, res) => {
     }).catch((err) => console.error('Lead SLA webhook failed:', err?.message ?? err));
   }
   res.json({ checked: breached.length, breached: breached.length, escalated: alerts.length });
+});
+
+// Expire reserved property units from the deployment scheduler (run daily).
+router.get('/expire-reservations', requireCronSecret, async (_req, res) => {
+  await connectDB();
+  const now = new Date();
+  const candidates = await EnterpriseRecord.find({
+    kind: 'property_unit',
+    status: 'reserved',
+    'details.reservation.expiresAt': { $lte: now },
+  }).limit(500).lean();
+
+  let expired = 0;
+  for (const candidate of candidates) {
+    const reservation = candidate.details?.reservation || {};
+    const agentId = reservation.agentId || candidate.createdBy;
+    const result = await EnterpriseRecord.updateOne(
+      { _id: candidate._id, kind: 'property_unit', status: 'reserved', 'details.reservation.expiresAt': { $lte: now } },
+      {
+        $set: { status: 'available', 'details.availability': 'available', 'details.reservation.status': 'expired', 'details.reservation.expiredAt': now, updatedBy: agentId },
+        $unset: { linkedLead: '', linkedOpportunity: '' },
+      },
+    );
+    if (!result.modifiedCount) continue;
+    expired += 1;
+    await EnterpriseAudit.create({
+      recordId: candidate._id,
+      kind: 'property_unit',
+      action: 'reservation_expired',
+      actor: agentId,
+      statusFrom: 'reserved',
+      statusTo: 'available',
+      expiresAt: reservation.expiresAt,
+    });
+    if (reservation.agentId) {
+      await Alert.create({
+        type: 'reservation_expired',
+        severity: 'warning',
+        userId: reservation.agentId,
+        leadId: reservation.leadId || null,
+        title: 'Property reservation expired',
+        message: `The reservation for ${candidate.title} expired and the unit is available again.`,
+        actionUrl: '/enterprise',
+      });
+    }
+  }
+  res.json({ checked: candidates.length, expired });
 });
 
 // Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).
