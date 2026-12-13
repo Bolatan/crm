@@ -5,24 +5,22 @@ import { Inter } from 'next/font/google';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'OIK Investments | Real Estate CRM',
-  description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
+  title: 'OIK Investments | CRM & Operations',
+  description: 'OIK Investments CRM and operations workspace for property sales, finance, contracts and customer accounts.',
   openGraph: {
-    title: 'OIK Investments | Real Estate CRM',
-    description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
-    images: [
-      {
-        url: '/nigerian-real-estate-social.png',
-        width: 1200,
-        height: 630,
-        alt: 'OIK Investments — Nigerian real estate CRM',
-      },
-    ],
+    title: 'OIK Investments | CRM & Operations',
+    description: 'OIK Investments CRM and operations workspace for property sales, finance, contracts and customer accounts.',
+    images: [{
+      url: '/nigerian-real-estate-social.png',
+      width: 1200,
+      height: 630,
+      alt: 'OIK Investments — Nigerian real estate CRM and operations',
+    }],
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'OIK Investments | Real Estate CRM',
-    description: 'Internal real estate CRM for managing prospects, sales opportunities and agent performance at OIK Investments.',
+    title: 'OIK Investments | CRM & Operations',
+    description: 'OIK Investments CRM and operations workspace for property sales, finance, contracts and customer accounts.',
     images: ['/nigerian-real-estate-social.png'],
   },
 };

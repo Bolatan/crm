@@ -11,6 +11,7 @@ delete process.env.MONGODB_URI;
 const { default: app } = await import('../src/app.js');
 const { mapMetaLead } = await import('../src/services/metaLeads.js');
 const { validSignature } = await import('../src/routes/metaWebhook.js');
+const { calculateCommissionMinor, calculateInvoiceAmountMinor } = await import('../src/services/enterpriseFinance.js');
 
 let server;
 let base;
@@ -41,6 +42,32 @@ test('lead management routes require a signed-in session', async () => {
   assert.equal((await fetch(`${base}/v1/lead-management/bulk`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
   assert.equal((await fetch(`${base}/v1/lead-management/64b000000000000000000003/tasks`)).status, 401);
   assert.equal((await fetch(`${base}/v1/lead-management/64b000000000000000000003/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Unauthorized task' }) })).status, 401);
+});
+
+test('enterprise endpoints require a signed-in session before connecting to the database', async () => {
+  assert.equal((await fetch(`${base}/v1/enterprise?kind=property_unit`)).status, 401);
+  const response = await fetch(`${base}/v1/enterprise`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(response.status, 401);
+});
+
+test('buyer portal rejects anonymous and forged sessions before database access', async () => {
+  assert.equal((await fetch(`${base}/v1/portal/me`)).status, 401);
+  const forged = await fetch(`${base}/v1/portal/records`, { headers: { cookie: 'oik_buyer_session=not-a-real-token' } });
+  assert.equal(forged.status, 401);
+  const invalidInvite = await fetch(`${base}/v1/portal/accept`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(invalidInvite.status, 400);
+  assert.equal((await fetch(`${base}/v1/portal-access`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+});
+
+test('invoice and commission totals use integer kobo arithmetic', () => {
+  assert.equal(calculateInvoiceAmountMinor({
+    lines: [{ quantity: 2, unitPriceMinor: 10000 }],
+    discountMinor: 1000,
+    taxBasisPoints: 750,
+  }), 20425);
+  assert.equal(calculateCommissionMinor(50000000, 750), 3750000);
+  assert.throws(() => calculateInvoiceAmountMinor({ lines: [{ quantity: 1, unitPriceMinor: 100 }], discountMinor: 101, taxBasisPoints: 0 }), /discount or tax rate is invalid/);
+  assert.throws(() => calculateInvoiceAmountMinor({ lines: [], discountMinor: 0, taxBasisPoints: 0 }), /at least one line/);
 });
 
 test('user management is restricted to administrators', async () => {

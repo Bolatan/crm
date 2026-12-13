@@ -18,6 +18,9 @@ import conversationsRouter from './routes/conversations.js';
 import embedRouter from './routes/embed.js';
 import jobsRouter from './routes/jobs.js';
 import reportsRouter from './routes/reports.js';
+import enterpriseRouter from './routes/enterprise.js';
+import portalRouter from './routes/portal.js';
+import portalAccessRouter from './routes/portalAccess.js';
 import { restoreBackendUrl } from './middleware/vercelPath.js';
 import { requireAuth } from './middleware/session.js';
 
@@ -50,6 +53,9 @@ app.use(at('/v1/mappings'), requireAuth, mappingsRouter);
 app.use(at('/v1/ingestion'), requireAuth, ingestionRouter);
 app.use(at('/v1/conversations'), requireAuth, conversationsRouter);
 app.use(at('/v1/reports'), requireAuth, reportsRouter);
+app.use(at('/v1/enterprise'), enterpriseRouter);
+app.use(at('/v1/portal'), portalRouter);
+app.use(at('/v1/portal-access'), portalAccessRouter);
 app.use((err, _req, res, _next) => {
   if (err instanceof ZodError) return res.status(400).json({ error: 'Validation failed', details: err.issues });
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
