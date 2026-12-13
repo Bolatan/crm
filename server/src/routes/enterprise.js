@@ -6,7 +6,8 @@ import EnterpriseRecord, { ENTERPRISE_KINDS } from '../models/EnterpriseRecord.j
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
 import Lead from '../models/Lead.js';
 import { Opportunity } from '../models/Opportunity.js';
-import { calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
+import User from '../models/User.js';
+import { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
 
 const router = Router();
@@ -35,7 +36,7 @@ const lineItem = z.object({
 const detailSchemas = {
   estate: z.object({ location: z.string().trim().min(1).max(160), phase: z.string().trim().max(80).optional(), plannedUnits: z.number().int().positive().max(100000).optional() }).strict(),
   property_unit: z.object({ estateName: z.string().trim().min(1).max(160), unitNumber: z.string().trim().min(1).max(80), assetType: z.enum(['plot', 'house', 'flat', 'commercial']), areaSqm: z.number().positive().max(1000000).optional(), bedrooms: z.number().int().min(0).max(100).optional(), priceMinor: minor, availability: z.literal('available').default('available') }).strict(),
-  invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate), { path: ['dueDate'], message: 'Due date must not be before issue date' }),
+  invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
   receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
   contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict(),
   commission: z.object({ agentId: idField, opportunityId: idField.optional(), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
@@ -54,18 +55,25 @@ const toDate = (value) => value ? new Date(value) : null;
 const toMinor = (value) => Number.isSafeInteger(value) ? value : 0;
 
 router.get('/summary', managers, async (_req, res) => {
-  const [invoices, inventory, development, commissions] = await Promise.all([
+  const [invoices, inventory, development, commissions, pipeline, topAgents] = await Promise.all([
     EnterpriseRecord.aggregate([{ $match: { kind: 'invoice', status: { $ne: 'void' } } }, { $group: { _id: null, count: { $sum: 1 }, invoicedMinor: { $sum: '$amountMinor' }, collectedMinor: { $sum: '$paidMinor' } } }]),
-    EnterpriseRecord.aggregate([{ $match: { kind: 'property_unit' } }, { $group: { _id: null, units: { $sum: 1 }, available: { $sum: { $cond: [{ $eq: ['$details.availability', 'available'] }, 1, 0] } } } }]),
+    EnterpriseRecord.aggregate([{ $match: { kind: 'property_unit' } }, { $group: { _id: null, units: { $sum: 1 }, available: { $sum: { $cond: [{ $eq: ['$details.availability', 'available'] }, 1, 0] } }, reserved: { $sum: { $cond: [{ $eq: ['$details.availability', 'reserved'] }, 1, 0] } }, sold: { $sum: { $cond: [{ $in: ['$details.availability', ['sold', 'allocated']] }, 1, 0] } } } }]),
     EnterpriseRecord.aggregate([{ $match: { kind: 'development_project' } }, { $group: { _id: null, budgetMinor: { $sum: '$amountMinor' }, count: { $sum: 1 } } }]),
     EnterpriseRecord.aggregate([{ $match: { kind: 'commission', status: { $in: ['pending', 'approved'] } } }, { $group: { _id: null, pendingMinor: { $sum: '$amountMinor' }, count: { $sum: 1 } } }]),
+    Opportunity.aggregate([{ $match: { currency: 'NGN' } }, { $group: { _id: null, count: { $sum: 1 }, wonCount: { $sum: { $cond: [{ $regexMatch: { input: '$stageName', regex: /^won$/i } }, 1, 0] } }, value: { $sum: { $cond: [{ $not: [{ $regexMatch: { input: '$stageName', regex: /^(won|lost)$/i } }] }, { $multiply: ['$value', 100] }, 0] } }, weightedValue: { $sum: { $cond: [{ $not: [{ $regexMatch: { input: '$stageName', regex: /^(won|lost)$/i } }] }, { $multiply: ['$value', { $divide: ['$probability', 100] }, 100] }, 0] } } } }]),
+    Opportunity.aggregate([{ $match: { currency: 'NGN', owner: { $ne: null }, stageName: { $regex: /^won$/i } } }, { $group: { _id: '$owner', count: { $sum: 1 }, value: { $sum: '$value' } } }, { $sort: { value: -1 } }, { $limit: 5 }]),
   ]);
   const invoice = invoices[0] || { count: 0, invoicedMinor: 0, collectedMinor: 0 };
+  const agentUsers = await User.find({ _id: { $in: topAgents.map((agent) => agent._id) } }).select('name').lean();
+  const agentNames = new Map(agentUsers.map((agent) => [String(agent._id), agent.name]));
+  const pipelineSummary = pipeline[0] || { count: 0, wonCount: 0, value: 0, weightedValue: 0 };
   res.json({
     invoices: { ...invoice, outstandingMinor: invoice.invoicedMinor - invoice.collectedMinor },
-    inventory: inventory[0] || { units: 0, available: 0 },
+    inventory: inventory[0] || { units: 0, available: 0, reserved: 0, sold: 0 },
     development: development[0] || { budgetMinor: 0, count: 0 },
     commissions: commissions[0] || { pendingMinor: 0, count: 0 },
+    pipeline: { ...pipelineSummary, conversionRate: pipelineSummary.count ? Math.round((pipelineSummary.wonCount / pipelineSummary.count) * 100) : 0 },
+    topAgents: topAgents.map((agent) => ({ id: String(agent._id), name: agentNames.get(String(agent._id)) || 'Sales agent', wonDeals: agent.count, valueMinor: Math.round(agent.value * 100) })),
   });
 });
 
@@ -99,8 +107,10 @@ router.post('/', managers, async (req, res) => {
   let amountMinor = 0;
   if (input.kind === 'property_unit') amountMinor = details.priceMinor;
   if (input.kind === 'invoice') {
-    try { amountMinor = calculateInvoiceAmountMinor(details); }
-    catch (error) { return res.status(400).json({ error: error.message }); }
+    try {
+      amountMinor = calculateInvoiceAmountMinor(details);
+      details.schedule = buildInstallmentSchedule(amountMinor, details.initialDepositMinor, details.installmentCount, details.firstInstallmentDate || details.dueDate, details.intervalDays, details.issueDate);
+    } catch (error) { return res.status(400).json({ error: error.message }); }
   }
   if (input.kind === 'commission') {
     try { amountMinor = calculateCommissionMinor(details.basisMinor, details.rateBasisPoints); }
@@ -225,17 +235,36 @@ router.post('/:id/receipts', managers, async (req, res) => {
   let receipt;
   try {
     await session.withTransaction(async () => {
+      const currentInvoice = await EnterpriseRecord.findOne({ _id: invoice._id, kind: 'invoice' }).session(session);
+      if (!currentInvoice || !['issued', 'partially_paid'].includes(currentInvoice.status)) throw new Error('INVOICE_BALANCE_CHANGED');
+      if (parsed.data.amountMinor > currentInvoice.amountMinor - currentInvoice.paidMinor) throw new Error('INVOICE_BALANCE_CHANGED');
+      const schedule = Array.isArray(currentInvoice.details?.schedule) && currentInvoice.details.schedule.length
+        ? currentInvoice.details.schedule.map((item) => ({ ...item }))
+        : [{ number: 1, label: 'Invoice balance', amountMinor: currentInvoice.amountMinor, paidMinor: currentInvoice.paidMinor, dueDate: currentInvoice.details?.dueDate || currentInvoice.dueAt, status: 'due' }];
+      let remainingToApply = parsed.data.amountMinor;
+      const allocations = [];
+      for (const installment of schedule) {
+        const unpaid = installment.amountMinor - installment.paidMinor;
+        if (unpaid <= 0 || remainingToApply <= 0) continue;
+        const applied = Math.min(unpaid, remainingToApply);
+        installment.paidMinor += applied;
+        installment.status = installment.paidMinor === installment.amountMinor ? 'paid' : 'partially_paid';
+        allocations.push({ installmentNumber: installment.number, amountMinor: applied });
+        remainingToApply -= applied;
+      }
+      if (remainingToApply > 0) throw new Error('PAYMENT_EXCEEDS_SCHEDULE');
       const updated = await EnterpriseRecord.findOneAndUpdate(
         { _id: invoice._id, kind: 'invoice', status: { $in: ['issued', 'partially_paid'] }, $expr: { $lte: [{ $add: ['$paidMinor', parsed.data.amountMinor] }, '$amountMinor'] } },
-        { $inc: { paidMinor: parsed.data.amountMinor }, $set: { updatedBy: req.user.id } },
+        { $inc: { paidMinor: parsed.data.amountMinor }, $set: { updatedBy: req.user.id, 'details.schedule': schedule } },
         { new: true, session },
       );
       if (!updated) throw new Error('INVOICE_BALANCE_CHANGED');
+      updated.details.schedule = schedule;
       updated.status = updated.paidMinor === updated.amountMinor ? 'paid' : 'partially_paid';
       await updated.save({ session });
       [receipt] = await EnterpriseRecord.create([{
         kind: 'receipt', title: `Receipt — ${updated.title}`, status: 'recorded', amountMinor: parsed.data.amountMinor,
-        details: parsed.data, linkedLead: updated.linkedLead, linkedOpportunity: updated.linkedOpportunity,
+        details: { ...parsed.data, allocations }, linkedLead: updated.linkedLead, linkedOpportunity: updated.linkedOpportunity,
         createdBy: req.user.id, updatedBy: req.user.id,
       }], { session });
       await EnterpriseAudit.create([{ recordId: updated._id, kind: 'invoice', action: 'payment_recorded', actor: req.user.id, amountMinor: parsed.data.amountMinor }], { session });
