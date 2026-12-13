@@ -1,0 +1,15 @@
+import mongoose from 'mongoose';
+
+const schema = new mongoose.Schema({
+  recordId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
+  kind: { type: String, required: true, maxlength: 40 },
+  action: { type: String, enum: ['created', 'status_changed', 'payment_recorded', 'portal_invite_created'], required: true },
+  actor: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  statusFrom: { type: String, maxlength: 40, default: null },
+  statusTo: { type: String, maxlength: 40, default: null },
+  amountMinor: { type: Number, min: 0, default: null },
+}, { timestamps: { createdAt: true, updatedAt: false } });
+
+schema.index({ createdAt: -1 });
+
+export default mongoose.models.EnterpriseAudit ?? mongoose.model('EnterpriseAudit', schema);

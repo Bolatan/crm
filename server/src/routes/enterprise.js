@@ -1,0 +1,237 @@
+import { Router } from 'express';
+import mongoose from 'mongoose';
+import { z } from 'zod';
+import { connectDB } from '../db.js';
+import EnterpriseRecord, { ENTERPRISE_KINDS } from '../models/EnterpriseRecord.js';
+import EnterpriseAudit from '../models/EnterpriseAudit.js';
+import Lead from '../models/Lead.js';
+import { Opportunity } from '../models/Opportunity.js';
+import { calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
+import { requireAuth, requireRole } from '../middleware/session.js';
+
+const router = Router();
+router.use(requireAuth);
+router.use(async (_req, _res, next) => {
+  try { await connectDB(); next(); } catch (error) { next(error); }
+});
+
+const managers = requireRole('admin', 'manager');
+const isId = (value) => mongoose.isValidObjectId(value);
+const minor = z.number().int().safe().nonnegative();
+const idField = z.string().refine(isId, 'Invalid record id');
+const dateField = z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => { const date = new Date(`${value}T00:00:00.000Z`); return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value; }, 'Invalid calendar date'));
+const common = {
+  title: z.string().trim().min(1).max(200),
+  status: z.string().trim().min(1).max(40).default('active'),
+  dueAt: dateField.optional(),
+  linkedLead: idField.optional(),
+  linkedOpportunity: idField.optional(),
+};
+const lineItem = z.object({
+  description: z.string().trim().min(1).max(240),
+  quantity: z.number().positive().max(10000),
+  unitPriceMinor: minor,
+}).strict();
+const detailSchemas = {
+  estate: z.object({ location: z.string().trim().min(1).max(160), phase: z.string().trim().max(80).optional(), plannedUnits: z.number().int().positive().max(100000).optional() }).strict(),
+  property_unit: z.object({ estateName: z.string().trim().min(1).max(160), unitNumber: z.string().trim().min(1).max(80), assetType: z.enum(['plot', 'house', 'flat', 'commercial']), areaSqm: z.number().positive().max(1000000).optional(), bedrooms: z.number().int().min(0).max(100).optional(), priceMinor: minor, availability: z.literal('available').default('available') }).strict(),
+  invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate), { path: ['dueDate'], message: 'Due date must not be before issue date' }),
+  receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
+  contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict(),
+  commission: z.object({ agentId: idField, opportunityId: idField.optional(), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
+  legal_document: z.object({ propertyUnitId: idField, documentType: z.enum(['title', 'survey', 'certificate', 'deed', 'other']), verificationStatus: z.enum(['pending', 'verified', 'rejected']).default('pending'), documentName: z.string().trim().min(1).max(180), documentReference: z.string().trim().max(180).optional(), notes: z.string().max(1000).optional() }).strict(),
+  development_project: z.object({ estateName: z.string().trim().min(1).max(160), contractor: z.string().trim().max(160).optional(), budgetMinor: minor, spentMinor: minor.default(0), milestone: z.string().trim().max(160).optional(), targetDate: dateField.optional() }).strict(),
+  agro_investment: z.object({ projectName: z.string().trim().min(1).max(160), investorName: z.string().trim().min(1).max(160), principalMinor: minor, expectedReturnBasisPoints: z.number().int().min(0).max(100000), maturityDate: dateField.optional(), payoutStatus: z.enum(['active', 'matured', 'paid', 'paused']).default('active') }).strict(),
+  procurement: z.object({ vendorName: z.string().trim().min(1).max(160), itemDescription: z.string().trim().min(1).max(500), quantity: z.number().positive().max(100000), unitPriceMinor: minor, approvalStatus: z.enum(['requested', 'approved', 'rejected', 'ordered', 'received']).default('requested'), neededBy: dateField.optional() }).strict(),
+  employee: z.object({ employeeName: z.string().trim().min(1).max(160), workEmail: z.string().trim().email().max(254), department: z.string().trim().min(1).max(100), jobTitle: z.string().trim().min(1).max(120), grossPayMinor: minor, pensionBasisPoints: z.number().int().min(0).max(10000).default(0), attendanceDays: z.number().int().min(0).max(31).default(0), reviewStatus: z.enum(['not_due', 'due', 'complete']).default('not_due') }).strict(),
+  rental: z.object({ propertyUnitId: idField, tenantName: z.string().trim().min(1).max(160), tenantEmail: z.string().trim().email().max(254).optional(), monthlyRentMinor: minor, leaseStart: dateField, leaseEnd: dateField, rentStatus: z.enum(['current', 'due', 'overdue', 'ended']).default('current'), maintenanceNotes: z.string().max(1000).optional() }).strict().refine((value) => new Date(value.leaseEnd) > new Date(value.leaseStart), { path: ['leaseEnd'], message: 'Lease end must be after its start' }),
+};
+
+const readOnlyForReps = new Set(['estate', 'property_unit', 'development_project']);
+const adminOnly = new Set(['employee']);
+const cleanObject = (value) => value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+const toDate = (value) => value ? new Date(value) : null;
+const toMinor = (value) => Number.isSafeInteger(value) ? value : 0;
+
+router.get('/summary', managers, async (_req, res) => {
+  const [invoices, inventory, development, commissions] = await Promise.all([
+    EnterpriseRecord.aggregate([{ $match: { kind: 'invoice', status: { $ne: 'void' } } }, { $group: { _id: null, count: { $sum: 1 }, invoicedMinor: { $sum: '$amountMinor' }, collectedMinor: { $sum: '$paidMinor' } } }]),
+    EnterpriseRecord.aggregate([{ $match: { kind: 'property_unit' } }, { $group: { _id: null, units: { $sum: 1 }, available: { $sum: { $cond: [{ $eq: ['$details.availability', 'available'] }, 1, 0] } } } }]),
+    EnterpriseRecord.aggregate([{ $match: { kind: 'development_project' } }, { $group: { _id: null, budgetMinor: { $sum: '$amountMinor' }, count: { $sum: 1 } } }]),
+    EnterpriseRecord.aggregate([{ $match: { kind: 'commission', status: { $in: ['pending', 'approved'] } } }, { $group: { _id: null, pendingMinor: { $sum: '$amountMinor' }, count: { $sum: 1 } } }]),
+  ]);
+  const invoice = invoices[0] || { count: 0, invoicedMinor: 0, collectedMinor: 0 };
+  res.json({
+    invoices: { ...invoice, outstandingMinor: invoice.invoicedMinor - invoice.collectedMinor },
+    inventory: inventory[0] || { units: 0, available: 0 },
+    development: development[0] || { budgetMinor: 0, count: 0 },
+    commissions: commissions[0] || { pendingMinor: 0, count: 0 },
+  });
+});
+
+router.get('/', async (req, res) => {
+  const kind = String(req.query.kind || '');
+  if (!ENTERPRISE_KINDS.includes(kind)) return res.status(400).json({ error: 'Choose a supported module' });
+  if (adminOnly.has(kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'You do not have permission to view this module' });
+  if (req.user.role === 'rep' && !readOnlyForReps.has(kind)) return res.status(403).json({ error: 'You do not have permission to view this module' });
+  const filter = { kind };
+  if (req.query.status) filter.status = String(req.query.status).slice(0, 40);
+  const records = await EnterpriseRecord.find(filter).sort({ updatedAt: -1 }).limit(500).lean();
+  res.json({ records: records.map((record) => ({ ...record, id: String(record._id), _id: undefined, __v: undefined })) });
+});
+
+router.post('/', managers, async (req, res) => {
+  const body = cleanObject(req.body);
+  if (!body || !ENTERPRISE_KINDS.includes(body.kind)) return res.status(400).json({ error: 'Unsupported module record' });
+  if (body.kind === 'receipt') return res.status(400).json({ error: 'Record receipts against an issued invoice' });
+  if (adminOnly.has(body.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
+  const schema = z.object({ ...common, kind: z.literal(body.kind), details: detailSchemas[body.kind] }).strict();
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid record', details: parsed.error.issues });
+  const input = parsed.data;
+  const details = input.details;
+  const [linkedLeadExists, linkedOpportunityExists] = await Promise.all([
+    input.linkedLead ? Lead.exists({ _id: input.linkedLead }) : Promise.resolve(true),
+    input.linkedOpportunity ? Opportunity.exists({ _id: input.linkedOpportunity }) : Promise.resolve(true),
+  ]);
+  if (!linkedLeadExists) return res.status(404).json({ error: 'Linked CRM lead not found' });
+  if (!linkedOpportunityExists) return res.status(404).json({ error: 'Linked CRM opportunity not found' });
+  let amountMinor = 0;
+  if (input.kind === 'property_unit') amountMinor = details.priceMinor;
+  if (input.kind === 'invoice') {
+    try { amountMinor = calculateInvoiceAmountMinor(details); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+  }
+  if (input.kind === 'commission') {
+    try { amountMinor = calculateCommissionMinor(details.basisMinor, details.rateBasisPoints); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+  }
+  if (input.kind === 'development_project') amountMinor = details.budgetMinor;
+  if (input.kind === 'agro_investment') amountMinor = details.principalMinor;
+  if (input.kind === 'procurement') amountMinor = Math.round(details.quantity * details.unitPriceMinor);
+  if (input.kind === 'employee') amountMinor = details.grossPayMinor;
+  if (input.kind === 'rental') amountMinor = details.monthlyRentMinor;
+  if (!Number.isSafeInteger(amountMinor)) return res.status(400).json({ error: 'Amount exceeds the supported range' });
+  if (input.kind === 'invoice' && amountMinor <= 0) return res.status(422).json({ error: 'Invoice total must be greater than zero' });
+  let record;
+  try {
+    const initialStatus = {
+      invoice: 'draft', property_unit: details.availability || 'available', contract: details.status || 'draft',
+      commission: details.payoutStatus || 'pending', legal_document: details.verificationStatus || 'pending',
+      procurement: details.approvalStatus || 'requested', agro_investment: details.payoutStatus || 'active',
+      rental: details.rentStatus || 'current',
+    }[input.kind] || input.status;
+    record = await EnterpriseRecord.create({
+      kind: input.kind,
+      title: input.title,
+      status: initialStatus,
+      amountMinor,
+      dueAt: toDate(input.dueAt),
+      details,
+      linkedLead: input.linkedLead || null,
+      linkedOpportunity: input.linkedOpportunity || null,
+      createdBy: req.user.id,
+      updatedBy: req.user.id,
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'A record with that invoice or receipt reference already exists' });
+    throw error;
+  }
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id });
+  res.status(201).json({ record });
+});
+
+router.post('/:id/allocate', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
+  const parsed = z.object({ leadId: idField, opportunityId: idField.optional() }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A valid CRM lead is required for allocation', details: parsed.error.issues });
+  const [leadExists, opportunityExists] = await Promise.all([
+    Lead.exists({ _id: parsed.data.leadId }),
+    parsed.data.opportunityId ? Opportunity.exists({ _id: parsed.data.opportunityId }) : Promise.resolve(true),
+  ]);
+  if (!leadExists) return res.status(404).json({ error: 'CRM lead not found' });
+  if (!opportunityExists) return res.status(404).json({ error: 'CRM opportunity not found' });
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'property_unit', 'details.availability': 'available' },
+    { $set: { status: 'allocated', 'details.availability': 'allocated', linkedLead: parsed.data.leadId, linkedOpportunity: parsed.data.opportunityId || null, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'allocated' });
+  res.json({ record });
+});
+
+router.post('/:id/receipts', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice id' });
+  const parsed = detailSchemas.receipt.safeParse({ ...cleanObject(req.body), invoiceId: req.params.id });
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid receipt', details: parsed.error.issues });
+  if (req.user.role !== 'admin' && !parsed.data.reference.trim()) return res.status(403).json({ error: 'A payment reference is required' });
+  const invoice = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'invoice' });
+  if (!invoice) return res.status(404).json({ error: 'Invoice not found' });
+  if (!['issued', 'partially_paid'].includes(invoice.status)) return res.status(409).json({ error: 'Only issued invoices can receive a manual payment' });
+  if (parsed.data.amountMinor > invoice.amountMinor - invoice.paidMinor) return res.status(422).json({ error: 'Payment exceeds the outstanding invoice balance' });
+  const session = await mongoose.startSession();
+  let receipt;
+  try {
+    await session.withTransaction(async () => {
+      const updated = await EnterpriseRecord.findOneAndUpdate(
+        { _id: invoice._id, kind: 'invoice', status: { $in: ['issued', 'partially_paid'] }, $expr: { $lte: [{ $add: ['$paidMinor', parsed.data.amountMinor] }, '$amountMinor'] } },
+        { $inc: { paidMinor: parsed.data.amountMinor }, $set: { updatedBy: req.user.id } },
+        { new: true, session },
+      );
+      if (!updated) throw new Error('INVOICE_BALANCE_CHANGED');
+      updated.status = updated.paidMinor === updated.amountMinor ? 'paid' : 'partially_paid';
+      await updated.save({ session });
+      [receipt] = await EnterpriseRecord.create([{
+        kind: 'receipt', title: `Receipt — ${updated.title}`, status: 'recorded', amountMinor: parsed.data.amountMinor,
+        details: parsed.data, linkedLead: updated.linkedLead, linkedOpportunity: updated.linkedOpportunity,
+        createdBy: req.user.id, updatedBy: req.user.id,
+      }], { session });
+      await EnterpriseAudit.create([{ recordId: updated._id, kind: 'invoice', action: 'payment_recorded', actor: req.user.id, amountMinor: parsed.data.amountMinor }], { session });
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'That receipt reference has already been recorded' });
+    if (error?.message === 'INVOICE_BALANCE_CHANGED') return res.status(409).json({ error: 'Invoice balance changed. Refresh and try again.' });
+    if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'This MongoDB deployment does not support the transaction required to record receipts safely' });
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+  res.status(201).json({ record: receipt });
+});
+
+router.patch('/:id/status', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid record id' });
+  const parsed = z.object({ status: z.string().trim().min(1).max(40) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid status' });
+  const record = await EnterpriseRecord.findById(req.params.id);
+  if (!record) return res.status(404).json({ error: 'Record not found' });
+  if (adminOnly.has(record.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
+  const transitions = {
+    invoice: { draft: ['issued', 'void'], issued: ['void'] },
+    procurement: { requested: ['approved', 'rejected'], approved: ['ordered', 'rejected'], ordered: ['received'] },
+    legal_document: { pending: ['verified', 'rejected'], rejected: ['pending', 'verified'] },
+    contract: { draft: ['review', 'void'], review: ['signed', 'void'] },
+    commission: { pending: ['approved', 'clawback'], approved: ['paid', 'clawback'] },
+    agro_investment: { active: ['matured', 'paused'], paused: ['active'], matured: ['paid'] },
+    rental: { current: ['due', 'ended'], due: ['overdue', 'current', 'ended'], overdue: ['current', 'ended'] },
+  };
+  const nextStatuses = transitions[record.kind]?.[record.status];
+  if (!nextStatuses || !nextStatuses.includes(parsed.data.status)) return res.status(409).json({ error: 'That status transition is not allowed' });
+  const previousStatus = record.status;
+  record.status = parsed.data.status;
+  const detailStatusField = { contract: 'status', commission: 'payoutStatus', legal_document: 'verificationStatus', procurement: 'approvalStatus', agro_investment: 'payoutStatus', rental: 'rentStatus' }[record.kind];
+  if (detailStatusField) record.details = { ...record.details, [detailStatusField]: parsed.data.status };
+  record.updatedBy = req.user.id;
+  await record.save();
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: previousStatus, statusTo: record.status });
+  res.json({ record });
+});
+
+router.get('/audit/recent', managers, async (req, res) => {
+  const filter = req.user.role === 'admin' ? {} : { kind: { $nin: ['employee'] } };
+  const events = await EnterpriseAudit.find(filter).populate('actor', 'name').sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ events });
+});
+
+export default router;
