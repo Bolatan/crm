@@ -141,6 +141,57 @@ router.post('/', managers, async (req, res) => {
   res.status(201).json({ record });
 });
 
+router.post('/:id/reserve', requireRole('admin', 'manager', 'rep'), async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
+  const parsed = z.object({ leadId: idField, opportunityId: idField.optional(), expiresAt: dateField }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid reservation', details: parsed.error.issues });
+  const expiresAt = toDate(parsed.data.expiresAt);
+  const now = new Date();
+  if (expiresAt <= now || expiresAt > new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)) {
+    return res.status(422).json({ error: 'Reservation expiry must be within the next 30 days' });
+  }
+  const [leadExists, opportunityExists] = await Promise.all([
+    Lead.exists({ _id: parsed.data.leadId }),
+    parsed.data.opportunityId ? Opportunity.exists({ _id: parsed.data.opportunityId }) : Promise.resolve(true),
+  ]);
+  if (!leadExists) return res.status(404).json({ error: 'CRM lead not found' });
+  if (!opportunityExists) return res.status(404).json({ error: 'CRM opportunity not found' });
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'property_unit', status: 'available', 'details.availability': 'available' },
+    { $set: {
+      status: 'reserved',
+      'details.availability': 'reserved',
+      'details.reservation': { leadId: parsed.data.leadId, opportunityId: parsed.data.opportunityId || null, agentId: req.user.id, expiresAt, reservedAt: now },
+      linkedLead: parsed.data.leadId,
+      linkedOpportunity: parsed.data.opportunityId || null,
+      updatedBy: req.user.id,
+    } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'reserved', expiresAt });
+  res.status(201).json({ record });
+});
+
+router.post('/:id/reservation/extend', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
+  const parsed = z.object({ expiresAt: dateField, reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A new expiry date and reason are required', details: parsed.error.issues });
+  const expiresAt = toDate(parsed.data.expiresAt);
+  const now = new Date();
+  if (expiresAt <= now || expiresAt > new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)) {
+    return res.status(422).json({ error: 'Reservation expiry must be within the next 30 days' });
+  }
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'property_unit', status: 'reserved', 'details.reservation.expiresAt': { $lt: expiresAt } },
+    { $set: { 'details.reservation.expiresAt': expiresAt, 'details.reservation.extendedAt': now, 'details.reservation.extendedBy': req.user.id, 'details.reservation.extensionReason': parsed.data.reason, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'Only an active reservation can be extended, and the new expiry must be later than its current expiry' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'reservation_extended', actor: req.user.id, statusFrom: 'reserved', statusTo: 'reserved', reason: parsed.data.reason, expiresAt });
+  res.json({ record });
+});
+
 router.post('/:id/allocate', managers, async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
   const parsed = z.object({ leadId: idField, opportunityId: idField.optional() }).strict().safeParse(req.body);

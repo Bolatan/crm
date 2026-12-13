@@ -48,6 +48,10 @@ test('enterprise endpoints require a signed-in session before connecting to the 
   assert.equal((await fetch(`${base}/v1/enterprise?kind=property_unit`)).status, 401);
   const response = await fetch(`${base}/v1/enterprise`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   assert.equal(response.status, 401);
+  const reservation = await fetch(`${base}/v1/enterprise/64b000000000000000000001/reserve`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ leadId: '64b000000000000000000002', expiresAt: '2026-12-20' }),
+  });
+  assert.equal(reservation.status, 401);
 });
 
 test('buyer portal rejects anonymous and forged sessions before database access', async () => {

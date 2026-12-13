@@ -122,6 +122,36 @@ export function EnterpriseHub() {
     else setStatusMessage((await response.json().catch(() => ({}))).error || 'Could not update record status.');
   };
 
+  const reserveUnit = async (record: RecordItem) => {
+    const leadId = window.prompt('Enter the CRM lead ID to reserve this unit for:');
+    if (!leadId?.trim()) return;
+    const opportunityId = window.prompt('Optional: enter the linked CRM opportunity ID, or leave blank:');
+    const defaultExpiry = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const expiresAt = window.prompt('Reservation expiry date (YYYY-MM-DD; within 30 days):', defaultExpiry);
+    if (!expiresAt) return;
+    const response = await apiFetch(`/backend/v1/enterprise/${record.id}/reserve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leadId: leadId.trim(), ...(opportunityId?.trim() ? { opportunityId: opportunityId.trim() } : {}), expiresAt }),
+    });
+    if (response.ok) await load();
+    else setStatusMessage((await response.json().catch(() => ({}))).error || 'Could not reserve this unit.');
+  };
+
+  const extendReservation = async (record: RecordItem) => {
+    const currentExpiry = record.details?.reservation?.expiresAt ? new Date(record.details.reservation.expiresAt) : new Date();
+    const defaultExpiry = new Date(currentExpiry.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const expiresAt = window.prompt('New reservation expiry date (YYYY-MM-DD; within 30 days):', defaultExpiry);
+    if (!expiresAt) return;
+    const reason = window.prompt('Reason for extending this reservation:');
+    if (!reason?.trim()) return;
+    const response = await apiFetch(`/backend/v1/enterprise/${record.id}/reservation/extend`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expiresAt, reason: reason.trim() }),
+    });
+    if (response.ok) await load();
+    else setStatusMessage((await response.json().catch(() => ({}))).error || 'Could not extend this reservation.');
+  };
+
   const allocateUnit = async (record: RecordItem) => {
     const leadId = window.prompt('Enter the CRM lead ID to allocate this unit to:');
     if (!leadId?.trim()) return;
@@ -194,7 +224,7 @@ export function EnterpriseHub() {
             </CardHeader>
             <CardContent className="p-0">
               {(statusMessage || recordError) && <div role="alert" className="m-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{statusMessage || recordError?.message}</div>}
-              {loading ? <p className="px-5 py-10 text-sm text-slate-500">Loading records…</p> : records.length === 0 ? <div className="px-5 py-12 text-center"><p className="font-medium">No {module.label.toLowerCase()} yet</p><p className="mt-1 text-sm text-slate-500">Create a record to begin building this workspace.</p></div> : <div className="divide-y divide-slate-100">{records.map((record) => <article key={record.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate font-semibold">{record.title}</h3><Badge variant={(record.details?.availability || record.status) === 'paid' || (record.details?.availability || record.status) === 'available' || (record.details?.availability || record.status) === 'verified' ? 'secondary' : 'outline'}>{(record.details?.availability || record.status).replaceAll('_', ' ')}</Badge></div><p className="mt-1 text-xs text-slate-500">{new Date(record.createdAt).toLocaleDateString('en-NG')} {record.details?.customerName ? `· ${record.details.customerName}` : ''} {record.details?.unitNumber ? `· ${record.details.unitNumber}` : ''}</p></div><div className="flex items-center gap-3">{record.amountMinor > 0 && <div className="text-right"><p className="font-semibold tabular-nums">{money(record.amountMinor)}</p>{record.kind === 'invoice' && <p className="text-xs text-slate-500">Paid {money(record.paidMinor)} · Due {money(record.amountMinor - record.paidMinor)}</p>}</div>}{record.kind === 'invoice' && record.status === 'draft' && <Button size="sm" variant="outline" onClick={() => void issueInvoice(record)}>Issue</Button>}{record.kind === 'invoice' && ['issued', 'partially_paid'].includes(record.status) && <Button size="sm" variant="outline" onClick={() => void recordPayment(record)}>Record payment</Button>}{record.kind === 'property_unit' && record.details?.availability === 'available' && role !== 'rep' && <Button size="sm" variant="outline" onClick={() => void allocateUnit(record)}>Allocate</Button>}{getNextAction(record) && <Button size="sm" variant="outline" onClick={() => void updateStatus(record, getNextAction(record)!.status)}>{getNextAction(record)!.label}</Button>}</div></article>)}</div>}
+              {loading ? <p className="px-5 py-10 text-sm text-slate-500">Loading records…</p> : records.length === 0 ? <div className="px-5 py-12 text-center"><p className="font-medium">No {module.label.toLowerCase()} yet</p><p className="mt-1 text-sm text-slate-500">Create a record to begin building this workspace.</p></div> : <div className="divide-y divide-slate-100">{records.map((record) => <article key={record.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate font-semibold">{record.title}</h3><Badge variant={(record.details?.availability || record.status) === 'paid' || (record.details?.availability || record.status) === 'available' || (record.details?.availability || record.status) === 'verified' ? 'secondary' : 'outline'}>{(record.details?.availability || record.status).replaceAll('_', ' ')}</Badge></div><p className="mt-1 text-xs text-slate-500">{new Date(record.createdAt).toLocaleDateString('en-NG')} {record.details?.customerName ? `· ${record.details.customerName}` : ''} {record.details?.unitNumber ? `· ${record.details.unitNumber}` : ''} {record.status === 'reserved' && record.details?.reservation?.expiresAt ? `· Reserved until ${new Date(record.details.reservation.expiresAt).toLocaleDateString('en-NG')}` : ''}</p></div><div className="flex items-center gap-3">{record.amountMinor > 0 && <div className="text-right"><p className="font-semibold tabular-nums">{money(record.amountMinor)}</p>{record.kind === 'invoice' && <p className="text-xs text-slate-500">Paid {money(record.paidMinor)} · Due {money(record.amountMinor - record.paidMinor)}</p>}</div>}{record.kind === 'invoice' && record.status === 'draft' && <Button size="sm" variant="outline" onClick={() => void issueInvoice(record)}>Issue</Button>}{record.kind === 'invoice' && ['issued', 'partially_paid'].includes(record.status) && <Button size="sm" variant="outline" onClick={() => void recordPayment(record)}>Record payment</Button>}{record.kind === 'property_unit' && record.details?.availability === 'available' && <Button size="sm" variant="outline" onClick={() => void reserveUnit(record)}>Reserve</Button>}{record.kind === 'property_unit' && record.details?.availability === 'available' && role !== 'rep' && <Button size="sm" variant="outline" onClick={() => void allocateUnit(record)}>Allocate now</Button>}{record.kind === 'property_unit' && record.details?.availability === 'reserved' && ['admin', 'manager'].includes(role) && <Button size="sm" variant="outline" onClick={() => void extendReservation(record)}>Extend reservation</Button>}{getNextAction(record) && <Button size="sm" variant="outline" onClick={() => void updateStatus(record, getNextAction(record)!.status)}>{getNextAction(record)!.label}</Button>}</div></article>)}</div>}
             </CardContent>
           </Card>
           <aside className="flex flex-col gap-4">
