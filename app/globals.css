@@ -80,3 +80,61 @@
     @apply bg-background text-foreground;
   }
 }
+
+.academy-content {
+  color: #334155;
+  font-size: 1rem;
+  line-height: 1.8;
+}
+
+.academy-content h2,
+.academy-content h3 {
+  margin-top: 2rem;
+  margin-bottom: 0.75rem;
+  color: #0f172a;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.academy-content h2 {
+  font-size: 1.5rem;
+}
+
+.academy-content h3 {
+  font-size: 1.2rem;
+}
+
+.academy-content p + p {
+  margin-top: 1rem;
+}
+
+.academy-content ul,
+.academy-content ol {
+  margin: 1rem 0;
+  padding-left: 1.5rem;
+}
+
+.academy-content ul {
+  list-style: disc;
+}
+
+.academy-content ol {
+  list-style: decimal;
+}
+
+.academy-content li + li {
+  margin-top: 0.5rem;
+}
+
+.academy-content a {
+  color: #065f46;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.academy-content blockquote {
+  margin: 1.5rem 0;
+  border-left: 3px solid #047857;
+  padding-left: 1rem;
+  color: #475569;
+}

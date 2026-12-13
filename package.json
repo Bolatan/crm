@@ -76,7 +76,8 @@
     "tailwindcss": "3.3.3",
     "tailwindcss-animate": "^1.0.7",
     "typescript": "5.2.2",
+    "v0-cms": "^0.1.2",
     "vaul": "^0.9.9",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   }
 }
