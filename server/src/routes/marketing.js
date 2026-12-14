@@ -80,8 +80,12 @@ router.delete('/posts/:id', async (req, res) => {
 
 async function publishToPlatform(post, platform) {
   const connector = await Connector.findOne({ provider: ['facebook','instagram','whatsapp'].includes(platform) ? 'meta' : platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
-  if (!connector) throw new Error(`${platform} is not connected in Connectors.`);
-  const token = platform === 'tiktok'\n    ? (process.env.TIKTOK_CONTENT_ACCESS_TOKEN || decryptSecret(connector.config?.contentAccessToken))\n    : platform === 'whatsapp'\n      ? (process.env.WHATSAPP_ACCESS_TOKEN || decryptSecret(connector.accessToken))\n      : decryptSecret(connector.accessToken);
+  if (!connector && !(platform === 'tiktok' && process.env.TIKTOK_CONTENT_ACCESS_TOKEN)) throw new Error(`${platform} is not connected in Connectors.`);
+  const token = platform === 'tiktok'
+    ? (process.env.TIKTOK_CONTENT_ACCESS_TOKEN || decryptSecret(connector?.config?.contentAccessToken))
+    : platform === 'whatsapp'
+      ? (process.env.WHATSAPP_ACCESS_TOKEN || decryptSecret(connector?.accessToken))
+      : decryptSecret(connector?.accessToken);
   const graphVersion = process.env.META_GRAPH_API_VERSION || 'v27.0';
   if (platform === 'facebook') {
     const pageId = post.targets?.facebook || connector.pages?.find(p => p.enabled)?.pageId;
