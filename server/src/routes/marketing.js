@@ -33,7 +33,8 @@ router.put('/linkedin-capi', requireRole('admin', 'manager'), async (req, res) =
   if (!connector) return res.status(404).json({ error: 'Connect LinkedIn in Connectors first' });
   connector.config = connector.config || {};
   connector.config.marketing = connector.config.marketing || {};
-  connector.config.marketing.conversionRules = Object.fromEntries(Object.entries(p.data).filter(([k,v]) => k !== 'authorUrn' && v));\n  if (p.data.authorUrn !== undefined) connector.config.marketing.authorUrn = p.data.authorUrn;
+  connector.config.marketing.conversionRules = Object.fromEntries(Object.entries(p.data).filter(([k,v]) => k !== 'authorUrn' && v));
+  if (p.data.authorUrn !== undefined) connector.config.marketing.authorUrn = p.data.authorUrn;
   await connector.save();
   res.json({ ok: true, conversionRules: connector.config.marketing.conversionRules });
 });
