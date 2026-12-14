@@ -19,6 +19,7 @@ import { sendPaymentEvent } from '../services/paymentEvents.js';
 import { renderReceiptPdf, renderCreditNotePdf, buildSimplePdf } from '../services/simplePdf.js';
 import { formatNaira } from '../services/salesFinance.js';
 import { postCustomerRefundJournal } from '../services/refundAccounting.js';
+import { queuePropertySync } from '../services/propertyInventorySync.js';
 import {
   SALE_STAGES, buildAgeingReport, buildSchedule, canApproveDiscount,
   evaluateDiscount, manualStageError, startOfUtcDay,
@@ -178,6 +179,7 @@ router.post('/', async (req, res) => {
     if (error?.code === 11000) return res.status(409).json({ error: 'This plot already has an active sale' });
     throw error;
   }
+  await queuePropertySync(sale.unit, 'availability_changed');
   res.status(201).json({ sale });
 });
 
@@ -436,6 +438,7 @@ router.post('/:id/cancel', managers, async (req, res) => {
     );
     await audit({ recordId: sale._id, action: 'sale_cancelled', actor: req.user.id, statusFrom: 'active', statusTo: 'cancelled', reason: parsed.data.reason }, session);
   });
+  await queuePropertySync(sale.unit, 'availability_changed');
   res.json({ sale: await Sale.findById(sale._id) });
 });
 
