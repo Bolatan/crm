@@ -11,6 +11,7 @@ import { Opportunity } from '../models/Opportunity.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
 import { DomainError } from '../services/domainError.js';
 import { runInTransaction } from '../services/tx.js';
+import { recordSalePayment } from '../services/recordSalePayment.js';
 import { nextNumber } from '../services/numbering.js';
 import { sendPaymentEvent } from '../services/paymentEvents.js';
 import { renderReceiptPdf } from '../services/simplePdf.js';
@@ -241,40 +242,9 @@ router.post('/:id/payments', managers, async (req, res) => {
   }
   await loadSale(req, { status: 'active' });
 
-  let payment;
-  let saleAfter;
-  await runInTransaction(async (session) => {
-    const sale = await Sale.findOne({ _id: req.params.id, status: 'active' }).session(session);
-    if (!sale) throw new DomainError(404, 'Sale not found');
-    if (!sale.installments.length) throw new DomainError(409, 'Create the payment plan before recording payments');
-    const current = sale.toObject().installments;
-    let allocations;
-    try { allocations = allocatePayment(current, input.amountMinor); } catch (error) { rangeError(error); }
-    const updated = applyAllocations(current, allocations, receivedAt);
-    const balanceAfterMinor = outstandingMinor(updated);
-    const receiptNumber = await nextNumber('RCT', session);
-    sale.installments = updated;
-    sale.paidMinor += input.amountMinor;
-    const stage = stageFromPayments(updated);
-    if (stage && stageIndex(stage) > stageIndex(sale.stage)) {
-      sale.stage = stage;
-      sale.stageHistory.push({ stage, by: req.user.id, auto: true, note: `Set automatically by receipt ${receiptNumber}` });
-    }
-    await sale.save({ session });
-    [payment] = await Payment.create([{
-      receiptNumber, sale: sale._id, lead: sale.lead, amountMinor: input.amountMinor, method: input.method, reference: input.reference, referenceKey,
-      receivedAt, allocations, balanceAfterMinor, duplicateConfirmed: Boolean(previous), recordedBy: req.user.id,
-    }], { session });
-    // Fully paid: the plot is now sold, not just pending (US-SLS-03).
-    if (balanceAfterMinor === 0) {
-      await EnterpriseRecord.updateOne(
-        { _id: sale.unit, kind: 'property_unit', status: { $in: ['sold_pending', 'sold'] } },
-        { $set: { status: 'sold', 'details.availability': 'sold', updatedBy: req.user.id } },
-        { session },
-      );
-    }
-    await audit({ recordId: sale._id, action: 'payment_recorded', actor: req.user.id, amountMinor: input.amountMinor, after: { receiptNumber, reference: input.reference, allocations, balanceAfterMinor, duplicateConfirmed: Boolean(previous) } }, session);
-    saleAfter = sale;
+  const { payment, sale: saleAfter } = await recordSalePayment({
+    saleId: req.params.id, amountMinor: input.amountMinor, method: input.method, reference: input.reference,
+    receivedAt, recordedBy: req.user.id, duplicateConfirmed: Boolean(previous),
   });
   void sendPaymentEvent('payment.received', {
     receiptNumber: payment.receiptNumber, saleNumber: saleAfter.saleNumber, amountMinor: payment.amountMinor, balanceAfterMinor: payment.balanceAfterMinor,
