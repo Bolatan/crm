@@ -19,6 +19,8 @@ const accountSchema = z.object({
   name: z.string().trim().min(2).max(120),
   type: z.enum(['asset','liability','equity','income','expense']),
   description: z.string().trim().max(500).optional(),
+  isCashAccount: z.boolean().optional(),
+  cashFlowCategory: z.enum(['operating','investing','financing']).optional(),
 }).strict();
 const journalSchema = z.object({
   date: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
@@ -112,7 +114,7 @@ router.post('/journals', financeRoles, async (req, res) => {
   const byId = new Map(accounts.map(account => [String(account._id), account]));
   const lines = input.lines.map(line => {
     const account = byId.get(line.accountId);
-    return { account: account._id, accountCode: account.code, accountName: account.name, debitMinor: line.debitMinor, creditMinor: line.creditMinor, description: line.description || '', taxType: line.taxType, taxRateBasisPoints: line.taxRateBasisPoints };
+    return { account: account._id, accountCode: account.code, accountName: account.name, accountType: account.type, isCashAccount: Boolean(account.isCashAccount), cashFlowCategory: account.cashFlowCategory || 'operating', debitMinor: line.debitMinor, creditMinor: line.creditMinor, description: line.description || '', taxType: line.taxType, taxRateBasisPoints: line.taxRateBasisPoints };
   });
   const total = lines.reduce((sum, line) => sum + line.debitMinor, 0);
   const journalNumber = 'JRN-' + date.toISOString().slice(0,10).replaceAll('-','') + '-' + new mongoose.Types.ObjectId().toString().slice(-6).toUpperCase();
@@ -157,4 +159,56 @@ router.get('/reports/tax', async (req, res) => {
   ]);
   res.json({ from, to, rows });
 });
+
+router.get('/reports/balance-sheet', async (req, res) => {
+  const asOf = req.query.asOf ? new Date(String(req.query.asOf)) : new Date();
+  if (Number.isNaN(asOf.getTime())) return res.status(400).json({ error: 'Invalid asOf date' });
+  const rows = await JournalEntry.aggregate([
+    { $match: { status: 'posted', date: { $lte: asOf } } }, { $unwind: '$lines' },
+    { $group: { _id: { account: '$lines.account', code: '$lines.accountCode', name: '$lines.accountName', type: '$lines.accountType' }, debitMinor: { $sum: '$lines.debitMinor' }, creditMinor: { $sum: '$lines.creditMinor' } } },
+  ]);
+  const accounts = rows.map(row => {
+    const type = row._id.type;
+    const balanceMinor = type === 'asset' ? row.debitMinor - row.creditMinor : row.creditMinor - row.debitMinor;
+    return { code: row._id.code, name: row._id.name, type, debitMinor: row.debitMinor, creditMinor: row.creditMinor, balanceMinor };
+  });
+  const assets = accounts.filter(row => row.type === 'asset');
+  const liabilities = accounts.filter(row => row.type === 'liability');
+  const equity = accounts.filter(row => row.type === 'equity');
+  const incomeMinor = accounts.filter(row => row.type === 'income').reduce((sum,row)=>sum+row.balanceMinor,0);
+  const expenseMinor = accounts.filter(row => row.type === 'expense').reduce((sum,row)=>sum+row.balanceMinor,0);
+  const currentEarningsMinor = incomeMinor - expenseMinor;
+  const totalAssetsMinor = assets.reduce((sum,row)=>sum+row.balanceMinor,0);
+  const totalLiabilitiesMinor = liabilities.reduce((sum,row)=>sum+row.balanceMinor,0);
+  const totalEquityMinor = equity.reduce((sum,row)=>sum+row.balanceMinor,0)+currentEarningsMinor;
+  res.json({ asOf, assets, liabilities, equity, currentEarningsMinor, totals: { assetsMinor: totalAssetsMinor, liabilitiesMinor: totalLiabilitiesMinor, equityMinor: totalEquityMinor, liabilitiesAndEquityMinor: totalLiabilitiesMinor+totalEquityMinor, differenceMinor: totalAssetsMinor-totalLiabilitiesMinor-totalEquityMinor } });
+});
+router.get('/reports/cash-flow', async (req, res) => {
+  const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.UTC(new Date().getUTCFullYear(),0,1));
+  const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) return res.status(400).json({ error: 'Invalid date range' });
+  const [openingEntries, periodEntries] = await Promise.all([
+    JournalEntry.find({ status:'posted', date: { $lt: from } }).select('lines').lean(),
+    JournalEntry.find({ status:'posted', date: { $gte: from, $lte: to } }).select('date lines').sort({date:1}).lean(),
+  ]);
+  const cashMovement = entry => (entry.lines||[]).filter(line=>line.isCashAccount).reduce((sum,line)=>sum+line.debitMinor-line.creditMinor,0);
+  const openingBalanceMinor=openingEntries.reduce((sum,entry)=>sum+cashMovement(entry),0);
+  const categories={operating:0,investing:0,financing:0};
+  for(const entry of periodEntries){
+    const delta=cashMovement(entry);
+    if(!delta)continue;
+    const counterparts=(entry.lines||[]).filter(line=>!line.isCashAccount);
+    const relevant=counterparts.map(line=>({category:line.cashFlowCategory||'operating',weight:delta>0?line.creditMinor:line.debitMinor})).filter(x=>x.weight>0);
+    const totalWeight=relevant.reduce((sum,x)=>sum+x.weight,0);
+    if(!totalWeight){categories.operating+=delta;continue;}
+    let allocated=0;
+    relevant.forEach((item,index)=>{
+      const amount=index===relevant.length-1?delta-allocated:Math.trunc(delta*item.weight/totalWeight);
+      categories[item.category]+=amount;allocated+=amount;
+    });
+  }
+  const netChangeMinor=categories.operating+categories.investing+categories.financing;
+  res.json({from,to,openingBalanceMinor,categories,netChangeMinor,closingBalanceMinor:openingBalanceMinor+netChangeMinor});
+});
+
 export default router;
