@@ -3,6 +3,7 @@ const schema=new mongoose.Schema({
   provider:{type:String,enum:['paystack','flutterwave'],required:true,index:true},
   sale:{type:mongoose.Schema.Types.ObjectId,ref:'Sale',required:true,index:true},
   lead:{type:mongoose.Schema.Types.ObjectId,ref:'Lead',required:true},
+  createdBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true},
   amountMinor:{type:Number,required:true,min:1},
   currency:{type:String,enum:['NGN'],default:'NGN'},
   reference:{type:String,required:true,unique:true,index:true},
