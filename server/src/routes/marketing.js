@@ -24,16 +24,16 @@ router.get('/status', async (_req, res) => {
   const byProvider = {};
   for (const provider of providers) byProvider[provider] = connectors.filter(c => c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
   const linkedin = connectors.find(c => c.provider === 'linkedin');
-  res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {} } });
+  res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
 });
 router.put('/linkedin-capi', requireRole('admin', 'manager'), async (req, res) => {
-  const p = z.object({ lead: z.string().trim().optional(), qualified: z.string().trim().optional(), converted: z.string().trim().optional() }).safeParse(req.body);
+  const p = z.object({ lead: z.string().trim().optional(), qualified: z.string().trim().optional(), converted: z.string().trim().optional(), authorUrn: z.string().trim().optional() }).safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'Invalid conversion rule identifiers' });
   const connector = await Connector.findOne({ provider: 'linkedin', status: { $in: ['connected', 'expiring'] } }).sort({ updatedAt: -1 });
   if (!connector) return res.status(404).json({ error: 'Connect LinkedIn in Connectors first' });
   connector.config = connector.config || {};
   connector.config.marketing = connector.config.marketing || {};
-  connector.config.marketing.conversionRules = Object.fromEntries(Object.entries(p.data).filter(([,v]) => v));
+  connector.config.marketing.conversionRules = Object.fromEntries(Object.entries(p.data).filter(([k,v]) => k !== 'authorUrn' && v));\n  if (p.data.authorUrn !== undefined) connector.config.marketing.authorUrn = p.data.authorUrn;
   await connector.save();
   res.json({ ok: true, conversionRules: connector.config.marketing.conversionRules });
 });
