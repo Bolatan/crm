@@ -36,7 +36,7 @@ const lineItem = z.object({
 const detailSchemas = {
   estate: z.object({ location: z.string().trim().min(1).max(160), phase: z.string().trim().max(80).optional(), plannedUnits: z.number().int().positive().max(100000).optional() }).strict(),
   property_unit: z.object({ estateName: z.string().trim().min(1).max(160), unitNumber: z.string().trim().min(1).max(80), assetType: z.enum(['plot', 'house', 'flat', 'commercial']), areaSqm: z.number().positive().max(1000000).optional(), bedrooms: z.number().int().min(0).max(100).optional(), priceMinor: minor, availability: z.literal('available').default('available') }).strict(),
-  invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
+  invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).optional(), vatBasisPoints: z.number().int().min(0).max(10000).default(0), withholdingTaxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
   receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
   contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict(),
   commission: z.object({ agentId: idField, opportunityId: idField.optional(), commissionTier: z.enum(['standard', 'silver', 'gold', 'marketer']).default('standard'), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
@@ -84,6 +84,7 @@ router.get('/', async (req, res) => {
   if (req.user.role === 'rep' && !readOnlyForReps.has(kind)) return res.status(403).json({ error: 'You do not have permission to view this module' });
   const filter = { kind };
   if (req.query.status) filter.status = String(req.query.status).slice(0, 40);
+  if (kind === 'receipt' && req.query.reconciliationStatus === 'pending') filter['details.reconciliationStatus'] = { $ne: 'reconciled' };
   const records = await EnterpriseRecord.find(filter).sort({ updatedAt: -1 }).limit(500).lean();
   res.json({ records: records.map((record) => ({ ...record, id: String(record._id), _id: undefined, __v: undefined })) });
 });
@@ -117,7 +118,9 @@ router.post('/', managers, async (req, res) => {
   if (input.kind === 'property_unit') amountMinor = details.priceMinor;
   if (input.kind === 'invoice') {
     try {
-      amountMinor = calculateInvoiceAmountMinor(details);
+      const tax = calculateInvoiceAmountMinor(details);
+      amountMinor = tax.totalMinor;
+      Object.assign(details, tax);
       details.schedule = buildInstallmentSchedule(amountMinor, details.initialDepositMinor, details.installmentCount, details.firstInstallmentDate || details.dueDate, details.intervalDays, details.issueDate);
     } catch (error) { return res.status(400).json({ error: error.message }); }
   }
@@ -287,6 +290,30 @@ router.post('/:id/receipts', managers, async (req, res) => {
     await session.endSession();
   }
   res.status(201).json({ record: receipt });
+});
+
+router.post('/:id/reconcile-receipt', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid receipt id' });
+  const parsed = z.object({ receiptReference: z.string().trim().min(1).max(120), bankStatementReference: z.string().trim().min(1).max(120), amountMinor: minor.refine((amount) => amount > 0), valueDate: dateField }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide the receipt reference, statement reference, amount and value date.', details: parsed.error.issues });
+  const session = await mongoose.startSession();
+  let receipt;
+  try {
+    await session.withTransaction(async () => {
+      receipt = await EnterpriseRecord.findOneAndUpdate(
+        { _id: req.params.id, kind: 'receipt', status: 'recorded', amountMinor: parsed.data.amountMinor, 'details.reference': parsed.data.receiptReference, 'details.reconciliationStatus': { $ne: 'reconciled' } },
+        { $set: { 'details.reconciliationStatus': 'reconciled', 'details.bankStatementReference': parsed.data.bankStatementReference, 'details.bankValueDate': toDate(parsed.data.valueDate), 'details.reconciledAt': new Date(), 'details.reconciledBy': req.user.id, updatedBy: req.user.id } },
+        { new: true, runValidators: true, session },
+      );
+      if (!receipt) throw new Error('RECEIPT_NOT_MATCHED');
+      await EnterpriseAudit.create([{ recordId: receipt._id, kind: 'receipt', action: 'receipt_reconciled', actor: req.user.id, amountMinor: receipt.amountMinor, reason: parsed.data.bankStatementReference }], { session });
+    });
+  } catch (error) {
+    if (error?.message === 'RECEIPT_NOT_MATCHED') return res.status(409).json({ error: 'Receipt not found, already reconciled, or its reference and amount do not match the bank statement.' });
+    if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Receipt reconciliation requires MongoDB transactions, which are not enabled on this database.' });
+    throw error;
+  } finally { await session.endSession(); }
+  res.json({ record: receipt });
 });
 
 router.post('/:id/commission/pay', managers, async (req, res) => {
