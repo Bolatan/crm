@@ -16,7 +16,7 @@ export async function recordSalePayment({saleId,amountMinor,method,reference,rec
     if(!sale.installments.length)throw new DomainError(409,'Create the payment plan before recording payments');
     const referenceKey=String(reference).toLowerCase().replace(/\\s+/g,'');
     const existing=await Payment.findOne({referenceKey}).session(session);
-    if(existing)throw new DomainError(409,'This payment reference has already been recorded');
+    if(existing&&!duplicateConfirmed)throw new DomainError(409,'This payment reference has already been recorded');
     let allocations;
     try{allocations=allocatePayment(sale.toObject().installments,amountMinor);}catch(error){throw new DomainError(422,error.message);}
     const updated=applyAllocations(sale.toObject().installments,allocations,receivedAt);
