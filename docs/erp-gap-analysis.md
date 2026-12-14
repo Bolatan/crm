@@ -66,3 +66,21 @@ This branch is a first implementation batch, not a claim that the complete ERP s
 ## Deployment note
 
 No build, automated test run, MongoDB integration test or Vercel deployment was executed from this GitHub-only change. Validate the preview build and the accounting workflows against a non-production MongoDB Atlas replica set before merging or using live financial data.
+
+
+## Additional implementation batch: bank statement reconciliation
+
+Added an authenticated finance workflow for importing a CSV bank statement, reviewing possible matches against recorded customer receipts, manually matching a payment, recording a reason when a line is excluded, and closing a statement only after every line is matched or explicitly ignored.
+
+- `GET /v1/accounting/bank-reconciliation/statements`
+- `POST /v1/accounting/bank-reconciliation/statements/import-csv`
+- `GET /v1/accounting/bank-reconciliation/statements/:id/lines`
+- `POST /v1/accounting/bank-reconciliation/statements/:id/lines/:lineId/match`
+- `POST /v1/accounting/bank-reconciliation/statements/:id/lines/:lineId/ignore`
+- `POST /v1/accounting/bank-reconciliation/statements/:id/reconcile`
+
+UI: `/accounting/bank-reconciliation`.
+
+CSV format currently accepted: `date,amount,direction,reference,description`. Date format is ISO `YYYY-MM-DD`; amount is NGN; direction is `credit` or `debit`. Reference and description are optional. Matching suggestions are currently for incoming credits against customer receipts, using exact amount and a three-day date window; reference similarity ranks suggestions. Outgoing debits and unmatched credits must be reviewed and explicitly ignored until vendor-payment matching is implemented.
+
+This batch does not yet support Excel/XLSX files, split/combined bank settlements, bank fees, or direct bank feeds. Reconciliation is not a substitute for a full accounting control review. Validate statement formats against the company's actual bank exports before production use.
