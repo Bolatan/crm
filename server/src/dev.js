@@ -5,6 +5,8 @@ import Connector from './models/Connector.js';
 import WebhookEvent from './models/WebhookEvent.js';
 import { MAX_ATTEMPTS, processWebhookEvent, runConnectorPoll } from './services/ingestion.js';
 import { checkAllConnectorsHealth } from './services/connectorHealth.js';
+import MarketingPost from './models/MarketingPost.js';
+import { publishMarketingPost } from './routes/marketing.js';
 
 const port = process.env.PORT ?? 4000;
 app.listen(port, () => console.log(`CRM API listening on http://localhost:${port}`));
@@ -32,6 +34,11 @@ if (process.env.ENABLE_BACKGROUND_JOBS === 'true') {
         await processWebhookEvent(ev).catch(() => undefined);
       }
       await checkAllConnectorsHealth().catch(() => undefined);
+      const duePosts = await MarketingPost.find({ status: 'scheduled', scheduledAt: { $lte: new Date() } }).sort({ scheduledAt: 1 }).limit(20);
+      for (const post of duePosts) {
+        const locked = await MarketingPost.findOneAndUpdate({ _id: post._id, status: 'scheduled' }, { $set: { status: 'publishing' } }, { new: true });
+        if (locked) await publishMarketingPost(locked).catch((err) => { console.error('Scheduled marketing post failed:', err?.message ?? err); });
+      }
     } catch (err) {
       console.error('Background scheduler tick failed:', err?.message ?? err);
     }
