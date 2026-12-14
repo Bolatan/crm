@@ -449,6 +449,7 @@ router.post('/:id/cancel-sale', managers, async (req, res) => {
     if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale cancellation requires MongoDB transactions, which are not enabled on this database.' });
     throw error;
   } finally { await session.endSession(); }
+  await queuePropertySync(unit._id, 'availability_changed');
   res.json({ record: unit });
 });
 
@@ -484,6 +485,7 @@ router.post('/:id/transfer-sale', managers, async (req, res) => {
     if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale transfer requires MongoDB transactions, which are not enabled on this database.' });
     throw error;
   } finally { await session.endSession(); }
+  await queuePropertySync(unit._id, 'availability_changed');
   res.json({ record: unit });
 });
 
