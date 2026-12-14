@@ -39,7 +39,7 @@ const detailSchemas = {
   invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
   receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
   contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict(),
-  commission: z.object({ agentId: idField, opportunityId: idField.optional(), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
+  commission: z.object({ agentId: idField, opportunityId: idField.optional(), commissionTier: z.enum(['standard', 'silver', 'gold', 'marketer']).default('standard'), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
   legal_document: z.object({ propertyUnitId: idField, documentType: z.enum(['title', 'survey', 'certificate', 'deed', 'other']), verificationStatus: z.enum(['pending', 'verified', 'rejected']).default('pending'), documentName: z.string().trim().min(1).max(180), documentReference: z.string().trim().max(180).optional(), notes: z.string().max(1000).optional() }).strict(),
   development_project: z.object({ estateName: z.string().trim().min(1).max(160), contractor: z.string().trim().max(160).optional(), budgetMinor: minor, spentMinor: minor.default(0), milestone: z.string().trim().max(160).optional(), targetDate: dateField.optional() }).strict(),
   agro_investment: z.object({ projectName: z.string().trim().min(1).max(160), investorName: z.string().trim().min(1).max(160), principalMinor: minor, expectedReturnBasisPoints: z.number().int().min(0).max(100000), maturityDate: dateField.optional(), payoutStatus: z.enum(['active', 'matured', 'paid', 'paused']).default('active') }).strict(),
@@ -91,7 +91,7 @@ router.get('/', async (req, res) => {
 router.post('/', managers, async (req, res) => {
   const body = cleanObject(req.body);
   if (!body || !ENTERPRISE_KINDS.includes(body.kind)) return res.status(400).json({ error: 'Unsupported module record' });
-  if (body.kind === 'receipt') return res.status(400).json({ error: 'Record receipts against an issued invoice' });
+  if (body.kind === 'receipt' || body.kind === 'refund') return res.status(400).json({ error: 'Record receipts and refunds through their invoice workflows' });
   if (adminOnly.has(body.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
   const schema = z.object({ ...common, kind: z.literal(body.kind), details: detailSchemas[body.kind] }).strict();
   const parsed = schema.safeParse(body);
@@ -104,6 +104,15 @@ router.post('/', managers, async (req, res) => {
   ]);
   if (!linkedLeadExists) return res.status(404).json({ error: 'Linked CRM lead not found' });
   if (!linkedOpportunityExists) return res.status(404).json({ error: 'Linked CRM opportunity not found' });
+  if (input.kind === 'legal_document' && !await EnterpriseRecord.exists({ _id: details.propertyUnitId, kind: 'property_unit' })) return res.status(404).json({ error: 'Linked property unit not found' });
+  if (input.kind === 'commission') {
+    const [agentExists, commissionOpportunityExists] = await Promise.all([
+      User.exists({ _id: details.agentId }),
+      details.opportunityId ? Opportunity.exists({ _id: details.opportunityId }) : Promise.resolve(true),
+    ]);
+    if (!agentExists) return res.status(404).json({ error: 'Commission agent not found' });
+    if (!commissionOpportunityExists) return res.status(404).json({ error: 'Commission opportunity not found' });
+  }
   let amountMinor = 0;
   if (input.kind === 'property_unit') amountMinor = details.priceMinor;
   if (input.kind === 'invoice') {
@@ -280,6 +289,174 @@ router.post('/:id/receipts', managers, async (req, res) => {
   res.status(201).json({ record: receipt });
 });
 
+router.post('/:id/commission/pay', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid commission id' });
+  const parsed = z.object({ paymentReference: z.string().trim().min(3).max(120), paidAt: dateField }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A payout reference and date are required', details: parsed.error.issues });
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'commission', status: 'approved' },
+    { $set: { status: 'paid', 'details.payoutStatus': 'paid', 'details.payoutReference': parsed.data.paymentReference, 'details.paidAt': toDate(parsed.data.paidAt), 'details.paidBy': req.user.id, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'Only an approved commission can be paid; refresh and try again.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'commission_paid', actor: req.user.id, statusFrom: 'approved', statusTo: 'paid', amountMinor: record.amountMinor, reason: parsed.data.paymentReference });
+  res.json({ record });
+});
+
+router.post('/:id/commission/clawback', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid commission id' });
+  const parsed = z.object({ reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A clawback reason is required.' });
+  const current = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'commission', status: { $in: ['approved', 'paid'] } }).select('amountMinor status');
+  if (!current) return res.status(409).json({ error: 'Only an approved or paid commission can be clawed back.' });
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: current._id, kind: 'commission', status: current.status },
+    { $set: { status: 'clawback', 'details.payoutStatus': 'clawback', 'details.clawbackMinor': current.amountMinor, 'details.clawbackReason': parsed.data.reason, 'details.clawedBackAt': new Date(), 'details.clawedBackBy': req.user.id, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'Commission status changed. Refresh and try again.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'commission_clawed_back', actor: req.user.id, statusFrom: current.status, statusTo: 'clawback', amountMinor: record.amountMinor, reason: parsed.data.reason });
+  res.json({ record });
+});
+
+router.post('/:id/legal/reject', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid legal document id' });
+  const parsed = z.object({ reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A rejection reason is required.' });
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'legal_document', status: 'pending' },
+    { $set: { status: 'rejected', 'details.verificationStatus': 'rejected', 'details.rejectionReason': parsed.data.reason, 'details.rejectedAt': new Date(), 'details.rejectedBy': req.user.id, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'Only a pending legal record can be rejected.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'legal_rejected', actor: req.user.id, statusFrom: 'pending', statusTo: 'rejected', reason: parsed.data.reason });
+  res.json({ record });
+});
+
+router.post('/:id/legal/verify', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid legal document id' });
+  const parsed = z.object({ verificationReference: z.string().trim().min(3).max(180), checklist: z.object({ titleMatches: z.literal(true), ownerMatches: z.literal(true), parcelMatches: z.literal(true) }).strict() }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Confirm title, owner and parcel checks and provide a verification reference.', details: parsed.error.issues });
+  const now = new Date();
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'legal_document', status: { $in: ['pending', 'rejected'] } },
+    { $set: { status: 'verified', 'details.verificationStatus': 'verified', 'details.verificationReference': parsed.data.verificationReference, 'details.verificationChecklist': parsed.data.checklist, 'details.verifiedAt': now, 'details.verifiedBy': req.user.id, updatedBy: req.user.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'This legal record is not awaiting verification.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'legal_verified', actor: req.user.id, statusFrom: 'pending', statusTo: 'verified', reason: parsed.data.verificationReference });
+  res.json({ record });
+});
+
+router.post('/:id/refunds', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice id' });
+  const parsed = z.object({ amountMinor: minor.refine((amount) => amount > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(3).max(120), refundedAt: dateField, reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide a valid refund amount, reference, date and reason.', details: parsed.error.issues });
+  const session = await mongoose.startSession();
+  let refund;
+  try {
+    await session.withTransaction(async () => {
+      const invoice = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'invoice', status: { $in: ['issued', 'partially_paid', 'paid'] } }).session(session);
+      if (!invoice || parsed.data.amountMinor > invoice.paidMinor) throw new Error('REFUND_EXCEEDS_PAID');
+      const schedule = Array.isArray(invoice.details?.schedule) ? invoice.details.schedule.map((item) => ({ ...item })) : [];
+      let remaining = parsed.data.amountMinor;
+      for (let index = schedule.length - 1; index >= 0 && remaining > 0; index -= 1) {
+        const reversed = Math.min(schedule[index].paidMinor || 0, remaining);
+        schedule[index].paidMinor -= reversed;
+        remaining -= reversed;
+        schedule[index].status = schedule[index].paidMinor === schedule[index].amountMinor ? 'paid' : schedule[index].paidMinor > 0 ? 'partially_paid' : 'due';
+      }
+      if (remaining > 0) throw new Error('REFUND_EXCEEDS_ALLOCATIONS');
+      invoice.paidMinor -= parsed.data.amountMinor;
+      invoice.status = invoice.paidMinor === invoice.amountMinor ? 'paid' : invoice.paidMinor > 0 ? 'partially_paid' : 'issued';
+      invoice.details = { ...invoice.details, schedule };
+      invoice.updatedBy = req.user.id;
+      await invoice.save({ session });
+      [refund] = await EnterpriseRecord.create([{
+        kind: 'refund', title: `Refund — ${invoice.title}`, status: 'recorded', amountMinor: parsed.data.amountMinor,
+        details: { invoiceId: invoice._id, method: parsed.data.method, reference: parsed.data.reference, refundedAt: toDate(parsed.data.refundedAt), reason: parsed.data.reason },
+        linkedLead: invoice.linkedLead, linkedOpportunity: invoice.linkedOpportunity, createdBy: req.user.id, updatedBy: req.user.id,
+      }], { session });
+      await EnterpriseAudit.create([{ recordId: invoice._id, kind: 'invoice', action: 'refund_issued', actor: req.user.id, amountMinor: parsed.data.amountMinor, reason: parsed.data.reason }], { session });
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'That refund reference has already been recorded.' });
+    if (error?.message === 'REFUND_EXCEEDS_PAID' || error?.message === 'REFUND_EXCEEDS_ALLOCATIONS') return res.status(422).json({ error: 'Refund cannot exceed recorded payments and their installment allocations.' });
+    if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Refunds require MongoDB transactions, which are not enabled on this database.' });
+    throw error;
+  } finally { await session.endSession(); }
+  res.status(201).json({ record: refund });
+});
+
+router.post('/:id/cancel-sale', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
+  const parsed = z.object({ reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'A cancellation reason is required.' });
+  const session = await mongoose.startSession();
+  let unit;
+  try {
+    await session.withTransaction(async () => {
+      unit = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'property_unit', status: { $in: ['reserved', 'allocated', 'sold'] } }).session(session);
+      if (!unit) throw new Error('SALE_NOT_ACTIVE');
+      if (unit.linkedLead) {
+        const invoices = await EnterpriseRecord.find({ kind: 'invoice', ...(unit.linkedOpportunity ? { linkedOpportunity: unit.linkedOpportunity } : { linkedLead: unit.linkedLead }), status: { $ne: 'void' } }).session(session);
+        if (invoices.some((invoice) => invoice.paidMinor > 0 || ['issued', 'partially_paid'].includes(invoice.status))) throw new Error('REFUND_OR_VOID_INVOICES_FIRST');
+        await EnterpriseRecord.updateMany({ _id: { $in: invoices.map((invoice) => invoice._id) }, status: 'draft' }, { $set: { status: 'void', updatedBy: req.user.id } }, { session });
+      }
+      const previousStatus = unit.status;
+      unit.status = 'available';
+      unit.details = { ...unit.details, availability: 'available', lastCancellationReason: parsed.data.reason, cancelledAt: new Date(), cancelledBy: req.user.id };
+      delete unit.details.reservation;
+      unit.linkedLead = null;
+      unit.linkedOpportunity = null;
+      unit.updatedBy = req.user.id;
+      await unit.save({ session });
+      await EnterpriseAudit.create([{ recordId: unit._id, kind: unit.kind, action: 'sale_cancelled', actor: req.user.id, statusFrom: previousStatus, statusTo: 'available', reason: parsed.data.reason }], { session });
+    });
+  } catch (error) {
+    if (error?.message === 'SALE_NOT_ACTIVE') return res.status(409).json({ error: 'Only an active reservation or allocation can be cancelled.' });
+    if (error?.message === 'REFUND_OR_VOID_INVOICES_FIRST') return res.status(409).json({ error: 'Refund recorded payments first; issued invoices must be settled or voided before cancelling this sale.' });
+    if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale cancellation requires MongoDB transactions, which are not enabled on this database.' });
+    throw error;
+  } finally { await session.endSession(); }
+  res.json({ record: unit });
+});
+
+router.post('/:id/transfer-sale', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid property unit id' });
+  const parsed = z.object({ newLeadId: idField, opportunityId: idField.optional(), reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide a valid new buyer and transfer reason.' });
+  const [lead, opportunity] = await Promise.all([
+    Lead.findById(parsed.data.newLeadId).select('_id').lean(),
+    parsed.data.opportunityId ? Opportunity.exists({ _id: parsed.data.opportunityId }) : Promise.resolve(true),
+  ]);
+  if (!lead) return res.status(404).json({ error: 'New buyer lead not found.' });
+  if (!opportunity) return res.status(404).json({ error: 'Linked opportunity not found.' });
+  const session = await mongoose.startSession();
+  let unit;
+  try {
+    await session.withTransaction(async () => {
+      unit = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'property_unit', status: { $in: ['allocated', 'sold'] }, linkedLead: { $ne: parsed.data.newLeadId } }).session(session);
+      if (!unit?.linkedLead) throw new Error('SALE_NOT_TRANSFERABLE');
+      const invoices = await EnterpriseRecord.find({ kind: 'invoice', ...(unit.linkedOpportunity ? { linkedOpportunity: unit.linkedOpportunity } : { linkedLead: unit.linkedLead }), status: { $ne: 'void' } }).session(session);
+      if (invoices.some((invoice) => invoice.paidMinor > 0 || ['issued', 'partially_paid'].includes(invoice.status))) throw new Error('OPEN_FINANCIALS');
+      const previousLead = unit.linkedLead;
+      unit.details = { ...unit.details, previousBuyerLeadId: previousLead, transferredAt: new Date(), transferredBy: req.user.id, transferReason: parsed.data.reason };
+      unit.linkedLead = parsed.data.newLeadId;
+      unit.linkedOpportunity = parsed.data.opportunityId || null;
+      unit.updatedBy = req.user.id;
+      await unit.save({ session });
+      await EnterpriseAudit.create([{ recordId: unit._id, kind: unit.kind, action: 'sale_transferred', actor: req.user.id, reason: parsed.data.reason }], { session });
+    });
+  } catch (error) {
+    if (error?.message === 'SALE_NOT_TRANSFERABLE') return res.status(409).json({ error: 'Only an allocated or sold property with a current buyer can be transferred.' });
+    if (error?.message === 'OPEN_FINANCIALS') return res.status(409).json({ error: 'Refund recorded payments and settle or void open invoices before transferring this sale.' });
+    if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale transfer requires MongoDB transactions, which are not enabled on this database.' });
+    throw error;
+  } finally { await session.endSession(); }
+  res.json({ record: unit });
+});
+
 router.patch('/:id/status', managers, async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid record id' });
   const parsed = z.object({ status: z.string().trim().min(1).max(40) }).strict().safeParse(req.body);
@@ -287,6 +464,8 @@ router.patch('/:id/status', managers, async (req, res) => {
   const record = await EnterpriseRecord.findById(req.params.id);
   if (!record) return res.status(404).json({ error: 'Record not found' });
   if (adminOnly.has(record.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
+  if (record.kind === 'commission' && ['paid', 'clawback'].includes(parsed.data.status)) return res.status(409).json({ error: 'Use the commission payout or clawback workflow with its required reference.' });
+  if (record.kind === 'legal_document' && ['verified', 'rejected'].includes(parsed.data.status)) return res.status(409).json({ error: 'Use the legal verification or rejection workflow with its required evidence.' });
   const transitions = {
     invoice: { draft: ['issued', 'void'], issued: ['void'] },
     procurement: { requested: ['approved', 'rejected'], approved: ['ordered', 'rejected'], ordered: ['received'] },

@@ -52,6 +52,18 @@ test('enterprise endpoints require a signed-in session before connecting to the 
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ leadId: '64b000000000000000000002', expiresAt: '2026-12-20' }),
   });
   assert.equal(reservation.status, 401);
+  for (const path of [
+    '/64b000000000000000000001/commission/pay',
+    '/64b000000000000000000001/commission/clawback',
+    '/64b000000000000000000001/legal/verify',
+    '/64b000000000000000000001/legal/reject',
+    '/64b000000000000000000001/refunds',
+    '/64b000000000000000000001/cancel-sale',
+    '/64b000000000000000000001/transfer-sale',
+  ]) {
+    const response = await fetch(`${base}/v1/enterprise${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 401, `${path} should reject anonymous callers`);
+  }
 });
 
 test('buyer portal rejects anonymous and forged sessions before database access', async () => {
