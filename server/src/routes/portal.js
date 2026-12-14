@@ -8,6 +8,10 @@ import Lead from '../models/Lead.js';
 import PortalAccount from '../models/PortalAccount.js';
 import PortalInvite from '../models/PortalInvite.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import Sale from '../models/Sale.js';
+import Payment from '../models/Payment.js';
+import { STAGE_LABELS, outstandingMinor } from '../services/salesFinance.js';
+import { renderReceiptPdf } from '../services/simplePdf.js';
 import { clearBuyerSession, issueBuyerSession, requireBuyer } from '../middleware/buyerSession.js';
 
 const router = Router();
@@ -93,6 +97,36 @@ router.get('/records', requireBuyer, async (req, res) => {
           record.kind === 'contract' ? { contractType: record.details?.contractType, effectiveDate: record.details?.effectiveDate, expiryDate: record.details?.expiryDate } :
             record.kind === 'refund' ? { method: record.details?.method, reference: record.details?.reference, refundedAt: record.details?.refundedAt, reason: record.details?.reason } : { method: record.details?.method, reference: record.details?.reference, receivedAt: record.details?.receivedAt },
   })) });
+});
+
+// US-POR-02 / US-POR-04: what I bought, what I have paid, what I owe, and where the purchase stands.
+router.get('/sales', requireBuyer, async (req, res) => {
+  const sales = await Sale.find({ lead: req.buyer.leadId, status: 'active' }).sort({ createdAt: -1 }).limit(50).lean();
+  const payments = await Payment.find({ sale: { $in: sales.map((s) => s._id) } }).sort({ receivedAt: -1, _id: -1 }).lean();
+  res.json({ sales: sales.map((sale) => {
+    const next = sale.installments.filter((i) => i.paidMinor < i.amountMinor).sort((a, b) => a.seq - b.seq)[0];
+    const reached = [...sale.stageHistory].reverse().find((h) => h.stage === sale.stage);
+    return {
+      id: String(sale._id), saleNumber: sale.saleNumber, property: sale.unitLabel,
+      priceMinor: sale.netPriceMinor, paidMinor: sale.paidMinor, balanceMinor: sale.netPriceMinor - sale.paidMinor,
+      stage: sale.stage, stageLabel: STAGE_LABELS[sale.stage], stageReachedAt: reached?.at ?? null,
+      nextDue: next ? { label: next.label, dueDate: next.dueDate, amountMinor: next.amountMinor - next.paidMinor } : null,
+      overdueMinor: outstandingMinor(sale.installments.filter((i) => new Date(i.dueDate) < new Date(new Date().toISOString().slice(0, 10)))),
+      installments: sale.installments.map(({ seq, label, dueDate, amountMinor, paidMinor, status }) => ({ seq, label, dueDate, amountMinor, paidMinor, status })),
+      payments: payments.filter((p) => String(p.sale) === String(sale._id)).map((p) => ({ id: String(p._id), receiptNumber: p.receiptNumber, amountMinor: p.amountMinor, method: p.method, receivedAt: p.receivedAt })),
+    };
+  }) });
+});
+
+// A buyer can download only receipts for their own purchases.
+router.get('/sales/:saleId/payments/:paymentId/receipt.pdf', requireBuyer, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.saleId) || !mongoose.isValidObjectId(req.params.paymentId)) return res.status(400).json({ error: 'Invalid receipt' });
+  const sale = await Sale.findOne({ _id: req.params.saleId, lead: req.buyer.leadId });
+  const payment = sale && await Payment.findOne({ _id: req.params.paymentId, sale: sale._id });
+  if (!payment) return res.status(404).json({ error: 'Receipt not found' });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${payment.receiptNumber}.pdf"`);
+  res.send(renderReceiptPdf({ receipt: payment, sale }));
 });
 
 export default router;
