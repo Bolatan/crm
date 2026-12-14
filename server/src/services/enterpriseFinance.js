@@ -6,13 +6,15 @@ export function calculateInvoiceAmountMinor(details) {
     return sum + lineMinor;
   }, 0);
   const discount = Number(details.discountMinor || 0);
-  const taxBasisPoints = Number(details.taxBasisPoints || 0);
-  if (!Number.isSafeInteger(discount) || discount < 0 || discount > subtotal || !Number.isInteger(taxBasisPoints) || taxBasisPoints < 0 || taxBasisPoints > 10000) throw new RangeError('Invoice discount or tax rate is invalid');
+  const vatBasisPoints = Number(details.vatBasisPoints ?? details.taxBasisPoints ?? 0);
+  const withholdingTaxBasisPoints = Number(details.withholdingTaxBasisPoints || 0);
+  if (!Number.isSafeInteger(discount) || discount < 0 || discount > subtotal || !Number.isInteger(vatBasisPoints) || vatBasisPoints < 0 || vatBasisPoints > 10000 || !Number.isInteger(withholdingTaxBasisPoints) || withholdingTaxBasisPoints < 0 || withholdingTaxBasisPoints > 10000) throw new RangeError('Invoice discount or tax rate is invalid');
   const taxable = subtotal - discount;
-  const tax = Number((BigInt(taxable) * BigInt(taxBasisPoints) + 5000n) / 10000n);
-  const total = taxable + tax;
-  if (!Number.isSafeInteger(total)) throw new RangeError('Invoice total exceeds the supported range');
-  return total;
+  const vatMinor = Number((BigInt(taxable) * BigInt(vatBasisPoints) + 5000n) / 10000n);
+  const withholdingTaxMinor = Number((BigInt(taxable) * BigInt(withholdingTaxBasisPoints) + 5000n) / 10000n);
+  const total = taxable + vatMinor - withholdingTaxMinor;
+  if (!Number.isSafeInteger(total) || total <= 0) throw new RangeError('Invoice total exceeds the supported range');
+  return { subtotalMinor: subtotal, discountMinor: discount, taxableMinor: taxable, vatBasisPoints, vatMinor, withholdingTaxBasisPoints, withholdingTaxMinor, totalMinor: total };
 }
 
 export function buildInstallmentSchedule(totalMinor, depositMinor, installmentCount, firstDueDate, intervalDays = 30, depositDueDate = firstDueDate) {

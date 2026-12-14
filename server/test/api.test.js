@@ -53,6 +53,7 @@ test('enterprise endpoints require a signed-in session before connecting to the 
   });
   assert.equal(reservation.status, 401);
   for (const path of [
+    '/64b000000000000000000001/reconcile-receipt',
     '/64b000000000000000000001/commission/pay',
     '/64b000000000000000000001/commission/clawback',
     '/64b000000000000000000001/legal/verify',
@@ -90,7 +91,9 @@ test('invoice and commission totals use integer kobo arithmetic', () => {
     lines: [{ quantity: 2, unitPriceMinor: 10000 }],
     discountMinor: 1000,
     taxBasisPoints: 750,
-  }), 20425);
+  }).totalMinor, 20425);
+  const taxBreakdown = calculateInvoiceAmountMinor({ lines: [{ quantity: 1, unitPriceMinor: 10000 }], vatBasisPoints: 750, withholdingTaxBasisPoints: 500 });
+  assert.deepEqual([taxBreakdown.vatMinor, taxBreakdown.withholdingTaxMinor, taxBreakdown.totalMinor], [750, 500, 10250]);
   assert.equal(calculateCommissionMinor(50000000, 750), 3750000);
   assert.throws(() => calculateInvoiceAmountMinor({ lines: [{ quantity: 1, unitPriceMinor: 100 }], discountMinor: 101, taxBasisPoints: 0 }), /discount or tax rate is invalid/);
   assert.throws(() => calculateInvoiceAmountMinor({ lines: [], discountMinor: 0, taxBasisPoints: 0 }), /at least one line/);
