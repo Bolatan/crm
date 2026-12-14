@@ -11,7 +11,7 @@ delete process.env.MONGODB_URI;
 const { default: app } = await import('../src/app.js');
 const { mapMetaLead } = await import('../src/services/metaLeads.js');
 const { validSignature } = await import('../src/routes/metaWebhook.js');
-const { calculateCommissionMinor, calculateInvoiceAmountMinor } = await import('../src/services/enterpriseFinance.js');
+const { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } = await import('../src/services/enterpriseFinance.js');
 
 let server;
 let base;
@@ -52,6 +52,18 @@ test('enterprise endpoints require a signed-in session before connecting to the 
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ leadId: '64b000000000000000000002', expiresAt: '2026-12-20' }),
   });
   assert.equal(reservation.status, 401);
+  for (const path of [
+    '/64b000000000000000000001/commission/pay',
+    '/64b000000000000000000001/commission/clawback',
+    '/64b000000000000000000001/legal/verify',
+    '/64b000000000000000000001/legal/reject',
+    '/64b000000000000000000001/refunds',
+    '/64b000000000000000000001/cancel-sale',
+    '/64b000000000000000000001/transfer-sale',
+  ]) {
+    const response = await fetch(`${base}/v1/enterprise${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 401, `${path} should reject anonymous callers`);
+  }
 });
 
 test('buyer portal rejects anonymous and forged sessions before database access', async () => {
@@ -61,6 +73,16 @@ test('buyer portal rejects anonymous and forged sessions before database access'
   const invalidInvite = await fetch(`${base}/v1/portal/accept`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   assert.equal(invalidInvite.status, 400);
   assert.equal((await fetch(`${base}/v1/portal-access`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+});
+
+test('installment schedules balance exactly and allocate deposit first', () => {
+  const schedule = buildInstallmentSchedule(10001, 2000, 3, '2026-12-20', 30);
+  assert.deepEqual(schedule.map((item) => item.amountMinor), [2000, 2667, 2667, 2667]);
+  assert.equal(schedule.reduce((sum, item) => sum + item.amountMinor, 0), 10001);
+  assert.equal(schedule[0].number, 0);
+  assert.equal(schedule[1].dueDate.toISOString().slice(0, 10), '2026-12-20');
+  assert.throws(() => buildInstallmentSchedule(10000, 10000, 1, '2026-12-20'), /Deposit must be less/);
+  assert.throws(() => buildInstallmentSchedule(10000, 0, 0, '2026-12-20'), /between 1 and 60/);
 });
 
 test('invoice and commission totals use integer kobo arithmetic', () => {

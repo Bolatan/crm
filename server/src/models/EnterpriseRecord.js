@@ -5,6 +5,7 @@ export const ENTERPRISE_KINDS = [
   'property_unit',
   'invoice',
   'receipt',
+  'refund',
   'contract',
   'commission',
   'legal_document',
@@ -39,9 +40,9 @@ schema.index({ kind: 1, 'details.invoiceNumber': 1 }, {
   unique: true,
   partialFilterExpression: { kind: 'invoice', 'details.invoiceNumber': { $type: 'string' } },
 });
-schema.index({ kind: 1, 'details.reference': 1 }, {
+schema.index({ 'details.reference': 1 }, {
   unique: true,
-  partialFilterExpression: { kind: 'receipt', 'details.reference': { $type: 'string' } },
+  partialFilterExpression: { 'details.reference': { $type: 'string' } },
 });
 
 schema.set('toJSON', {

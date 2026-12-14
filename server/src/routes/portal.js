@@ -85,7 +85,7 @@ router.get('/me', requireBuyer, async (req, res) => {
 router.get('/records', requireBuyer, async (req, res) => {
   const records = await EnterpriseRecord.find({
     linkedLead: req.buyer.leadId,
-    kind: { $in: ['property_unit', 'invoice', 'receipt', 'contract', 'legal_document'] },
+    kind: { $in: ['property_unit', 'invoice', 'receipt', 'refund', 'contract', 'legal_document'] },
   }).select('kind title status amountMinor paidMinor dueAt details createdAt updatedAt').sort({ updatedAt: -1 }).limit(200).lean();
   res.json({ records: records.map((record) => ({
     id: String(record._id), kind: record.kind, title: record.title, status: record.status,
@@ -95,7 +95,7 @@ router.get('/records', requireBuyer, async (req, res) => {
       record.kind === 'property_unit' ? { estateName: record.details?.estateName, unitNumber: record.details?.unitNumber, assetType: record.details?.assetType, availability: record.details?.availability } :
         record.kind === 'legal_document' ? { documentType: record.details?.documentType, documentName: record.details?.documentName, verificationStatus: record.details?.verificationStatus, documentReference: record.details?.documentReference } :
           record.kind === 'contract' ? { contractType: record.details?.contractType, effectiveDate: record.details?.effectiveDate, expiryDate: record.details?.expiryDate } :
-            { method: record.details?.method, reference: record.details?.reference, receivedAt: record.details?.receivedAt },
+            record.kind === 'refund' ? { method: record.details?.method, reference: record.details?.reference, refundedAt: record.details?.refundedAt, reason: record.details?.reason } : { method: record.details?.method, reference: record.details?.reference, receivedAt: record.details?.receivedAt },
   })) });
 });
 
