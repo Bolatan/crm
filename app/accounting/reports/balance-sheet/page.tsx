@@ -6,7 +6,7 @@ import {Button} from '@/components/ui/button';
 import {Card,CardContent,CardHeader,CardTitle} from '@/components/ui/card';
 import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
-import {ArrowLeft,Download} from 'lucide-react';
+import {ArrowLeft} from 'lucide-react';
 type Row={code:string;name:string;balanceMinor:number};
 type Report={asOf:string;assets:Row[];liabilities:Row[];equity:Row[];currentEarningsMinor:number;totals:{assetsMinor:number;liabilitiesMinor:number;equityMinor:number;liabilitiesAndEquityMinor:number;differenceMinor:number}};
 const money=(n:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format((n||0)/100);
