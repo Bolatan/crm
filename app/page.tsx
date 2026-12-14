@@ -472,6 +472,12 @@ export default function Dashboard() {
                 <span className="hidden sm:inline">Operations &amp; finance</span>
               </Button>
             </Link>
+            <Link href="/accounting">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <DollarSign className="h-4 w-4" />
+                <span className="hidden sm:inline">Accounting</span>
+              </Button>
+            </Link>
             <Link href="/reports">
               <Button variant="outline" size="sm" className="gap-1.5">
                 <BarChart3 className="h-4 w-4" />
