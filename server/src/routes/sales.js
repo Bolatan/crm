@@ -380,6 +380,7 @@ router.get('/:id/documents/agreement.pdf',async(req,res)=>{
 router.post('/:id/documents/allocation-letter',managers,async(req,res)=>{
  const sale=await loadSale(req,{status:'active'});
  if(sale.paidMinor<sale.netPriceMinor)return res.status(409).json({error:'An allocation letter can only be issued after the sale is fully paid'});
+ if(!sale.stageHistory.some(item=>item.stage==='agreement_signed'))return res.status(409).json({error:'A signed sales agreement must be recorded before the allocation letter can be issued'});
  if(!['allocation_issued','deed_issued'].includes(sale.stage)){
   sale.stage='allocation_issued';sale.stageHistory.push({stage:'allocation_issued',by:req.user.id,auto:false,note:'Allocation letter generated'});await sale.save();
   await audit({recordId:sale._id,action:'sale_stage_changed',actor:req.user.id,statusFrom:'fully_paid',statusTo:'allocation_issued',reason:'Allocation letter generated'});
