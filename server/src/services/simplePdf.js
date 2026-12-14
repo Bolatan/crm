@@ -59,3 +59,21 @@ export function renderReceiptPdf({ company = process.env.COMPANY_NAME || 'OiK', 
   rows.push({ text: 'This receipt was generated electronically and is valid without a signature.', size: 9, gap: 40 });
   return buildSimplePdf(rows);
 }
+\n
+export function renderCreditNotePdf({company=process.env.COMPANY_NAME||'OiK Investments',creditNote,sale,payment}){
+ const rows=[
+  {text:company,size:12,bold:true},
+  {text:'CREDIT NOTE',size:22,bold:true,gap:34},
+  {cols:[{x:50,text:'Credit note number',bold:true},{x:220,text:creditNote.creditNoteNumber}]},
+  {cols:[{x:50,text:'Issue date',bold:true},{x:220,text:new Date(creditNote.issuedAt).toISOString().slice(0,10)}]},
+  {cols:[{x:50,text:'Customer',bold:true},{x:220,text:sale.customerName}]},
+  {cols:[{x:50,text:'Sale reference',bold:true},{x:220,text:sale.saleNumber}]},
+  {cols:[{x:50,text:'Original receipt',bold:true},{x:220,text:payment.receiptNumber}]},
+  {cols:[{x:50,text:'Refund reference',bold:true},{x:220,text:creditNote.refundReference}]},
+  {cols:[{x:50,text:'Credit amount',bold:true},{x:220,text:formatNaira(creditNote.amountMinor),bold:true}],size:14,gap:30},
+  {text:'Reason',bold:true,gap:30},
+  {text:creditNote.reason,size:10},
+  {text:'This credit note records an approved refund against the original customer receipt.',size:9,gap:40},
+ ];
+ return buildSimplePdf(rows);
+}
