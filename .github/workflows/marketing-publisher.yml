@@ -18,4 +18,4 @@ jobs:
           test -n "$CRON_SECRET" || (echo "Missing CRON_SECRET repository secret" && exit 1)
           curl --fail --silent --show-error --retry 2 \
             -H "Authorization: Bearer $CRON_SECRET" \
-            "$CRM_API_URL/backend/jobs/publish-scheduled"
+            "${CRM_API_URL%/}/backend/jobs/publish-scheduled"
