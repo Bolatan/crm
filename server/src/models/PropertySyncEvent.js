@@ -9,6 +9,7 @@ const schema=new mongoose.Schema({
   nextAttemptAt:{type:Date,default:Date.now},
   lastError:{type:String,default:null},
   sentAt:{type:Date,default:null},
+  processingAt:{type:Date,default:null},
 },{timestamps:true});
 schema.index({status:1,nextAttemptAt:1});
 export default mongoose.models.PropertySyncEvent||mongoose.model('PropertySyncEvent',schema);
