@@ -7,6 +7,7 @@ import { runInTransaction } from './tx.js';
 import { nextNumber } from './numbering.js';
 import { allocatePayment, applyAllocations, outstandingMinor, stageFromPayments, stageIndex } from './salesFinance.js';
 import { postCustomerPaymentJournal } from './accountingPosting.js';
+import { queuePropertySync } from './propertyInventorySync.js';
 
 export async function recordSalePayment({saleId,amountMinor,method,reference,receivedAt,recordedBy,duplicateConfirmed=false,gatewayProvider=null,gatewayReference=null,sourceType='payment',paymentIntentId=null}) {
   let payment,saleAfter,journal;
@@ -43,5 +44,6 @@ export async function recordSalePayment({saleId,amountMinor,method,reference,rec
     await EnterpriseAudit.create([{recordId:sale._id,kind:'sale',action:'payment_recorded',actor:recordedBy,amountMinor,after:{receiptNumber,reference,allocations,balanceAfterMinor,journalNumber:journal.journalNumber,gatewayProvider}}],{session});
     saleAfter=sale;
   });
+  if(payment.balanceAfterMinor===0)await queuePropertySync(saleAfter.unit,'availability_changed');
   return {payment,sale:saleAfter,journal};
 }
