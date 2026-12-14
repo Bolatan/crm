@@ -330,7 +330,7 @@ router.post('/refund-requests/:requestId/process',requireRole('admin'),async(req
  });
  res.status(201).json({creditNote,sale:saleAfter});
 });
-router.get('/refund-requests/:requestId/credit-note.pdf',async(req,res)=>{
+router.get('/refund-requests/:requestId/credit-note.pdf',managers,async(req,res)=>{
  if(!isId(req.params.requestId))return res.status(400).json({error:'Invalid refund request id'});
  const request=await RefundRequest.findOne({_id:req.params.requestId,status:'processed'});
  if(!request)return res.status(404).json({error:'Processed credit note not found'});
