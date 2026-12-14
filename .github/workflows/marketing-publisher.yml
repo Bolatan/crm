@@ -1,0 +1,21 @@
+name: Publish scheduled CRM marketing posts
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish due posts
+        env:
+          CRM_API_URL: ${{ secrets.CRM_API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          test -n "$CRM_API_URL" || (echo "Missing CRM_API_URL repository secret" && exit 1)
+          test -n "$CRON_SECRET" || (echo "Missing CRON_SECRET repository secret" && exit 1)
+          curl --fail --silent --show-error --retry 2 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${CRM_API_URL%/}/backend/jobs/publish-scheduled"

@@ -37,7 +37,7 @@ export class LinkedInConnector extends BaseConnector {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', cb);
     url.searchParams.set('state', state);
-    url.searchParams.set('scope', process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social w_organization_social');
+    url.searchParams.set('scope', process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social');
     return url.toString();
   }
 
@@ -71,7 +71,7 @@ export class LinkedInConnector extends BaseConnector {
       accessToken: data.access_token,
       refreshToken: data.refresh_token || null,
       expiresAt: new Date(Date.now() + Number(data.expires_in || 60 * 24 * 3600) * 1000),
-      scopes: (process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social w_organization_social').split(/\s+/),
+      scopes: (process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social').split(/\s+/),
     };
   }
 
@@ -80,7 +80,7 @@ export class LinkedInConnector extends BaseConnector {
     if (!token) throw new Error('LinkedIn access token is missing');
     const headers = {
       Authorization: `Bearer ${token}`,
-      'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202501',
+      'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202611',
       'X-Restli-Protocol-Version': '2.0.0',
     };
 
@@ -158,7 +158,7 @@ export class LinkedInConnector extends BaseConnector {
       {
         headers: {
           Authorization: `Bearer ${token}`,
-          'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202501',
+          'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202611',
           'X-Restli-Protocol-Version': '2.0.0',
         },
         signal: AbortSignal.timeout(10_000),
@@ -224,7 +224,7 @@ export class LinkedInConnector extends BaseConnector {
     const res = await fetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
-        'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202501',
+        'LinkedIn-Version': process.env.LINKEDIN_API_VERSION || '202611',
         'X-Restli-Protocol-Version': '2.0.0',
       },
       signal: AbortSignal.timeout(10_000),
