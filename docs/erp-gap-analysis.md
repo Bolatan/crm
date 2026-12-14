@@ -95,3 +95,91 @@ The accounting API and workspace now also include:
 - Screens at `/accounting/reports/balance-sheet` and `/accounting/reports/cash-flow`.
 
 Important accounting limitation: these are ledger-derived reports, not yet a validated statutory financial-statement package. Correctness depends on a complete opening balance, a correctly configured chart of accounts, correct cash-account flags and cash-flow categories, and reviewed accounting policies. Existing legacy journal lines fall back to the current chart-of-accounts classification. Have the company's accountant validate the statements before using them for statutory reporting or management decisions.
+
+
+## Implementation batch: customer payments, gateways, refunds, reminders, exports and sales documents
+
+### 1. Automatic accounting for sale payments
+
+All receipts recorded through `POST /v1/sales/:id/payments` and verified gateway callbacks now use the shared transactional payment service. The service updates the sale/installment balances, creates the receipt and posts a balanced journal entry in the same MongoDB transaction. If the journal cannot be posted, the receipt transaction rolls back.
+
+- Debit: bank/cash asset account.
+- Credit: customer deposits / unearned property receipts liability account.
+- Default system account codes: `1000` (bank and cash) and `2200` (customer deposits).
+- Optional overrides: `ERP_CASH_ACCOUNT_CODE`, `ERP_CUSTOMER_DEPOSITS_ACCOUNT_CODE`.
+- Payment receipt and journal use NGN minor units (kobo); journal source is the payment receipt.
+
+This records customer collections as a liability until the company's accounting policy says the property revenue is earned. Confirm account mapping and revenue-recognition treatment with the company's accountant.
+
+### 2. Paystack and Flutterwave
+
+Authenticated finance users can initiate checkout:
+
+- `POST /v1/payment-gateways/sales/:saleId/initialize`
+- Request: `{ "provider": "paystack" | "flutterwave", "amountMinor": 25000000 }` (amount is kobo).
+- Paystack webhook: `POST /v1/payment-gateways/webhooks/paystack`
+- Flutterwave webhook: `POST /v1/payment-gateways/webhooks/flutterwave`
+
+Webhook processing validates the provider signature/hash, calls the provider's transaction-verification API, checks the exact amount, NGN currency and transaction reference, and then records the receipt and journal once. A callback alone never marks a sale as paid.
+
+Required environment variables:
+- `PAYSTACK_SECRET_KEY`
+- `PAYSTACK_CALLBACK_URL` (recommended)
+- `FLUTTERWAVE_SECRET_KEY`
+- `FLUTTERWAVE_WEBHOOK_HASH`
+- `FLUTTERWAVE_REDIRECT_URL`
+
+Configure the exact webhook URLs above in each provider dashboard. Use live keys only after successful sandbox tests and webhook delivery verification.
+
+### 3. Refund approvals and credit notes
+
+- `POST /v1/sales/:saleId/payments/:paymentId/refund-requests`
+- `GET /v1/sales/:saleId/refund-requests`
+- `POST /v1/sales/refund-requests/:requestId/approve` (admin; requester cannot approve own request)
+- `POST /v1/sales/refund-requests/:requestId/reject` (admin)
+- `POST /v1/sales/refund-requests/:requestId/process` (admin)
+- `GET /v1/sales/refund-requests/:requestId/credit-note.pdf`
+
+Processing requires the external bank/provider refund reference, then atomically reduces the original receipt's unrefunded balance and sale/installment paid balances, issues a numbered credit note and posts the reversal journal (debit customer-deposit liability, credit bank/cash). The refund amount cannot exceed the unrefunded amount on the original receipt. Refunds are blocked after allocation/deed issuance until the title/allocation has been formally reversed.
+
+The ERP records and accounts for the refund after the money has been returned externally; this implementation does not itself call Paystack/Flutterwave refund APIs or transfer money. Perform the actual refund through the approved bank/provider process before submitting the external refund reference.
+
+### 4. Installment reminders and overdue notifications
+
+The existing reminder engine already claims each upcoming, overdue and escalated installment once, creates manager alerts for escalations and sends a `payment.reminders` event to `PAYMENT_NOTIFICATION_WEBHOOK_URL`. The Vercel daily job now calls the reminder engine together with property synchronization:
+
+- `GET /backend/jobs/daily-erp-operations` (requires `CRON_SECRET`)
+- Vercel schedule: once daily at 08:00 UTC.
+
+Configure `PAYMENT_REMINDER_DAYS_BEFORE` (default 3) and `PAYMENT_ESCALATION_DAYS` (default 14). Email/SMS/WhatsApp delivery requires a connected notification receiver at `PAYMENT_NOTIFICATION_WEBHOOK_URL`; manager alerts are stored in the CRM regardless.
+
+### 5. Excel and PDF report exports
+
+Finance users can download Excel-compatible SpreadsheetML `.xls` and PDF exports for trial balance, income statement, balance sheet, cash flow and tax summaries:
+
+`GET /v1/accounting/reports/:report/export?format=xls|pdf`
+
+Supported report names: `trial-balance`, `income-statement`, `balance-sheet`, `cash-flow`, `tax`. Use `asOf=YYYY-MM-DD` for point-in-time reports and `from=YYYY-MM-DD&to=YYYY-MM-DD` for period reports. The Excel file is the Excel 2003 XML workbook format with an `.xls` extension, not a zipped OOXML `.xlsx` file.
+
+### 6. Property website synchronization
+
+Property changes are queued and pushed to `PROPERTY_WEBSITE_SYNC_URL` using a bearer token and an HMAC-SHA256 `x-oik-signature` header. Events are retried with backoff. Property imports, price approvals, reservations, allocations, sale creation/payment completion, cancellation and transfer queue updates. A daily full inventory snapshot is also scheduled.
+
+Environment variables:
+- `PROPERTY_WEBSITE_SYNC_URL` — website's server-side inventory receiver URL.
+- `PROPERTY_WEBSITE_SYNC_TOKEN` — shared bearer token.
+- `PROPERTY_WEBSITE_SYNC_SECRET` — HMAC signing secret.
+
+The website can also pull the current sanitized inventory using `GET /v1/property-sync/inventory` with `Authorization: Bearer <PROPERTY_WEBSITE_SYNC_TOKEN>`. Only property listing fields are returned; buyer/contact data is excluded. The website receiver must verify the HMAC signature and process `eventKey` idempotently. The ERP cannot implement the receiver inside a separate website repository that has not been connected or supplied.
+
+### 7. Sales agreement and allocation-letter generation
+
+- `GET /v1/sales/:saleId/documents/agreement.pdf` — generated draft agreement containing the buyer, property, price, payment schedule and recorded payments.
+- `POST /v1/sales/:saleId/documents/allocation-letter` — generates the allocation letter only after full payment and advances the sale stage to `allocation_issued`.
+- UI: `/sales-documents`, linked from the Operations & Finance workspace.
+
+The agreement is explicitly marked as a draft and the allocation letter states that it is not a deed, title search or registrable title instrument. Company counsel must approve the final legal wording, title particulars, execution blocks and document templates before customer issuance.
+
+### Deployment and validation checklist
+
+Set the environment variables above in the backend deployment environment (Vercel project settings or the server host), configure provider webhooks, set the website receiver URL/token/secret, and ensure MongoDB runs as a replica set because payment, refund and journal posting use transactions. Verify the automatic account codes against the approved chart of accounts. No payment provider credentials, live provider calls, website receiver, production database or deployment test were available to this GitHub-only implementation session. Do not process live customer payments until sandbox webhooks, duplicate delivery, refund approval, accounting reports and website receiver signature verification have been tested.
