@@ -167,8 +167,10 @@ router.get('/reports/balance-sheet', async (req, res) => {
     { $match: { status: 'posted', date: { $lte: asOf } } }, { $unwind: '$lines' },
     { $group: { _id: { account: '$lines.account', code: '$lines.accountCode', name: '$lines.accountName', type: '$lines.accountType' }, debitMinor: { $sum: '$lines.debitMinor' }, creditMinor: { $sum: '$lines.creditMinor' } } },
   ]);
+  const accountDefinitions = await ChartAccount.find().select('_id type').lean();
+  const typeById = new Map(accountDefinitions.map(account => [String(account._id), account.type]));
   const accounts = rows.map(row => {
-    const type = row._id.type;
+    const type = row._id.type || typeById.get(String(row._id.account));
     const balanceMinor = type === 'asset' ? row.debitMinor - row.creditMinor : row.creditMinor - row.debitMinor;
     return { code: row._id.code, name: row._id.name, type, debitMinor: row.debitMinor, creditMinor: row.creditMinor, balanceMinor };
   });
@@ -187,18 +189,22 @@ router.get('/reports/cash-flow', async (req, res) => {
   const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.UTC(new Date().getUTCFullYear(),0,1));
   const to = req.query.to ? new Date(String(req.query.to)) : new Date();
   if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) return res.status(400).json({ error: 'Invalid date range' });
+  const accountDefinitions = await ChartAccount.find().select('_id isCashAccount cashFlowCategory').lean();
+  const accountMap = new Map(accountDefinitions.map(account => [String(account._id), account]));
   const [openingEntries, periodEntries] = await Promise.all([
     JournalEntry.find({ status:'posted', date: { $lt: from } }).select('lines').lean(),
     JournalEntry.find({ status:'posted', date: { $gte: from, $lte: to } }).select('date lines').sort({date:1}).lean(),
   ]);
-  const cashMovement = entry => (entry.lines||[]).filter(line=>line.isCashAccount).reduce((sum,line)=>sum+line.debitMinor-line.creditMinor,0);
+  const isCash = line => line.isCashAccount ?? accountMap.get(String(line.account))?.isCashAccount ?? false;
+  const categoryOf = line => line.cashFlowCategory || accountMap.get(String(line.account))?.cashFlowCategory || 'operating';
+  const cashMovement = entry => (entry.lines||[]).filter(isCash).reduce((sum,line)=>sum+line.debitMinor-line.creditMinor,0);
   const openingBalanceMinor=openingEntries.reduce((sum,entry)=>sum+cashMovement(entry),0);
   const categories={operating:0,investing:0,financing:0};
   for(const entry of periodEntries){
     const delta=cashMovement(entry);
     if(!delta)continue;
-    const counterparts=(entry.lines||[]).filter(line=>!line.isCashAccount);
-    const relevant=counterparts.map(line=>({category:line.cashFlowCategory||'operating',weight:delta>0?line.creditMinor:line.debitMinor})).filter(x=>x.weight>0);
+    const counterparts=(entry.lines||[]).filter(line=>!isCash(line));
+    const relevant=counterparts.map(line=>({category:categoryOf(line),weight:delta>0?line.creditMinor:line.debitMinor})).filter(x=>x.weight>0);
     const totalWeight=relevant.reduce((sum,x)=>sum+x.weight,0);
     if(!totalWeight){categories.operating+=delta;continue;}
     let allocated=0;
