@@ -8,6 +8,6 @@ const schema=new mongoose.Schema({
  reason:{type:String,required:true,maxlength:500},
  issuedAt:{type:Date,required:true,default:Date.now},
  issuedBy:{type:mongoose.Schema.Types.ObjectId,ref:'User',required:true},
- refundReference:{type:String,required:true,maxlength:120},
+ refundReference:{type:String,required:true,maxlength:120,unique:true},
 },{timestamps:true});
 export default mongoose.models.CreditNote||mongoose.model('CreditNote',schema);
