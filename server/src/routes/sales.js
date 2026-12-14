@@ -266,6 +266,7 @@ router.post('/:id/payments/:paymentId/refund-requests', managers, async (req,res
  const sale=await loadSale(req);
  const payment=await Payment.findOne({_id:req.params.paymentId,sale:sale._id});
  if(!payment)return res.status(404).json({error:'Payment receipt not found'});
+ if(['allocation_issued','deed_issued'].includes(sale.stage))return res.status(409).json({error:'A refund cannot be processed after allocation or deed issuance until the title/allocation has been formally reversed.'});
  if(parsed.data.amountMinor>payment.amountMinor-(payment.refundedMinor||0))return res.status(422).json({error:'Refund amount exceeds the unrefunded receipt balance'});
  const request=await RefundRequest.create({sale:sale._id,payment:payment._id,amountMinor:parsed.data.amountMinor,reason:parsed.data.reason,requestedBy:req.user.id});
  await audit({recordId:sale._id,action:'refund_requested',actor:req.user.id,amountMinor:request.amountMinor,reason:request.reason});
@@ -319,7 +320,14 @@ router.post('/refund-requests/:requestId/process',requireRole('admin'),async(req
    if(item.paidMinor===0)item.paidAt=null;
   }
   if(remaining>0)throw new DomainError(409,'The original payment allocations no longer support this refund. Review the installment ledger.');
-  sale.installments=installments;sale.paidMinor-=request.amountMinor;await sale.save({session});
+  sale.installments=installments;sale.paidMinor-=request.amountMinor;
+  if(sale.paidMinor<sale.netPriceMinor&&sale.stage==='fully_paid'){
+   const hasSignedAgreement=sale.stageHistory.some(item=>item.stage==='agreement_signed');
+   const previousStage=hasSignedAgreement?'agreement_signed':sale.paidMinor>0?'deposit_paid':'reserved';
+   sale.stage=previousStage;sale.stageHistory.push({stage:previousStage,by:req.user.id,auto:true,note:'Stage reverted after approved customer refund'});
+   await EnterpriseRecord.updateOne({_id:sale.unit,kind:'property_unit',status:'sold'},{$set:{status:'sold_pending','details.availability':'sold_pending',updatedBy:req.user.id}},{session});
+  }
+  await sale.save({session});
   payment.refundedMinor=(payment.refundedMinor||0)+request.amountMinor;await payment.save({session});
   const creditNoteNumber=await nextNumber('CRN',session);
   [creditNote]=await CreditNote.create([{creditNoteNumber,sale:sale._id,payment:payment._id,refundRequest:request._id,amountMinor:request.amountMinor,reason:request.reason,issuedAt:new Date(),issuedBy:req.user.id,refundReference:parsed.data.refundReference}],{session});
@@ -328,6 +336,7 @@ router.post('/refund-requests/:requestId/process',requireRole('admin'),async(req
   await EnterpriseAudit.create([{recordId:sale._id,kind:'sale',action:'refund_processed',actor:req.user.id,amountMinor:request.amountMinor,reason:request.reason,after:{creditNoteNumber,refundReference:parsed.data.refundReference}},{recordId:creditNote._id,kind:'credit_note',action:'credit_note_issued',actor:req.user.id,amountMinor:creditNote.amountMinor,after:{creditNoteNumber,paymentReceipt:payment.receiptNumber}}],{session});
   saleAfter=sale;
  });
+ await queuePropertySync(saleAfter.unit,'availability_changed');
  res.status(201).json({creditNote,sale:saleAfter});
 });
 router.get('/refund-requests/:requestId/credit-note.pdf',managers,async(req,res)=>{
@@ -359,7 +368,8 @@ router.get('/:id/documents/agreement.pdf',async(req,res)=>{
   {cols:[{x:50,text:'Outstanding balance',bold:true},{x:210,text:formatNaira(sale.netPriceMinor-sale.paidMinor)}]},
   {text:'Payment schedule',bold:true,gap:26},
  ];
- for(const item of sale.installments)rows.push({cols:[{x:55,text:`#${item.seq} ${item.label} — due ${new Date(item.dueDate).toISOString().slice(0,10)}`},{x:400,text:formatNaira(item.amountMinor)}]});
+ for(const item of sale.installments.slice(0,12))rows.push({cols:[{x:55,text:`#${item.seq} ${item.label} — due ${new Date(item.dueDate).toISOString().slice(0,10)}`},{x:400,text:formatNaira(item.amountMinor)}]});
+ if(sale.installments.length>12)rows.push({text:`Additional ${sale.installments.length-12} installments are listed in the signed payment schedule.`,size:8});
  rows.push({text:'Payments received',bold:true,gap:26});
  for(const item of payments.slice(0,12))rows.push({cols:[{x:55,text:`${item.receiptNumber} · ${new Date(item.receivedAt).toISOString().slice(0,10)}`},{x:400,text:formatNaira(item.amountMinor)}]});
  rows.push({text:'This document is a draft generated from ERP records. It is not an executed contract. The parties must review and complete the legal terms, title particulars, representations, default provisions, execution blocks and applicable Nigerian legal requirements before signing.',size:8,gap:24});
