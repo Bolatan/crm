@@ -20,9 +20,9 @@ const inputSchema = z.object({
   whatsapp: z.object({ recipients: z.array(z.string()).optional(), templateName: z.string().optional(), language: z.string().optional() }).optional(),
 });
 router.get('/status', async (_req, res) => {
-  const connectors = await Connector.find({ provider: { $in: providers }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
+  const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
   const byProvider = {};
-  for (const provider of providers) byProvider[provider] = connectors.filter(c => c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
+  for (const provider of providers) byProvider[provider] = connectors.filter(c => provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp' ? c.provider === 'meta' : c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
   const linkedin = connectors.find(c => c.provider === 'linkedin');
   res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
 });
@@ -78,7 +78,7 @@ router.delete('/posts/:id', async (req, res) => {
 });
 
 async function publishToPlatform(post, platform) {
-  const connector = await Connector.findOne({ provider: platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
+  const connector = await Connector.findOne({ provider: ['facebook','instagram','whatsapp'].includes(platform) ? 'meta' : platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
   if (!connector) throw new Error(`${platform} is not connected in Connectors.`);
   const token = decryptSecret(connector.accessToken);
   const graphVersion = process.env.META_GRAPH_API_VERSION || 'v27.0';
@@ -98,7 +98,7 @@ async function publishToPlatform(post, platform) {
     const pageToken = decryptSecret(page?.pageAccessToken) || token;
     if (!pageId || !pageToken || !post.mediaUrl) throw new Error('Select a connected Instagram professional account and provide public media URL.');
     const type = post.mediaType === 'video' ? 'video_url' : 'image_url';
-    const create = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/media`, { method:'POST', body:new URLSearchParams({ [type]:post.mediaUrl, caption:post.content, access_token:pageToken }) });
+    const create = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/media`, { method:'POST', body:new URLSearchParams({ [type]:post.mediaUrl, ...(post.mediaType === 'video' ? { media_type:'REELS' } : {}), caption:post.content, access_token:pageToken }) });
     const c=await create.json(); if(!create.ok) throw new Error(c.error?.message || 'Instagram media container failed');
     const publish=await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/media_publish`,{method:'POST',body:new URLSearchParams({creation_id:c.id,access_token:pageToken})});
     const j=await publish.json(); if(!publish.ok) throw new Error(j.error?.message || 'Instagram publish failed'); return { id:j.id };
