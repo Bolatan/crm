@@ -159,7 +159,20 @@ router.post('/', managers, async (req, res) => {
     if (error?.code === 11000) return res.status(409).json({ error: 'A record with that invoice or receipt reference already exists' });
     throw error;
   }
-  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id });
+  const auditAfter = input.kind === 'invoice' ? {
+    invoiceNumber: details.invoiceNumber,
+    currency: 'NGN',
+    subtotalMinor: details.subtotalMinor,
+    discountMinor: details.discountMinor,
+    taxableMinor: details.taxableMinor,
+    vatBasisPoints: details.vatBasisPoints,
+    vatMinor: details.vatMinor,
+    withholdingTaxBasisPoints: details.withholdingTaxBasisPoints,
+    withholdingTaxMinor: details.withholdingTaxMinor,
+    totalMinor: record.amountMinor,
+    installmentCount: details.schedule.length,
+  } : undefined;
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id, after: auditAfter });
   res.status(201).json({ record });
 });
 

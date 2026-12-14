@@ -44,3 +44,27 @@ export function calculateCommissionMinor(basisMinor, rateBasisPoints) {
   if (!Number.isSafeInteger(commission)) throw new RangeError('Commission exceeds the supported range');
   return commission;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const utcDay = (value) => {
+  const date = new Date(value);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};
+
+export function classifyInvoiceReminders(schedule, now, { upcomingDays = 3, escalationDays = 14 } = {}) {
+  const actions = [];
+  for (const installment of schedule || []) {
+    const amountMinor = Number(installment.amountMinor);
+    const paidMinor = Number(installment.paidMinor || 0);
+    const outstandingMinor = amountMinor - paidMinor;
+    const dueDate = new Date(installment.dueDate);
+    if (!Number.isSafeInteger(outstandingMinor) || outstandingMinor <= 0 || !Number.isFinite(dueDate.getTime())) continue;
+    const daysLate = Math.floor((utcDay(now) - utcDay(dueDate)) / DAY_MS);
+    const sent = installment.reminders || {};
+    const add = (action) => actions.push({ number: installment.number, label: installment.label, dueDate: installment.dueDate, outstandingMinor, action });
+    if (daysLate <= 0 && -daysLate <= upcomingDays && !sent.upcomingAt) add('upcoming');
+    if (daysLate > 0 && !sent.overdueAt) add('overdue');
+    if (daysLate > escalationDays && !sent.escalatedAt) add('escalate');
+  }
+  return actions;
+}

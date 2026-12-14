@@ -11,7 +11,7 @@ delete process.env.MONGODB_URI;
 const { default: app } = await import('../src/app.js');
 const { mapMetaLead } = await import('../src/services/metaLeads.js');
 const { validSignature } = await import('../src/routes/metaWebhook.js');
-const { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } = await import('../src/services/enterpriseFinance.js');
+const { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor, classifyInvoiceReminders } = await import('../src/services/enterpriseFinance.js');
 
 let server;
 let base;
@@ -84,6 +84,19 @@ test('installment schedules balance exactly and allocate deposit first', () => {
   assert.equal(schedule[1].dueDate.toISOString().slice(0, 10), '2026-12-20');
   assert.throws(() => buildInstallmentSchedule(10000, 10000, 1, '2026-12-20'), /Deposit must be less/);
   assert.throws(() => buildInstallmentSchedule(10000, 0, 0, '2026-12-20'), /between 1 and 60/);
+});
+
+test('enterprise invoice reminders skip paid schedules and classify upcoming, overdue and escalated items', () => {
+  const now = new Date('2027-06-30T08:00:00Z');
+  const actions = classifyInvoiceReminders([
+    { number: 1, label: 'Deposit', amountMinor: 50000, paidMinor: 50000, dueDate: '2027-06-01' },
+    { number: 2, label: 'Installment 1', amountMinor: 50000, paidMinor: 10000, dueDate: '2027-06-01' },
+    { number: 3, label: 'Installment 2', amountMinor: 50000, paidMinor: 0, dueDate: '2027-07-02' },
+    { number: 4, label: 'Installment 3', amountMinor: 50000, paidMinor: 0, dueDate: '2027-06-28', reminders: { overdueAt: now, escalatedAt: now } },
+  ], now);
+  assert.deepEqual(actions.map(({ number, action }) => [number, action]), [
+    [2, 'overdue'], [2, 'escalate'], [3, 'upcoming'],
+  ]);
 });
 
 test('invoice and commission totals use integer kobo arithmetic', () => {

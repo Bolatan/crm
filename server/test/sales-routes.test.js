@@ -22,7 +22,7 @@ const { default: EnterpriseAudit } = await import('../src/models/EnterpriseAudit
 const { default: PortalAccount } = await import('../src/models/PortalAccount.js');
 const { Opportunity, Counter } = await import('../src/models/Opportunity.js');
 const { buildSchedule } = await import('../src/services/salesFinance.js');
-const { runPaymentReminders } = await import('../src/services/paymentReminders.js');
+const { runEnterpriseInvoiceReminders, runPaymentReminders } = await import('../src/services/paymentReminders.js');
 
 const oid = () => new mongoose.Types.ObjectId();
 const ID = { admin: oid(), manager: oid(), rep: oid(), otherRep: oid(), unit: oid(), lead: oid(), opp: oid(), account: oid() };
@@ -77,7 +77,7 @@ beforeEach(() => {
   Counter.findByIdAndUpdate = async () => ({ seq: ++state.seq });
   Lead.findOne = () => query(state.lead);
   Lead.findById = () => query(state.lead);
-  EnterpriseAudit.create = async (docs) => { calls.audit.push(...docs); return docs; };
+  EnterpriseAudit.create = async (docs) => { calls.audit.push(...(Array.isArray(docs) ? docs : [docs])); return docs; };
   EnterpriseRecord.findOne = () => query(state.unit ?? state.estate);
   EnterpriseRecord.find = () => query(state.existingUnits);
   EnterpriseRecord.findOneAndUpdate = (filter, update) => { calls.claim = { filter, update }; return query(state.claim); };
@@ -320,6 +320,42 @@ test('a price change needs a different approver and updates the plot only on app
   assert.equal((await call('POST', path, 'admin', { approve: true })).status, 409);
 });
 
+// ---- Enterprise finance -----------------------------------------------------------------------
+test('invoice creation calculates VAT, withholding tax, a balanced installment schedule and audit data', async () => {
+  EnterpriseRecord.create = async (data) => new EnterpriseRecord(data);
+  const response = await call('POST', '/v1/enterprise', 'manager', {
+    kind: 'invoice', title: 'Palm Court installment', details: {
+      invoiceNumber: 'INV-2027-01', customerName: 'Ada Obi', issueDate: '2027-06-01', dueDate: '2027-07-01',
+      lines: [{ description: 'Plot deposit', quantity: 1, unitPriceMinor: 10000 }],
+      vatBasisPoints: 750, withholdingTaxBasisPoints: 500, initialDepositMinor: 2000,
+      installmentCount: 2, firstInstallmentDate: '2027-07-01', intervalDays: 30,
+    },
+  });
+  assert.equal(response.status, 201);
+  assert.deepEqual([response.body.record.amountMinor, response.body.record.details.vatMinor, response.body.record.details.withholdingTaxMinor], [10250, 750, 500]);
+  assert.equal(response.body.record.details.schedule.reduce((sum, installment) => sum + installment.amountMinor, 0), 10250);
+  assert.equal(calls.audit.at(-1).action, 'created');
+  assert.deepEqual([calls.audit.at(-1).after.vatBasisPoints, calls.audit.at(-1).after.withholdingTaxBasisPoints, calls.audit.at(-1).after.totalMinor], [750, 500, 10250]);
+});
+
+test('receipt reconciliation requires an exact bank match and records an immutable audit event', async () => {
+  const receiptId = oid();
+  const receipt = { _id: receiptId, kind: 'receipt', status: 'recorded', amountMinor: 5000, details: { reference: 'PAY-001' } };
+  EnterpriseRecord.findOneAndUpdate = (filter, update) => {
+    calls.claim = { filter, update };
+    return query(receipt);
+  };
+  const response = await call('POST', `/v1/enterprise/${receiptId}/reconcile-receipt`, 'manager', {
+    receiptReference: 'PAY-001', bankStatementReference: 'BANK-009', amountMinor: 5000, valueDate: today(),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls.claim.filter['details.reference'], 'PAY-001');
+  assert.equal(calls.claim.filter.amountMinor, 5000);
+  assert.equal(calls.claim.update.$set['details.reconciliationStatus'], 'reconciled');
+  assert.equal(calls.audit.at(-1).action, 'receipt_reconciled');
+  assert.ok(EnterpriseAudit.schema.path('action').enumValues.includes('receipt_reconciled'));
+});
+
 // ---- Reminders (US-FIN-03) ---------------------------------------------------------------------
 test('the daily reminder job claims each reminder once and escalates old arrears to managers', async () => {
   const now = new Date('2027-06-30T08:00:00Z');
@@ -341,6 +377,41 @@ test('the daily reminder job claims each reminder once and escalates old arrears
   assert.equal(inserted[0].type, 'payment_overdue');
   Sale.updateOne = async () => ({ modifiedCount: 0 }); // another run got there first
   assert.deepEqual(await runPaymentReminders({ now, env: {} }), { checked: 1, upcoming: 0, overdue: 0, escalated: 0, delivered: null });
+});
+
+test('enterprise invoice reminders are claimed once, escalated and audited', async () => {
+  const now = new Date('2027-06-30T08:00:00Z');
+  const invoice = {
+    _id: oid(), kind: 'invoice', title: 'Palm Court installment', status: 'partially_paid',
+    createdBy: ID.manager, updatedBy: ID.manager,
+    details: {
+      invoiceNumber: 'INV-2027-01', customerName: 'Ada Obi', customerEmail: 'ada@example.com',
+      schedule: [
+        { number: 1, label: 'Deposit', amountMinor: 50000, paidMinor: 50000, dueDate: new Date('2027-06-01'), status: 'paid' },
+        { number: 2, label: 'Installment 1', amountMinor: 50000, paidMinor: 10000, dueDate: new Date('2027-06-01'), status: 'partially_paid' },
+        { number: 3, label: 'Installment 2', amountMinor: 50000, paidMinor: 0, dueDate: new Date('2027-07-02'), status: 'due' },
+      ],
+    },
+  };
+  const claimed = [];
+  EnterpriseRecord.find = () => query([invoice]);
+  EnterpriseRecord.updateOne = async (filter, update) => { claimed.push({ filter, update }); return { modifiedCount: state.cancelModified }; };
+  User.find = () => query([{ _id: ID.manager }, { _id: ID.admin }]);
+  const result = await runEnterpriseInvoiceReminders({ now, env: {} });
+  assert.deepEqual(result, { checked: 1, upcoming: 1, overdue: 1, escalated: 1, delivered: false });
+  assert.equal(claimed.length, 3);
+  assert.ok(claimed.every(({ update }) => Object.keys(update.$set).some((key) => key.startsWith('details.schedule.$.reminders.'))));
+  assert.equal(calls.audit.filter((entry) => entry.action.startsWith('invoice_reminder_')).length, 3);
+  assert.equal(calls.audit.find((entry) => entry.action === 'invoice_reminder_escalated').actor, ID.manager);
+  assert.ok(EnterpriseAudit.schema.path('action').enumValues.includes('receipt_reconciled'));
+  assert.ok(EnterpriseAudit.schema.path('action').enumValues.includes('commission_paid'));
+  assert.ok(EnterpriseAudit.schema.path('action').enumValues.includes('refund_issued'));
+  state.cancelModified = 0;
+  calls.audit = [];
+  claimed.length = 0;
+  const repeated = await runEnterpriseInvoiceReminders({ now, env: {} });
+  assert.deepEqual(repeated, { checked: 1, upcoming: 0, overdue: 0, escalated: 0, delivered: null });
+  assert.equal(calls.audit.length, 0);
 });
 
 // ---- Buyer portal (US-POR-02 / US-POR-04) ----------------------------------------------------
@@ -384,6 +455,9 @@ test('the reminder job endpoint needs the cron secret', async () => {
   assert.equal((await fetch(`${base}/jobs/send-payment-reminders`, { headers: { authorization: 'Bearer wrong' } })).status, 401);
   const ok = await fetch(`${base}/jobs/send-payment-reminders`, { headers: { authorization: 'Bearer cron-secret-for-tests' } });
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { checked: 0, upcoming: 0, overdue: 0, escalated: 0, delivered: null });
+  assert.deepEqual(await ok.json(), {
+    sales: { checked: 0, upcoming: 0, overdue: 0, escalated: 0, delivered: null },
+    enterpriseInvoices: { checked: 0, upcoming: 0, overdue: 0, escalated: 0, delivered: null },
+  });
   delete process.env.CRON_SECRET;
 });
