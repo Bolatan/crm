@@ -196,6 +196,15 @@ router.get('/send-payment-reminders', requireCronSecret, async (_req, res) => {
   res.json(await runPaymentReminders());
 });
 
+// Consolidated once-daily ERP operations for deployments with daily-only cron limits.
+router.get('/daily-erp-operations', requireCronSecret, async (_req,res)=>{
+ await connectDB();
+ const reminders=await runPaymentReminders();
+ const queued=await queueFullPropertySync();
+ const propertySync=await processPropertySyncEvents({limit:500});
+ res.json({reminders,queued,propertySync});
+});
+
 // Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).
 router.get('/run-automation', requireCronSecret, async (_req, res) => {
   await connectDB();
