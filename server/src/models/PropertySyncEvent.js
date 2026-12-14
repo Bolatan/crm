@@ -4,7 +4,7 @@ const schema=new mongoose.Schema({
   unit:{type:mongoose.Schema.Types.ObjectId,ref:'EnterpriseRecord',required:true,index:true},
   eventType:{type:String,enum:['created','updated','availability_changed'],required:true},
   payload:{type:mongoose.Schema.Types.Mixed,required:true},
-  status:{type:String,enum:['pending','sent','failed'],default:'pending',index:true},
+  status:{type:String,enum:['pending','processing','sent','failed'],default:'pending',index:true},
   attempts:{type:Number,default:0},
   nextAttemptAt:{type:Date,default:Date.now},
   lastError:{type:String,default:null},
