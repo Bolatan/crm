@@ -55,6 +55,7 @@ import {
   MessageCircle,
   Linkedin,
   Eye,
+  Megaphone,
 } from 'lucide-react';
 
 const STATUS_STYLES: Record<LeadStatus, string> = {
