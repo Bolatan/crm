@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { connectDB } from '../db.js';
 import Sale from '../models/Sale.js';
 import Payment from '../models/Payment.js';
+import RefundRequest from '../models/RefundRequest.js';
+import CreditNote from '../models/CreditNote.js';
 import Lead from '../models/Lead.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
@@ -11,12 +13,16 @@ import { Opportunity } from '../models/Opportunity.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
 import { DomainError } from '../services/domainError.js';
 import { runInTransaction } from '../services/tx.js';
+import { recordSalePayment } from '../services/recordSalePayment.js';
 import { nextNumber } from '../services/numbering.js';
 import { sendPaymentEvent } from '../services/paymentEvents.js';
-import { renderReceiptPdf } from '../services/simplePdf.js';
+import { renderReceiptPdf, renderCreditNotePdf, buildSimplePdf } from '../services/simplePdf.js';
+import { formatNaira } from '../services/salesFinance.js';
+import { postCustomerRefundJournal } from '../services/refundAccounting.js';
+import { queuePropertySync } from '../services/propertyInventorySync.js';
 import {
-  SALE_STAGES, allocatePayment, applyAllocations, buildAgeingReport, buildSchedule, canApproveDiscount,
-  evaluateDiscount, manualStageError, outstandingMinor, stageFromPayments, stageIndex, startOfUtcDay,
+  SALE_STAGES, buildAgeingReport, buildSchedule, canApproveDiscount,
+  evaluateDiscount, manualStageError, startOfUtcDay,
 } from '../services/salesFinance.js';
 
 const router = Router();
@@ -37,7 +43,6 @@ const dateField = z.string().refine((value) => {
 }, 'Invalid date');
 const endOfRange = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? new Date(new Date(value).getTime() + 86_399_999) : new Date(value));
 const audit = (entry, session) => EnterpriseAudit.create([{ kind: 'sale', ...entry }], session ? { session } : undefined);
-const rangeError = (error) => { if (error instanceof RangeError) throw new DomainError(422, error.message); throw error; };
 
 const visibleTo = (user) => (user.role === 'rep' ? { agent: user.id } : {});
 const loadSale = async (req, extra = {}) => {
@@ -174,6 +179,7 @@ router.post('/', async (req, res) => {
     if (error?.code === 11000) return res.status(409).json({ error: 'This plot already has an active sale' });
     throw error;
   }
+  await queuePropertySync(sale.unit, 'availability_changed');
   res.status(201).json({ sale });
 });
 
@@ -241,46 +247,161 @@ router.post('/:id/payments', managers, async (req, res) => {
   }
   await loadSale(req, { status: 'active' });
 
-  let payment;
-  let saleAfter;
-  await runInTransaction(async (session) => {
-    const sale = await Sale.findOne({ _id: req.params.id, status: 'active' }).session(session);
-    if (!sale) throw new DomainError(404, 'Sale not found');
-    if (!sale.installments.length) throw new DomainError(409, 'Create the payment plan before recording payments');
-    const current = sale.toObject().installments;
-    let allocations;
-    try { allocations = allocatePayment(current, input.amountMinor); } catch (error) { rangeError(error); }
-    const updated = applyAllocations(current, allocations, receivedAt);
-    const balanceAfterMinor = outstandingMinor(updated);
-    const receiptNumber = await nextNumber('RCT', session);
-    sale.installments = updated;
-    sale.paidMinor += input.amountMinor;
-    const stage = stageFromPayments(updated);
-    if (stage && stageIndex(stage) > stageIndex(sale.stage)) {
-      sale.stage = stage;
-      sale.stageHistory.push({ stage, by: req.user.id, auto: true, note: `Set automatically by receipt ${receiptNumber}` });
-    }
-    await sale.save({ session });
-    [payment] = await Payment.create([{
-      receiptNumber, sale: sale._id, lead: sale.lead, amountMinor: input.amountMinor, method: input.method, reference: input.reference, referenceKey,
-      receivedAt, allocations, balanceAfterMinor, duplicateConfirmed: Boolean(previous), recordedBy: req.user.id,
-    }], { session });
-    // Fully paid: the plot is now sold, not just pending (US-SLS-03).
-    if (balanceAfterMinor === 0) {
-      await EnterpriseRecord.updateOne(
-        { _id: sale.unit, kind: 'property_unit', status: { $in: ['sold_pending', 'sold'] } },
-        { $set: { status: 'sold', 'details.availability': 'sold', updatedBy: req.user.id } },
-        { session },
-      );
-    }
-    await audit({ recordId: sale._id, action: 'payment_recorded', actor: req.user.id, amountMinor: input.amountMinor, after: { receiptNumber, reference: input.reference, allocations, balanceAfterMinor, duplicateConfirmed: Boolean(previous) } }, session);
-    saleAfter = sale;
+  const { payment, sale: saleAfter } = await recordSalePayment({
+    saleId: req.params.id, amountMinor: input.amountMinor, method: input.method, reference: input.reference,
+    receivedAt, recordedBy: req.user.id, duplicateConfirmed: Boolean(previous),
   });
   void sendPaymentEvent('payment.received', {
     receiptNumber: payment.receiptNumber, saleNumber: saleAfter.saleNumber, amountMinor: payment.amountMinor, balanceAfterMinor: payment.balanceAfterMinor,
     buyer: { name: saleAfter.customerName, email: saleAfter.customerEmail, phone: saleAfter.customerPhone },
   });
   res.status(201).json({ payment, sale: saleAfter });
+});
+
+
+router.post('/:id/payments/:paymentId/refund-requests', managers, async (req,res)=>{
+ if(!isId(req.params.paymentId))return res.status(400).json({error:'Invalid payment id'});
+ const parsed=z.object({amountMinor:kobo.refine(v=>v>0),reason:z.string().trim().min(5).max(500)}).strict().safeParse(req.body);
+ if(!parsed.success)return res.status(400).json({error:'Provide a refund amount and reason',details:parsed.error.issues});
+ const sale=await loadSale(req);
+ const payment=await Payment.findOne({_id:req.params.paymentId,sale:sale._id});
+ if(!payment)return res.status(404).json({error:'Payment receipt not found'});
+ if(['allocation_issued','deed_issued'].includes(sale.stage))return res.status(409).json({error:'A refund cannot be processed after allocation or deed issuance until the title/allocation has been formally reversed.'});
+ if(parsed.data.amountMinor>payment.amountMinor-(payment.refundedMinor||0))return res.status(422).json({error:'Refund amount exceeds the unrefunded receipt balance'});
+ const request=await RefundRequest.create({sale:sale._id,payment:payment._id,amountMinor:parsed.data.amountMinor,reason:parsed.data.reason,requestedBy:req.user.id});
+ await audit({recordId:sale._id,action:'refund_requested',actor:req.user.id,amountMinor:request.amountMinor,reason:request.reason});
+ res.status(201).json({refundRequest:request});
+});
+router.get('/:id/refund-requests',managers,async(req,res)=>{
+ const sale=await loadSale(req);
+ const refundRequests=await RefundRequest.find({sale:sale._id}).sort({createdAt:-1}).lean();
+ res.json({refundRequests});
+});
+router.post('/refund-requests/:requestId/approve',requireRole('admin'),async(req,res)=>{
+ if(!isId(req.params.requestId))return res.status(400).json({error:'Invalid refund request id'});
+ const request=await RefundRequest.findOne({_id:req.params.requestId,status:'pending'});
+ if(!request)return res.status(404).json({error:'Pending refund request not found'});
+ if(String(request.requestedBy)===req.user.id)return res.status(403).json({error:'The requester cannot approve their own refund'});
+ const updated=await RefundRequest.findOneAndUpdate({_id:request._id,status:'pending',requestedBy:{$ne:req.user.id}},{$set:{status:'approved',approvedBy:req.user.id,approvedAt:new Date()}},{new:true});
+ if(!updated)return res.status(409).json({error:'Refund request has already been decided'});
+ await audit({recordId:updated.sale,action:'refund_approved',actor:req.user.id,amountMinor:updated.amountMinor,reason:updated.reason});
+ res.json({refundRequest:updated});
+});
+router.post('/refund-requests/:requestId/reject',requireRole('admin'),async(req,res)=>{
+ if(!isId(req.params.requestId))return res.status(400).json({error:'Invalid refund request id'});
+ const parsed=z.object({reason:z.string().trim().min(5).max(500)}).strict().safeParse(req.body);
+ if(!parsed.success)return res.status(400).json({error:'A rejection reason is required'});
+ const updated=await RefundRequest.findOneAndUpdate({_id:req.params.requestId,status:'pending',requestedBy:{$ne:req.user.id}},{$set:{status:'rejected',rejectedBy:req.user.id,rejectionReason:parsed.data.reason}},{new:true});
+ if(!updated)return res.status(409).json({error:'Refund request not found, already decided, or cannot be self-approved'});
+ await audit({recordId:updated.sale,action:'refund_rejected',actor:req.user.id,amountMinor:updated.amountMinor,reason:parsed.data.reason});
+ res.json({refundRequest:updated});
+});
+router.post('/refund-requests/:requestId/process',requireRole('admin'),async(req,res)=>{
+ if(!isId(req.params.requestId))return res.status(400).json({error:'Invalid refund request id'});
+ const parsed=z.object({refundReference:z.string().trim().min(3).max(120)}).strict().safeParse(req.body);
+ if(!parsed.success)return res.status(400).json({error:'Record the external bank/provider refund reference before completing this workflow'});
+ let creditNote,saleAfter;
+ await runInTransaction(async session=>{
+  const request=await RefundRequest.findOne({_id:req.params.requestId,status:'approved'}).session(session);
+  if(!request)throw new DomainError(409,'Only an approved refund can be processed');
+  const payment=await Payment.findById(request.payment).session(session);
+  const sale=await Sale.findById(request.sale).session(session);
+  if(!payment||!sale)throw new DomainError(404,'Original payment or sale not found');
+  if(request.amountMinor>payment.amountMinor-(payment.refundedMinor||0))throw new DomainError(422,'Refund exceeds the remaining unrefunded receipt amount');
+  const installments=sale.installments.map(item=>item.toObject());
+  let remaining=request.amountMinor;
+  for(const allocation of [...payment.allocations].reverse()){
+   if(remaining<=0)break;
+   const item=installments.find(row=>row.seq===allocation.seq);
+   if(!item)continue;
+   const amount=Math.min(remaining,allocation.amountMinor,item.paidMinor||0);
+   item.paidMinor-=amount;remaining-=amount;
+   item.status=item.paidMinor===item.amountMinor?'paid':item.paidMinor>0?'partial':'pending';
+   if(item.paidMinor===0)item.paidAt=null;
+  }
+  if(remaining>0)throw new DomainError(409,'The original payment allocations no longer support this refund. Review the installment ledger.');
+  sale.installments=installments;sale.paidMinor-=request.amountMinor;
+  if(sale.paidMinor<sale.netPriceMinor&&sale.stage==='fully_paid'){
+   const hasSignedAgreement=sale.stageHistory.some(item=>item.stage==='agreement_signed');
+   const previousStage=hasSignedAgreement?'agreement_signed':sale.paidMinor>0?'deposit_paid':'reserved';
+   sale.stage=previousStage;sale.stageHistory.push({stage:previousStage,by:req.user.id,auto:true,note:'Stage reverted after approved customer refund'});
+   await EnterpriseRecord.updateOne({_id:sale.unit,kind:'property_unit',status:'sold'},{$set:{status:'sold_pending','details.availability':'sold_pending',updatedBy:req.user.id}},{session});
+  }
+  await sale.save({session});
+  payment.refundedMinor=(payment.refundedMinor||0)+request.amountMinor;await payment.save({session});
+  const creditNoteNumber=await nextNumber('CRN',session);
+  [creditNote]=await CreditNote.create([{creditNoteNumber,sale:sale._id,payment:payment._id,refundRequest:request._id,amountMinor:request.amountMinor,reason:request.reason,issuedAt:new Date(),issuedBy:req.user.id,refundReference:parsed.data.refundReference}],{session});
+  await postCustomerRefundJournal({refund:creditNote,sale,createdBy:req.user.id,session});
+  request.status='processed';request.processedBy=req.user.id;request.processedAt=new Date();request.refundReference=parsed.data.refundReference;request.creditNoteNumber=creditNoteNumber;await request.save({session});
+  await EnterpriseAudit.create([{recordId:sale._id,kind:'sale',action:'refund_processed',actor:req.user.id,amountMinor:request.amountMinor,reason:request.reason,after:{creditNoteNumber,refundReference:parsed.data.refundReference}},{recordId:creditNote._id,kind:'credit_note',action:'credit_note_issued',actor:req.user.id,amountMinor:creditNote.amountMinor,after:{creditNoteNumber,paymentReceipt:payment.receiptNumber}}],{session});
+  saleAfter=sale;
+ });
+ await queuePropertySync(saleAfter.unit,'availability_changed');
+ res.status(201).json({creditNote,sale:saleAfter});
+});
+router.get('/refund-requests/:requestId/credit-note.pdf',managers,async(req,res)=>{
+ if(!isId(req.params.requestId))return res.status(400).json({error:'Invalid refund request id'});
+ const request=await RefundRequest.findOne({_id:req.params.requestId,status:'processed'});
+ if(!request)return res.status(404).json({error:'Processed credit note not found'});
+ const creditNote=await CreditNote.findOne({refundRequest:request._id});
+ const sale=await Sale.findById(request.sale);
+ const payment=await Payment.findById(request.payment);
+ if(!creditNote||!sale||!payment)return res.status(404).json({error:'Credit note source records not found'});
+ res.setHeader('Content-Type','application/pdf');
+ res.setHeader('Content-Disposition',`attachment; filename="${creditNote.creditNoteNumber}.pdf"`);
+ res.send(renderCreditNotePdf({creditNote,sale,payment}));
+});
+router.get('/:id/documents/agreement.pdf',async(req,res)=>{
+ const sale=await loadSale(req);
+ const payments=await Payment.find({sale:sale._id}).sort({receivedAt:1}).lean();
+ const rows=[
+  {text:process.env.COMPANY_NAME||'OiK Investments',size:12,bold:true},
+  {text:'PROPERTY SALE AGREEMENT — DRAFT',size:18,bold:true,gap:34},
+  {cols:[{x:50,text:'Sale reference',bold:true},{x:210,text:sale.saleNumber}]},
+  {cols:[{x:50,text:'Buyer',bold:true},{x:210,text:sale.customerName}]},
+  {cols:[{x:50,text:'Buyer email',bold:true},{x:210,text:sale.customerEmail||'Not supplied'}]},
+  {cols:[{x:50,text:'Buyer phone',bold:true},{x:210,text:sale.customerPhone||'Not supplied'}]},
+  {cols:[{x:50,text:'Property',bold:true},{x:210,text:sale.unitLabel}]},
+  {cols:[{x:50,text:'Estate',bold:true},{x:210,text:sale.estateName||'Not specified'}]},
+  {cols:[{x:50,text:'Agreed price',bold:true},{x:210,text:formatNaira(sale.netPriceMinor)}]},
+  {cols:[{x:50,text:'Amount received',bold:true},{x:210,text:formatNaira(sale.paidMinor)}]},
+  {cols:[{x:50,text:'Outstanding balance',bold:true},{x:210,text:formatNaira(sale.netPriceMinor-sale.paidMinor)}]},
+  {text:'Payment schedule',bold:true,gap:26},
+ ];
+ for(const item of sale.installments.slice(0,12))rows.push({cols:[{x:55,text:`#${item.seq} ${item.label} — due ${new Date(item.dueDate).toISOString().slice(0,10)}`},{x:400,text:formatNaira(item.amountMinor)}]});
+ if(sale.installments.length>12)rows.push({text:`Additional ${sale.installments.length-12} installments are listed in the signed payment schedule.`,size:8});
+ rows.push({text:'Payments received',bold:true,gap:26});
+ for(const item of payments.slice(0,12))rows.push({cols:[{x:55,text:`${item.receiptNumber} · ${new Date(item.receivedAt).toISOString().slice(0,10)}`},{x:400,text:formatNaira(item.amountMinor)}]});
+ rows.push({text:'This document is a draft generated from ERP records. It is not an executed contract. The parties must review and complete the legal terms, title particulars, representations, default provisions, execution blocks and applicable Nigerian legal requirements before signing.',size:8,gap:24});
+ rows.push({text:'Buyer signature: __________________________    Date: ______________',size:9,gap:28});
+ rows.push({text:'For the Company: __________________________    Date: ______________',size:9});
+ res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition',`attachment; filename="${sale.saleNumber}-agreement-draft.pdf"`);res.send(buildSimplePdf(rows));
+});
+router.post('/:id/documents/allocation-letter',managers,async(req,res)=>{
+ const sale=await loadSale(req,{status:'active'});
+ if(sale.paidMinor<sale.netPriceMinor)return res.status(409).json({error:'An allocation letter can only be issued after the sale is fully paid'});
+ if(!sale.stageHistory.some(item=>item.stage==='agreement_signed'))return res.status(409).json({error:'A signed sales agreement must be recorded before the allocation letter can be issued'});
+ if(!['allocation_issued','deed_issued'].includes(sale.stage)){
+  sale.stage='allocation_issued';sale.stageHistory.push({stage:'allocation_issued',by:req.user.id,auto:false,note:'Allocation letter generated'});await sale.save();
+  await audit({recordId:sale._id,action:'sale_stage_changed',actor:req.user.id,statusFrom:'fully_paid',statusTo:'allocation_issued',reason:'Allocation letter generated'});
+ }
+ await audit({recordId:sale._id,action:'document_generated',actor:req.user.id,after:{documentType:'allocation_letter'}});
+ const rows=[
+  {text:process.env.COMPANY_NAME||'OiK Investments',size:12,bold:true},
+  {text:'PROPERTY ALLOCATION LETTER',size:20,bold:true,gap:38},
+  {text:`Date: ${new Date().toISOString().slice(0,10)}`},
+  {text:`Dear ${sale.customerName},`,gap:28},
+  {text:'We confirm the allocation of the property described below following full settlement of the recorded purchase price.'},
+  {cols:[{x:50,text:'Sale reference',bold:true},{x:220,text:sale.saleNumber}]},
+  {cols:[{x:50,text:'Buyer',bold:true},{x:220,text:sale.customerName}]},
+  {cols:[{x:50,text:'Estate / development',bold:true},{x:220,text:sale.estateName||'Not specified'}]},
+  {cols:[{x:50,text:'Allocated property',bold:true},{x:220,text:sale.unitLabel}]},
+  {cols:[{x:50,text:'Purchase price paid',bold:true},{x:220,text:formatNaira(sale.netPriceMinor)}]},
+  {text:'This letter confirms the company allocation record only. It is not a deed of assignment, certificate of occupancy, title search, survey plan or other registrable title instrument. The final title and handover documents remain subject to legal verification and execution.',size:9,gap:28},
+  {text:'Authorised signatory: __________________________',size:10,gap:38},
+  {text:'Name / designation: __________________________',size:10},
+ ];
+ res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition',`attachment; filename="${sale.saleNumber}-allocation-letter.pdf"`);res.send(buildSimplePdf(rows));
 });
 
 router.get('/:id/payments/:paymentId/receipt.pdf', async (req, res) => {
@@ -328,6 +449,7 @@ router.post('/:id/cancel', managers, async (req, res) => {
     );
     await audit({ recordId: sale._id, action: 'sale_cancelled', actor: req.user.id, statusFrom: 'active', statusTo: 'cancelled', reason: parsed.data.reason }, session);
   });
+  await queuePropertySync(sale.unit, 'availability_changed');
   res.json({ sale: await Sale.findById(sale._id) });
 });
 

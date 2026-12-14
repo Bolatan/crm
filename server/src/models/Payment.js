@@ -19,6 +19,9 @@ const schema = new Schema({
     _id: false,
   }],
   balanceAfterMinor: { type: Number, required: true, min: 0 },
+  refundedMinor: { type: Number, default: 0, min: 0 },
+  gatewayProvider: { type: String, enum: ['paystack','flutterwave',null], default: null },
+  gatewayReference: { type: String, default: null, maxlength: 160 },
   duplicateConfirmed: { type: Boolean, default: false },
   recordedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });

@@ -4,6 +4,7 @@ export const AUDIT_ACTIONS = [
   'created', 'status_changed', 'payment_recorded', 'portal_invite_created', 'reservation_extended', 'reservation_expired',
   'sale_created', 'sale_cancelled', 'sale_stage_changed', 'discount_decided', 'plan_created', 'plan_changed',
   'units_imported', 'price_change_requested', 'price_change_decided', 'updated', 'posted', 'closed', 'reopened',
+  'refund_requested', 'refund_approved', 'refund_rejected', 'refund_processed', 'refund_issued', 'credit_note_issued', 'document_generated',
 ];
 
 const schema = new mongoose.Schema({

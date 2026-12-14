@@ -9,6 +9,8 @@ import { Opportunity } from '../models/Opportunity.js';
 import User from '../models/User.js';
 import { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
+import { queuePropertySync } from '../services/propertyInventorySync.js';
+import { postInvoiceIssueJournal, postInvoiceReceiptJournal, postInvoiceRefundJournal } from '../services/invoiceAccounting.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -160,6 +162,7 @@ router.post('/', managers, async (req, res) => {
     throw error;
   }
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id });
+  if (record.kind === 'property_unit') await queuePropertySync(record._id, 'created');
   res.status(201).json({ record });
 });
 
@@ -192,6 +195,7 @@ router.post('/:id/reserve', requireRole('admin', 'manager', 'rep'), async (req, 
   );
   if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'reserved', expiresAt });
+  await queuePropertySync(record._id, 'availability_changed');
   res.status(201).json({ record });
 });
 
@@ -231,6 +235,7 @@ router.post('/:id/allocate', managers, async (req, res) => {
   );
   if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'allocated' });
+  await queuePropertySync(record._id, 'availability_changed');
   res.json({ record });
 });
 
@@ -279,6 +284,7 @@ router.post('/:id/receipts', managers, async (req, res) => {
         details: { ...parsed.data, allocations }, linkedLead: updated.linkedLead, linkedOpportunity: updated.linkedOpportunity,
         createdBy: req.user.id, updatedBy: req.user.id,
       }], { session });
+      await postInvoiceReceiptJournal({ invoice: updated, receipt, createdBy: req.user.id, session });
       await EnterpriseAudit.create([{ recordId: updated._id, kind: 'invoice', action: 'payment_recorded', actor: req.user.id, amountMinor: parsed.data.amountMinor }], { session });
     });
   } catch (error) {
@@ -375,7 +381,7 @@ router.post('/:id/legal/verify', managers, async (req, res) => {
   res.json({ record });
 });
 
-router.post('/:id/refunds', managers, async (req, res) => {
+router.post('/:id/refunds', requireRole('admin'), async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid invoice id' });
   const parsed = z.object({ amountMinor: minor.refine((amount) => amount > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(3).max(120), refundedAt: dateField, reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Provide a valid refund amount, reference, date and reason.', details: parsed.error.issues });
@@ -404,6 +410,7 @@ router.post('/:id/refunds', managers, async (req, res) => {
         details: { invoiceId: invoice._id, method: parsed.data.method, reference: parsed.data.reference, refundedAt: toDate(parsed.data.refundedAt), reason: parsed.data.reason },
         linkedLead: invoice.linkedLead, linkedOpportunity: invoice.linkedOpportunity, createdBy: req.user.id, updatedBy: req.user.id,
       }], { session });
+      await postInvoiceRefundJournal({ invoice, refund, createdBy: req.user.id, session });
       await EnterpriseAudit.create([{ recordId: invoice._id, kind: 'invoice', action: 'refund_issued', actor: req.user.id, amountMinor: parsed.data.amountMinor, reason: parsed.data.reason }], { session });
     });
   } catch (error) {
@@ -446,6 +453,7 @@ router.post('/:id/cancel-sale', managers, async (req, res) => {
     if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale cancellation requires MongoDB transactions, which are not enabled on this database.' });
     throw error;
   } finally { await session.endSession(); }
+  await queuePropertySync(unit._id, 'availability_changed');
   res.json({ record: unit });
 });
 
@@ -481,6 +489,7 @@ router.post('/:id/transfer-sale', managers, async (req, res) => {
     if (error?.code === 20 || /transaction numbers are only allowed/i.test(error?.message || '')) return res.status(503).json({ error: 'Sale transfer requires MongoDB transactions, which are not enabled on this database.' });
     throw error;
   } finally { await session.endSession(); }
+  await queuePropertySync(unit._id, 'availability_changed');
   res.json({ record: unit });
 });
 
@@ -504,6 +513,19 @@ router.patch('/:id/status', managers, async (req, res) => {
   };
   const nextStatuses = transitions[record.kind]?.[record.status];
   if (!nextStatuses || !nextStatuses.includes(parsed.data.status)) return res.status(409).json({ error: 'That status transition is not allowed' });
+  if (record.kind === 'invoice' && parsed.data.status === 'issued') {
+    let issued;
+    await runInTransaction(async (session) => {
+      const invoice = await EnterpriseRecord.findOne({ _id: record._id, kind: 'invoice', status: 'draft' }).session(session);
+      if (!invoice) throw new DomainError(409, 'Invoice has already been issued or changed. Refresh and try again.');
+      invoice.status = 'issued'; invoice.updatedBy = req.user.id;
+      await invoice.save({ session });
+      await postInvoiceIssueJournal({ invoice, createdBy: req.user.id, session });
+      await EnterpriseAudit.create([{ recordId: invoice._id, kind: 'invoice', action: 'status_changed', actor: req.user.id, statusFrom: 'draft', statusTo: 'issued', amountMinor: invoice.amountMinor }], { session });
+      issued = invoice;
+    });
+    return res.json({ record: issued });
+  }
   const previousStatus = record.status;
   record.status = parsed.data.status;
   const detailStatusField = { contract: 'status', commission: 'payoutStatus', legal_document: 'verificationStatus', procurement: 'approvalStatus', agro_investment: 'payoutStatus', rental: 'rentStatus' }[record.kind];

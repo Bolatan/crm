@@ -6,6 +6,7 @@ import ChartAccount from '../models/ChartAccount.js';
 import JournalEntry from '../models/JournalEntry.js';
 import AccountingPeriod from '../models/AccountingPeriod.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
+import { buildAccountingExport, buildExcelXml, buildReportPdf } from '../services/accountingReportExport.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
 
 const router = Router();
@@ -215,6 +216,28 @@ router.get('/reports/cash-flow', async (req, res) => {
   }
   const netChangeMinor=categories.operating+categories.investing+categories.financing;
   res.json({from,to,openingBalanceMinor,categories,netChangeMinor,closingBalanceMinor:openingBalanceMinor+netChangeMinor});
+});
+
+
+router.get('/reports/:report/export', financeRoles, async (req,res)=>{
+ const allowed=['trial-balance','income-statement','balance-sheet','cash-flow','tax'];
+ if(!allowed.includes(req.params.report))return res.status(404).json({error:'Unknown accounting report'});
+ const date=value=>value?new Date(String(value)):null;
+ const asOf=date(req.query.asOf)||new Date();
+ const from=date(req.query.from)||new Date(Date.UTC(new Date().getUTCFullYear(),0,1));
+ const rawTo=date(req.query.to)||new Date();
+ const to=/^\\d{4}-\\d{2}-\\d{2}$/.test(String(req.query.to||''))?new Date(rawTo.getTime()+86399999):rawTo;
+ if([asOf,from,to].some(d=>Number.isNaN(d.getTime()))||from>to)return res.status(400).json({error:'Invalid report date range'});
+ const report=await buildAccountingExport({report:req.params.report,from,to,asOf});
+ const format=String(req.query.format||'xls').toLowerCase();
+ const safeName=req.params.report+'-'+new Date().toISOString().slice(0,10);
+ if(format==='pdf'){
+  res.setHeader('Content-Type','application/pdf');res.setHeader('Content-Disposition',`attachment; filename="${safeName}.pdf"`);return res.send(buildReportPdf(report));
+ }
+ if(format==='xls'){
+  res.setHeader('Content-Type','application/vnd.ms-excel; charset=utf-8');res.setHeader('Content-Disposition',`attachment; filename="${safeName}.xls"`);return res.send('\\uFEFF'+buildExcelXml(report));
+ }
+ return res.status(400).json({error:'format must be xls or pdf'});
 });
 
 export default router;

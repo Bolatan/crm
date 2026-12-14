@@ -12,6 +12,7 @@ import { runInactivityWorkflows, runNurtureSequences } from '../services/automat
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
 import { runPaymentReminders } from '../services/paymentReminders.js';
+import { processPropertySyncEvents, queueFullPropertySync } from '../services/propertyInventorySync.js';
 import MarketingPost from '../models/MarketingPost.js';
 import { publishMarketingPost } from '../routes/marketing.js';
 
@@ -181,10 +182,27 @@ router.get('/publish-scheduled', requireCronSecret, async (_req, res) => {
   res.json({ checked: due.length, processed: results.length, results });
 });
 
+// Push property availability and price changes to the connected property website.
+router.get('/sync-property-inventory', requireCronSecret, async (_req,res)=>{
+ await connectDB();
+ const queued=await queueFullPropertySync();
+ const delivery=await processPropertySyncEvents({limit:500});
+ res.json({queued,delivery});
+});
+
 // Payment reminders, overdue notices and manager escalations (run daily).
 router.get('/send-payment-reminders', requireCronSecret, async (_req, res) => {
   await connectDB();
   res.json(await runPaymentReminders());
+});
+
+// Consolidated once-daily ERP operations for deployments with daily-only cron limits.
+router.get('/daily-erp-operations', requireCronSecret, async (_req,res)=>{
+ await connectDB();
+ const reminders=await runPaymentReminders();
+ const queued=await queueFullPropertySync();
+ const propertySync=await processPropertySyncEvents({limit:500});
+ res.json({reminders,queued,propertySync});
 });
 
 // Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).
