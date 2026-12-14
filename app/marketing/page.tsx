@@ -52,7 +52,7 @@ export default function MarketingPage() {
     if(!content.trim()||!platforms.length)return;
     setBusy(true);setMessage('');
     try{
-      const body={content,mediaUrl:mediaUrl||null,mediaType,platforms,scheduledAt:publishNow?null:(scheduledAt?new Date(scheduledAt).toISOString():null),whatsapp:{recipients:whatsappRecipients.split(/[\\n,;]+/).map(x=>x.trim()).filter(Boolean),templateName:whatsappTemplate,language:'en_US'}};
+      const body={content,mediaUrl:mediaUrl||null,mediaType,platforms,scheduledAt:publishNow?null:(scheduledAt?new Date(scheduledAt).toISOString():null),whatsapp:{recipients:whatsappRecipients.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),templateName:whatsappTemplate,language:'en_US'}};
       const r=await apiFetch('/backend/v1/marketing/posts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const j=await r.json();if(!r.ok)throw new Error(j.error||'Unable to save post');
       setContent('');setMediaUrl('');setScheduledAt('');
