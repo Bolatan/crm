@@ -9,6 +9,7 @@ import { requireAuth, requireRole } from '../middleware/session.js';
 import { DomainError } from '../services/domainError.js';
 import { runInTransaction } from '../services/tx.js';
 import { parsePlotCsv } from '../services/plotImport.js';
+import { queuePropertySync } from '../services/propertyInventorySync.js';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin', 'manager'));
@@ -53,6 +54,10 @@ router.post('/units/import', async (req, res) => {
   }
   errors.sort((a, b) => a.row - b.row);
   if (created) await audit({ recordId: estate._id, kind: 'estate', action: 'units_imported', actor: req.user.id, after: { estateName, created, rejected: errors.length } });
+  if (created) {
+    const newUnits = await EnterpriseRecord.find({ kind: 'property_unit', 'details.estateName': estateName }).select('_id').lean();
+    for (const unit of newUnits) await queuePropertySync(unit._id, 'created');
+  }
   res.status(created ? 201 : 422).json({ created, rejected: errors.length, total, errors });
 });
 
@@ -118,6 +123,7 @@ router.post('/price-changes/:id/decision', async (req, res) => {
     }
     await audit({ recordId: change.unit, kind: 'property_unit', action: 'price_change_decided', actor: req.user.id, statusFrom: 'pending', statusTo: approve ? 'approved' : 'rejected', amountMinor: change.newPriceMinor, reason: note ?? null, before: { priceMinor: change.oldPriceMinor }, after: { priceMinor: approve ? change.newPriceMinor : change.oldPriceMinor } }, session);
   });
+  if (approve) await queuePropertySync(change.unit, 'updated');
   res.json({ change: await PriceChange.findById(change._id) });
 });
 
