@@ -7,6 +7,8 @@ const schema = new mongoose.Schema({
   description: { type: String, trim: true, maxlength: 500, default: '' },
   active: { type: Boolean, default: true },
   system: { type: Boolean, default: false },
+  isCashAccount: { type: Boolean, default: false },
+  cashFlowCategory: { type: String, enum: ['operating','investing','financing'], default: 'operating' },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 schema.index({ code: 1 }, { unique: true });
