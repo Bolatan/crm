@@ -38,6 +38,23 @@ export function buildSimplePdf(lines) {
 
 const day = (value) => new Date(value).toISOString().slice(0, 10);
 
+export function renderContractPdf({ company = process.env.COMPANY_NAME || 'OiK', contract, propertyUnit }) {
+  const detail = contract.details || {};
+  const lines = [
+    { text: company, size: 12, bold: true },
+    { text: String(detail.contractType || 'other').replaceAll('_', ' ').toUpperCase(), size: 20, bold: true, gap: 34 },
+    { text: `Record status: ${contract.status.toUpperCase()}`, bold: true, gap: 30 },
+    { text: `Reference: ${String(contract._id)}` },
+    { text: `Customer: ${detail.customerName}` },
+    { text: `Property: ${propertyUnit ? `${propertyUnit.details.estateName} — ${propertyUnit.details.unitNumber}` : 'Not linked'}` },
+    { text: `Effective date: ${detail.effectiveDate ? new Date(detail.effectiveDate).toISOString().slice(0, 10) : 'Not specified'}` },
+    { text: `Expiry date: ${detail.expiryDate ? new Date(detail.expiryDate).toISOString().slice(0, 10) : 'Not specified'}` },
+    { text: `Opportunity: ${detail.opportunityId || contract.linkedOpportunity || 'Not linked'}` },
+    { text: 'This generated record is an administrative summary, not legal advice or a substitute for a reviewed and executed agreement.', size: 9, gap: 40 },
+  ];
+  return buildSimplePdf(lines);
+}
+
 export function renderReceiptPdf({ company = process.env.COMPANY_NAME || 'OiK', receipt, sale }) {
   const rows = [
     { text: company, size: 12, bold: true },

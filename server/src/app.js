@@ -24,6 +24,7 @@ import inventoryRouter from './routes/inventory.js';
 import { DomainError } from './services/domainError.js';
 import portalRouter from './routes/portal.js';
 import portalAccessRouter from './routes/portalAccess.js';
+import enterpriseOperationsRouter from './routes/enterpriseOperations.js';
 import { restoreBackendUrl } from './middleware/vercelPath.js';
 import { requireAuth } from './middleware/session.js';
 
@@ -57,6 +58,7 @@ app.use(at('/v1/ingestion'), requireAuth, ingestionRouter);
 app.use(at('/v1/conversations'), requireAuth, conversationsRouter);
 app.use(at('/v1/reports'), requireAuth, reportsRouter);
 app.use(at('/v1/enterprise'), enterpriseRouter);
+app.use(at('/v1/enterprise-operations'), enterpriseOperationsRouter);
 app.use(at('/v1/sales'), salesRouter);
 app.use(at('/v1/inventory'), inventoryRouter);
 app.use(at('/v1/portal'), portalRouter);

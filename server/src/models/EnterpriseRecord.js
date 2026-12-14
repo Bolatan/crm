@@ -14,6 +14,13 @@ export const ENTERPRISE_KINDS = [
   'procurement',
   'employee',
   'rental',
+  'development_cost',
+  'agro_payout',
+  'procurement_payment',
+  'attendance',
+  'payroll_run',
+  'rental_payment',
+  'maintenance_request',
 ];
 
 const schema = new mongoose.Schema({
@@ -39,6 +46,18 @@ schema.index({ 'details.estateName': 1, 'details.unitNumber': 1 }, {
 schema.index({ kind: 1, 'details.invoiceNumber': 1 }, {
   unique: true,
   partialFilterExpression: { kind: 'invoice', 'details.invoiceNumber': { $type: 'string' } },
+});
+schema.index({ 'details.employeeId': 1, 'details.workDate': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'attendance', 'details.employeeId': { $type: 'objectId' }, 'details.workDate': { $type: 'string' } },
+});
+schema.index({ 'details.employeeId': 1, 'details.period': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'payroll_run', 'details.employeeId': { $type: 'objectId' }, 'details.period': { $type: 'string' } },
+});
+schema.index({ 'details.rentalId': 1, 'details.period': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'rental_payment', 'details.rentalId': { $type: 'objectId' }, 'details.period': { $type: 'string' } },
 });
 schema.index({ 'details.reference': 1 }, {
   unique: true,

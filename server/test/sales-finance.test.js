@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 
 const f = await import('../src/services/salesFinance.js');
 const { parsePlotCsv, parseCsv } = await import('../src/services/plotImport.js');
-const { buildSimplePdf, renderReceiptPdf } = await import('../src/services/simplePdf.js');
+const { buildSimplePdf, renderReceiptPdf, renderContractPdf } = await import('../src/services/simplePdf.js');
 const { default: EnterpriseAudit } = await import('../src/models/EnterpriseAudit.js');
 const { default: Sale } = await import('../src/models/Sale.js');
 const { default: PriceChange } = await import('../src/models/PriceChange.js');
@@ -194,6 +194,21 @@ test('receipt PDFs are well formed, with exact cross-reference offsets', () => {
   assert.match(body, /RCT-2027-000001/);
   assert.match(body, /NGN 450,000.00/);
   assert.ok(buildSimplePdf([]).length > 100);
+});
+
+test('contract PDF summaries are well formed and clearly identify draft records', () => {
+  const pdf = renderContractPdf({
+    company: 'OiK (Test)',
+    contract: { _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'), status: 'draft', details: { customerName: 'Ada Lovelace', contractType: 'offer_letter', effectiveDate: '2027-01-01' } },
+    propertyUnit: { details: { estateName: 'Palm Court', unitNumber: 'A1' } },
+  });
+  const text = pdf.toString('latin1');
+  assert.ok(text.startsWith('%PDF-1.4') && text.trimEnd().endsWith('%%EOF'));
+  assert.match(text, /OFFER LETTER/);
+  assert.match(text, /Record status: DRAFT/);
+  assert.match(text, /Ada Lovelace/);
+  assert.match(text, /Palm Court \? A1/);
+  assert.match(text, /not legal advice/);
 });
 
 // ---- audit log is append-only (US-CCF-03) --------------------------------------------------------

@@ -9,6 +9,7 @@ import { Opportunity } from '../models/Opportunity.js';
 import User from '../models/User.js';
 import { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
+import { renderContractPdf } from '../services/simplePdf.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -38,7 +39,7 @@ const detailSchemas = {
   property_unit: z.object({ estateName: z.string().trim().min(1).max(160), unitNumber: z.string().trim().min(1).max(80), assetType: z.enum(['plot', 'house', 'flat', 'commercial']), areaSqm: z.number().positive().max(1000000).optional(), bedrooms: z.number().int().min(0).max(100).optional(), priceMinor: minor, availability: z.literal('available').default('available') }).strict(),
   invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).optional(), vatBasisPoints: z.number().int().min(0).max(10000).default(0), withholdingTaxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
   receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
-  contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict(),
+  contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict().refine((value) => !value.expiryDate || !value.effectiveDate || new Date(value.expiryDate) > new Date(value.effectiveDate), { path: ['expiryDate'], message: 'Expiry date must be after the effective date' }),
   commission: z.object({ agentId: idField, opportunityId: idField.optional(), commissionTier: z.enum(['standard', 'silver', 'gold', 'marketer']).default('standard'), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
   legal_document: z.object({ propertyUnitId: idField, documentType: z.enum(['title', 'survey', 'certificate', 'deed', 'other']), verificationStatus: z.enum(['pending', 'verified', 'rejected']).default('pending'), documentName: z.string().trim().min(1).max(180), documentReference: z.string().trim().max(180).optional(), notes: z.string().max(1000).optional() }).strict(),
   development_project: z.object({ estateName: z.string().trim().min(1).max(160), contractor: z.string().trim().max(160).optional(), budgetMinor: minor, spentMinor: minor.default(0), milestone: z.string().trim().max(160).optional(), targetDate: dateField.optional() }).strict(),
@@ -49,7 +50,7 @@ const detailSchemas = {
 };
 
 const readOnlyForReps = new Set(['estate', 'property_unit', 'development_project']);
-const adminOnly = new Set(['employee']);
+const adminOnly = new Set(['employee', 'attendance', 'payroll_run']);
 const cleanObject = (value) => value && typeof value === 'object' && !Array.isArray(value) ? value : null;
 const toDate = (value) => value ? new Date(value) : null;
 const toMinor = (value) => Number.isSafeInteger(value) ? value : 0;
@@ -75,6 +76,17 @@ router.get('/summary', managers, async (_req, res) => {
     pipeline: { ...pipelineSummary, conversionRate: pipelineSummary.count ? Math.round((pipelineSummary.wonCount / pipelineSummary.count) * 100) : 0 },
     topAgents: topAgents.map((agent) => ({ id: String(agent._id), name: agentNames.get(String(agent._id)) || 'Sales agent', wonDeals: agent.count, valueMinor: Math.round(agent.value * 100) })),
   });
+});
+
+router.get('/:id/document.pdf', async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid contract id' });
+  const contract = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'contract' }).lean();
+  if (!contract) return res.status(404).json({ error: 'Contract not found' });
+  const unitId = contract.details?.propertyUnitId;
+  const propertyUnit = unitId ? await EnterpriseRecord.findOne({ _id: unitId, kind: 'property_unit' }).select('details').lean() : null;
+  const pdf = renderContractPdf({ contract, propertyUnit });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="contract-${contract._id}.pdf"`, 'Cache-Control': 'private, no-store' });
+  res.send(pdf);
 });
 
 router.get('/', async (req, res) => {
@@ -106,6 +118,18 @@ router.post('/', managers, async (req, res) => {
   if (!linkedLeadExists) return res.status(404).json({ error: 'Linked CRM lead not found' });
   if (!linkedOpportunityExists) return res.status(404).json({ error: 'Linked CRM opportunity not found' });
   if (input.kind === 'legal_document' && !await EnterpriseRecord.exists({ _id: details.propertyUnitId, kind: 'property_unit' })) return res.status(404).json({ error: 'Linked property unit not found' });
+  if (input.kind === 'contract') {
+    const [unitExists, contractOpportunityExists] = await Promise.all([
+      details.propertyUnitId ? EnterpriseRecord.exists({ _id: details.propertyUnitId, kind: 'property_unit' }) : Promise.resolve(true),
+      details.opportunityId ? Opportunity.exists({ _id: details.opportunityId }) : Promise.resolve(true),
+    ]);
+    if (!unitExists) return res.status(404).json({ error: 'Linked property unit not found' });
+    if (!contractOpportunityExists) return res.status(404).json({ error: 'Linked contract opportunity not found' });
+    if (details.propertyUnitId && ['allocation_letter', 'deed'].includes(details.contractType)) {
+      const unit = await EnterpriseRecord.findOne({ _id: details.propertyUnitId, kind: 'property_unit' }).select('status').lean();
+      if (!['allocated', 'sold'].includes(unit?.status)) return res.status(409).json({ error: 'Allocation letters and deeds require a unit that is allocated or sold.' });
+    }
+  }
   if (input.kind === 'commission') {
     const [agentExists, commissionOpportunityExists] = await Promise.all([
       User.exists({ _id: details.agentId }),
