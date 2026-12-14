@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 const lineSchema = new mongoose.Schema({
   account: { type: mongoose.Schema.Types.ObjectId, ref: 'ChartAccount', required: true },
   accountCode: { type: String, required: true }, accountName: { type: String, required: true },
+  accountType: { type: String, enum: ['asset','liability','equity','income','expense'], required: true },
+  isCashAccount: { type: Boolean, default: false },
+  cashFlowCategory: { type: String, enum: ['operating','investing','financing'], default: 'operating' },
   debitMinor: { type: Number, min: 0, default: 0 }, creditMinor: { type: Number, min: 0, default: 0 },
   description: { type: String, maxlength: 240, default: '' },
   taxType: { type: String, enum: ['none', 'vat', 'withholding'], default: 'none' },
