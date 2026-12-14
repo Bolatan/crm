@@ -13,13 +13,13 @@ export async function buildAccountingExport({report,from,to,asOf}){
   const dateFilter=report==='balance-sheet'||report==='trial-balance'?{date:{$lte:asOf}}:{date:{$gte:from,$lte:to}};
   const entries=await JournalEntry.aggregate([
    {$match:{status:'posted',...dateFilter}},{$unwind:'$lines'},
-   {$group:{_id:{account:'$lines.account',code:{$first:'$lines.accountCode'},name:{$first:'$lines.accountName'},type:{$first:'$lines.accountType'}},debitMinor:{$sum:'$lines.debitMinor'},creditMinor:{$sum:'$lines.creditMinor'}}},
+   {$group:{_id:'$lines.account',code:{$first:'$lines.accountCode'},name:{$first:'$lines.accountName'},type:{$first:'$lines.accountType'},debitMinor:{$sum:'$lines.debitMinor'},creditMinor:{$sum:'$lines.creditMinor'}}},
    {$sort:{'_id.code':1}},
   ]);
   const data=entries.map(entry=>{
-   const account=byId.get(String(entry._id.account));const type=entry._id.type||account?.type||'unknown';
+   const account=byId.get(String(entry._id.account));const type=entry.type||account?.type||'unknown';
    const balanceMinor=['asset','expense'].includes(type)?entry.debitMinor-entry.creditMinor:entry.creditMinor-entry.debitMinor;
-   return {code:entry._id.code||account?.code||'',name:entry._id.name||account?.name||'',type,debitMinor:entry.debitMinor,creditMinor:entry.creditMinor,balanceMinor};
+   return {code:entry.code||account?.code||'',name:entry.name||account?.name||'',type,debitMinor:entry.debitMinor,creditMinor:entry.creditMinor,balanceMinor};
   });
   if(report==='income-statement'){
    rows=data.filter(r=>['income','expense'].includes(r.type));title='Income statement';
@@ -74,7 +74,7 @@ const pdfEsc=s=>String(s??'').replace(/[^\\x20-\\x7E]/g,'?').replace(/([\\\\()])
 export function buildReportPdf(report){
  const lines=[[report.title],[report.period],report.columns,...report.rows,...Object.entries(report.summary).map(([k,v])=>[k,v])];
  const pages=[];for(let i=0;i<lines.length;i+=38)pages.push(lines.slice(i,i+38));
- const objects=[];const pageIds=pages.map((_,i)=>6+i*2);
+ const objects=[];const pageIds=pages.map((_,i)=>5+i*2);
  objects.push('<< /Type /Catalog /Pages 2 0 R >>');
  objects.push(`<< /Type /Pages /Kids [${pageIds.map(id=>id+' 0 R').join(' ')}] /Count ${pages.length} >>`);
  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
