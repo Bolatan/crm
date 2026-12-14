@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { connectDB } from '../db.js';
 import Connector from '../models/Connector.js';
 import MarketingPost from '../models/MarketingPost.js';
+import Lead from '../models/Lead.js';
 import { decryptSecret } from '../services/crypto.js';
 import { requireRole } from '../middleware/session.js';
 import { sendLinkedInConversion } from '../services/linkedinConversions.js';
@@ -17,7 +18,7 @@ const inputSchema = z.object({
   platforms: z.array(z.enum(providers)).min(1),
   targets: z.record(z.string(), z.string()).optional().default({}),
   scheduledAt: z.string().datetime().optional().nullable(),
-  whatsapp: z.object({ recipients: z.array(z.string()).optional(), templateName: z.string().optional(), language: z.string().optional() }).optional(),
+  whatsapp: z.object({ recipients: z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).optional(), templateName: z.string().optional(), language: z.string().optional() }).optional(),
 });
 router.get('/status', async (_req, res) => {
   const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
@@ -60,6 +61,12 @@ router.post('/posts', async (req, res) => {
   if (d.platforms.includes('tiktok') && d.mediaType !== 'video') return res.status(422).json({ error: 'TikTok Direct Post requires video media.' });
   if (d.platforms.includes('tiktok') && d.content.length > 2200) return res.status(422).json({ error: 'TikTok captions must be 2,200 characters or fewer.' });
   if (d.platforms.includes('whatsapp') && (!d.whatsapp?.templateName || !d.whatsapp?.recipients?.length)) return res.status(422).json({ error: 'WhatsApp requires an approved template and at least one opted-in recipient.' });
+  if (d.platforms.includes('whatsapp')) {
+    const consented = await Lead.find({ consent_whatsapp: true, $or: [{ normalised_phone: { $in: d.whatsapp.recipients } }, { phone: { $in: d.whatsapp.recipients } }] }).select('phone normalised_phone').lean();
+    const approvedNumbers = new Set(consented.flatMap(lead => [lead.normalised_phone, lead.phone].filter(Boolean).map(value => String(value).replace(/\D/g, ''))));
+    const unconsented = d.whatsapp.recipients.filter(number => !approvedNumbers.has(number.replace(/\D/g, '')));
+    if (unconsented.length) return res.status(422).json({ error: 'WhatsApp recipients must be CRM leads with recorded WhatsApp consent.', unconsented });
+  }
   const scheduledAt = d.scheduledAt ? new Date(d.scheduledAt) : null;
   const post = await MarketingPost.create({ ...d, scheduledAt, status: scheduledAt && scheduledAt > new Date() ? 'scheduled' : 'draft', createdBy: req.user.id, updatedBy: req.user.id });
   res.status(201).json({ post });
