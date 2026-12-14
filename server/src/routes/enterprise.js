@@ -9,6 +9,7 @@ import { Opportunity } from '../models/Opportunity.js';
 import User from '../models/User.js';
 import { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmountMinor } from '../services/enterpriseFinance.js';
 import { requireAuth, requireRole } from '../middleware/session.js';
+import { queuePropertySync } from '../services/propertyInventorySync.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -192,6 +193,7 @@ router.post('/:id/reserve', requireRole('admin', 'manager', 'rep'), async (req, 
   );
   if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'reserved', expiresAt });
+  await queuePropertySync(record._id, 'availability_changed');
   res.status(201).json({ record });
 });
 
@@ -231,6 +233,7 @@ router.post('/:id/allocate', managers, async (req, res) => {
   );
   if (!record) return res.status(409).json({ error: 'This property unit is no longer available' });
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: 'available', statusTo: 'allocated' });
+  await queuePropertySync(record._id, 'availability_changed');
   res.json({ record });
 });
 
