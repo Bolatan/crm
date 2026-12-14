@@ -59,7 +59,6 @@ export function renderReceiptPdf({ company = process.env.COMPANY_NAME || 'OiK', 
   rows.push({ text: 'This receipt was generated electronically and is valid without a signature.', size: 9, gap: 40 });
   return buildSimplePdf(rows);
 }
-
 export function renderCreditNotePdf({company=process.env.COMPANY_NAME||'OiK Investments',creditNote,sale,payment}){
  const rows=[
   {text:company,size:12,bold:true},
