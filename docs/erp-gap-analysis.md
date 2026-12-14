@@ -84,3 +84,14 @@ UI: `/accounting/bank-reconciliation`.
 CSV format currently accepted: `date,amount,direction,reference,description`. Date format is ISO `YYYY-MM-DD`; amount is NGN; direction is `credit` or `debit`. Reference and description are optional. Matching suggestions are currently for incoming credits against customer receipts, using exact amount and a three-day date window; reference similarity ranks suggestions. Outgoing debits and unmatched credits must be reviewed and explicitly ignored until vendor-payment matching is implemented.
 
 This batch does not yet support Excel/XLSX files, split/combined bank settlements, bank fees, or direct bank feeds. Reconciliation is not a substitute for a full accounting control review. Validate statement formats against the company's actual bank exports before production use.
+
+
+## Additional implementation batch: financial statements
+
+The accounting API and workspace now also include:
+- Balance sheet as at a selected date, separating assets, liabilities, equity and current earnings, with a balance difference indicator.
+- Cash-flow statement for a selected period, showing opening cash, operating/investing/financing movements and closing cash.
+- Chart-of-account flags for cash/bank accounts and cash-flow classification. Classification is snapshotted into new journal lines so later account edits do not silently rewrite historical report classifications.
+- Screens at `/accounting/reports/balance-sheet` and `/accounting/reports/cash-flow`.
+
+Important accounting limitation: these are ledger-derived reports, not yet a validated statutory financial-statement package. Correctness depends on a complete opening balance, a correctly configured chart of accounts, correct cash-account flags and cash-flow categories, and reviewed accounting policies. Existing legacy journal lines fall back to the current chart-of-accounts classification. Have the company's accountant validate the statements before using them for statutory reporting or management decisions.
