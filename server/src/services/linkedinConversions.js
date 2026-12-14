@@ -15,7 +15,7 @@ export async function sendLinkedInConversion(lead, eventName) {
   const userIds = [];
   if (lead.email) userIds.push({ idType: 'SHA256_EMAIL', idValue: hash(lead.email) });
   if (lead.li_fat_id) userIds.push({ idType: 'LINKEDIN_FIRST_PARTY_ADS_TRACKING_UUID', idValue: lead.li_fat_id });
-  if (lead.phone) { const phone = String(lead.phone).replace(/\D/g, ''); if (phone) userIds.push({ idType: 'SHA256_PHONE', idValue: createHash('sha256').update(phone).digest('hex') }); }
+  const rawPhone = lead.normalised_phone || lead.phone;\n  if (rawPhone && /^\\+?[1-9]\\d{7,14}$/.test(String(rawPhone).replace(/[\\s().-]/g, ''))) { const phone = String(rawPhone).replace(/\\D/g, ''); userIds.push({ idType: 'SHA256_PHONE', idValue: createHash('sha256').update(phone).digest('hex') }); }
   if (!userIds.length) return { skipped: true, reason: 'no_match_identifiers' };
   const eventId = `crm-${lead._id}-${eventName}`;
   const payload = {
