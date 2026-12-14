@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 export const AUDIT_ACTIONS = [
   'created', 'status_changed', 'payment_recorded', 'portal_invite_created', 'reservation_extended', 'reservation_expired',
   'sale_created', 'sale_cancelled', 'sale_stage_changed', 'discount_decided', 'plan_created', 'plan_changed',
-  'units_imported', 'price_change_requested', 'price_change_decided',
+  'units_imported', 'price_change_requested', 'price_change_decided', 'updated', 'posted', 'closed', 'reopened',
 ];
 
 const schema = new mongoose.Schema({
