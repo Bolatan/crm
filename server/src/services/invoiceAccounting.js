@@ -8,6 +8,7 @@ async function account({code,name,type,isCashAccount=false,createdBy,session}){
  let item=await ChartAccount.findOne({code}).session(session);
  if(!item)[item]=await ChartAccount.create([{code,name,type,active:true,system:true,isCashAccount,cashFlowCategory:'operating',description:'System account used by automatic invoice accounting',createdBy}],{session});
  if(!item.active||item.type!==type)throw new DomainError(409,`Configure chart account ${code} as an active ${type} account before posting this invoice transaction.`);
+ if(isCashAccount&&!item.isCashAccount){item.isCashAccount=true;item.cashFlowCategory='operating';await item.save({session});}
  return item;
 }
 async function post({date,memo,sourceType,sourceId,lines,createdBy,session}){
