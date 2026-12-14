@@ -12,6 +12,7 @@ import { runInactivityWorkflows, runNurtureSequences } from '../services/automat
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
 import { runPaymentReminders } from '../services/paymentReminders.js';
+import { processPropertySyncEvents, queueFullPropertySync } from '../services/propertyInventorySync.js';
 import MarketingPost from '../models/MarketingPost.js';
 import { publishMarketingPost } from '../routes/marketing.js';
 
@@ -179,6 +180,14 @@ router.get('/publish-scheduled', requireCronSecret, async (_req, res) => {
     catch (error) { locked.status = 'failed'; locked.lastError = error.message; await locked.save(); results.push({ id: String(locked._id), error: error.message }); }
   }
   res.json({ checked: due.length, processed: results.length, results });
+});
+
+// Push property availability and price changes to the connected property website.
+router.get('/sync-property-inventory', requireCronSecret, async (_req,res)=>{
+ await connectDB();
+ const queued=await queueFullPropertySync();
+ const delivery=await processPropertySyncEvents({limit:500});
+ res.json({queued,delivery});
 });
 
 // Payment reminders, overdue notices and manager escalations (run daily).
