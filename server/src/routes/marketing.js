@@ -23,6 +23,7 @@ router.get('/status', async (_req, res) => {
   const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
   const byProvider = {};
   for (const provider of providers) byProvider[provider] = connectors.filter(c => provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp' ? c.provider === 'meta' : c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
+  if (process.env.TIKTOK_CONTENT_ACCESS_TOKEN && !byProvider.tiktok.length) byProvider.tiktok = [{ id: 'environment', name: 'TikTok Content Posting API', status: 'connected', targets: [] }];
   const linkedin = connectors.find(c => c.provider === 'linkedin');
   res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
 });
