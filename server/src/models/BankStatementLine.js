@@ -12,7 +12,8 @@ const schema = new mongoose.Schema({
   matchedPayment: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', default: null },
   matchedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   matchedAt: { type: Date, default: null },
+  ignoreReason: { type: String, trim: true, maxlength: 500, default: null },
 }, { timestamps: true });
 schema.index({ statement: 1, lineNumber: 1 }, { unique: true });
-schema.index({ matchedPayment: 1 }, { unique: true, sparse: true });
+schema.index({ matchedPayment: 1 }, { unique: true, partialFilterExpression: { matchedPayment: { $type: 'objectId' } } });
 export default mongoose.models.BankStatementLine || mongoose.model('BankStatementLine', schema);
