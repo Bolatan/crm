@@ -49,7 +49,7 @@ export class MetaConnector extends BaseConnector {
     url.searchParams.set('state', state);
     url.searchParams.set(
       'scope',
-      'pages_show_list,pages_read_engagement,leads_retrieval,pages_manage_ads,instagram_basic,instagram_manage_messages,pages_messaging',
+      process.env.META_OAUTH_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_posts,leads_retrieval,pages_manage_ads,instagram_basic,instagram_content_publish,instagram_manage_messages,pages_messaging,whatsapp_business_messaging,whatsapp_business_management',
     );
     return url.toString();
   }
