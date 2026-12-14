@@ -483,6 +483,12 @@ export default function Dashboard() {
                 <span className="hidden sm:inline">Automation</span>
               </Button>
             </Link>
+            <Link href="/marketing">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <Megaphone className="h-4 w-4" />
+                <span className="hidden sm:inline">Marketing</span>
+              </Button>
+            </Link>
             <Link href="/connectors">
               <Button variant="outline" size="sm" className="gap-1.5">
                 <Plug className="h-4 w-4" />
