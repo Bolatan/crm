@@ -20,8 +20,8 @@ import { renderReceiptPdf, renderCreditNotePdf, buildSimplePdf } from '../servic
 import { formatNaira } from '../services/salesFinance.js';
 import { postCustomerRefundJournal } from '../services/refundAccounting.js';
 import {
-  SALE_STAGES, allocatePayment, applyAllocations, buildAgeingReport, buildSchedule, canApproveDiscount,
-  evaluateDiscount, manualStageError, outstandingMinor, stageFromPayments, stageIndex, startOfUtcDay,
+  SALE_STAGES, buildAgeingReport, buildSchedule, canApproveDiscount,
+  evaluateDiscount, manualStageError, startOfUtcDay,
 } from '../services/salesFinance.js';
 
 const router = Router();
@@ -42,7 +42,6 @@ const dateField = z.string().refine((value) => {
 }, 'Invalid date');
 const endOfRange = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? new Date(new Date(value).getTime() + 86_399_999) : new Date(value));
 const audit = (entry, session) => EnterpriseAudit.create([{ kind: 'sale', ...entry }], session ? { session } : undefined);
-const rangeError = (error) => { if (error instanceof RangeError) throw new DomainError(422, error.message); throw error; };
 
 const visibleTo = (user) => (user.role === 'rep' ? { agent: user.id } : {});
 const loadSale = async (req, extra = {}) => {
