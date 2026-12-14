@@ -29,7 +29,7 @@ WHATSAPP_PHONE_NUMBER_ID=
 META_GRAPH_API_VERSION=v27.0
 ```
 
-WhatsApp scheduling sends approved template messages to the supplied opted-in E.164 recipients. It does not publish WhatsApp Status updates. The template must be approved in WhatsApp Manager.
+WhatsApp scheduling sends approved template messages only to E.164 numbers that match CRM leads with `consent_whatsapp=true`. It does not publish WhatsApp Status updates. The template must be approved in WhatsApp Manager.
 
 ### TikTok
 
