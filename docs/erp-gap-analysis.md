@@ -101,15 +101,15 @@ Important accounting limitation: these are ledger-derived reports, not yet a val
 
 ### 1. Automatic accounting for sale payments
 
-All receipts recorded through `POST /v1/sales/:id/payments` and verified gateway callbacks now use the shared transactional payment service. The service updates the sale/installment balances, creates the receipt and posts a balanced journal entry in the same MongoDB transaction. If the journal cannot be posted, the receipt transaction rolls back.
+All receipts recorded through `POST /v1/sales/:id/payments`, verified gateway callbacks and enterprise invoice receipt workflows now post through transactional accounting services. Invoice issuance debits trade receivables and credits revenue, VAT payable and withholding-tax receivable as applicable; invoice receipts debit bank/cash and credit trade receivables. The service updates the sale/installment balances, creates the receipt and posts a balanced journal entry in the same MongoDB transaction. If the journal cannot be posted, the receipt transaction rolls back.
 
 - Debit: bank/cash asset account.
 - Credit: customer deposits / unearned property receipts liability account.
-- Default system account codes: `1000` (bank and cash) and `2200` (customer deposits).
-- Optional overrides: `ERP_CASH_ACCOUNT_CODE`, `ERP_CUSTOMER_DEPOSITS_ACCOUNT_CODE`.
+- Default system account codes: `1000` (bank and cash), `2200` (customer deposits), `1200` (trade receivables), `4000` (property sales revenue), `2100` (VAT payable) and `1300` (withholding tax receivable).
+- Optional overrides: `ERP_CASH_ACCOUNT_CODE`, `ERP_CUSTOMER_DEPOSITS_ACCOUNT_CODE`, `ERP_ACCOUNTS_RECEIVABLE_ACCOUNT_CODE`, `ERP_PROPERTY_SALES_INCOME_ACCOUNT_CODE`, `ERP_VAT_PAYABLE_ACCOUNT_CODE`, `ERP_WHT_RECEIVABLE_ACCOUNT_CODE`.
 - Payment receipt and journal use NGN minor units (kobo); journal source is the payment receipt.
 
-This records customer collections as a liability until the company's accounting policy says the property revenue is earned. Confirm account mapping and revenue-recognition treatment with the company's accountant.
+For direct sale receipts, customer collections are recorded as a liability until the company's accounting policy says the property revenue is earned. Enterprise invoices use receivables/revenue posting when issued and settle receivables when paid. Confirm account mapping and revenue-recognition treatment with the company's accountant.
 
 ### 2. Paystack and Flutterwave
 
