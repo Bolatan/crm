@@ -10,6 +10,7 @@ async function accountFor({code,name,type,isCashAccount=false,createdBy,session}
     [account]=await ChartAccount.create([{code,name,type,description:'System account used by automatic sales accounting',active:true,system:true,isCashAccount,cashFlowCategory:'operating',createdBy}],{session});
   }
   if(!account.active||account.type!==type)throw new Error(`Configure chart account ${code} as an active ${type} account before recording payments.`);
+  if(isCashAccount&&!account.isCashAccount){account.isCashAccount=true;account.cashFlowCategory='operating';await account.save({session});}
   return account;
 }
 export async function postCustomerPaymentJournal({payment,sale,createdBy,session,sourceType='payment'}) {
