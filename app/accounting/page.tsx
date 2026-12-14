@@ -19,7 +19,7 @@ export default function AccountingPage() {
   const [rows, setRows] = useState<TrialRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
-  const [form, setForm] = useState({ code: '', name: '', type: 'asset', description: '' });
+  const [form, setForm] = useState({ code: '', name: '', type: 'asset', description: '', isCashAccount: false, cashFlowCategory: 'operating' });
   const [journal, setJournal] = useState({ date: new Date().toISOString().slice(0,10), memo: '', debitAccount: '', creditAccount: '', amount: '' });
 
   const load = useCallback(async () => {
@@ -43,7 +43,7 @@ export default function AccountingPage() {
     const response = await apiFetch('/backend/v1/accounting/accounts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) return setMessage(data.error || 'Could not create account');
-    setForm({ code: '', name: '', type: 'asset', description: '' });
+    setForm({ code: '', name: '', type: 'asset', description: '', isCashAccount: false, cashFlowCategory: 'operating' });
     setMessage('Account created.');
     await load();
   };
@@ -75,6 +75,8 @@ export default function AccountingPage() {
         <Card><CardHeader><CardTitle className="flex items-center gap-2"><BookOpen className="h-5 w-5"/>Chart of accounts</CardTitle></CardHeader><CardContent className="space-y-4">
           <div className="grid grid-cols-2 gap-3"><div><Label>Account code</Label><Input value={form.code} onChange={e=>setForm({...form,code:e.target.value})} placeholder="1000"/></div><div><Label>Account name</Label><Input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="Cash at bank"/></div></div>
           <div><Label>Account type</Label><Select value={form.type} onValueChange={type=>setForm({...form,type})}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent>{['asset','liability','equity','income','expense'].map(type=><SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent></Select></div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.isCashAccount} onChange={e=>setForm({...form,isCashAccount:e.target.checked})}/> Cash or bank account (include in cash-flow statement)</label>
+          <div><Label>Cash-flow classification</Label><Select value={form.cashFlowCategory} onValueChange={cashFlowCategory=>setForm({...form,cashFlowCategory})}><SelectTrigger><SelectValue/></SelectTrigger><SelectContent>{['operating','investing','financing'].map(value=><SelectItem key={value} value={value}>{value}</SelectItem>)}</SelectContent></Select></div>
           <Button onClick={createAccount} disabled={!form.code.trim()||!form.name.trim()}><PlusCircle className="mr-2 h-4 w-4"/>Add account</Button>
           <div className="max-h-72 overflow-auto rounded-md border"><table className="w-full text-sm"><thead className="sticky top-0 bg-slate-100"><tr><th className="p-2 text-left">Code</th><th className="p-2 text-left">Account</th><th className="p-2 text-left">Type</th></tr></thead><tbody>{accounts.map(a=><tr key={a._id} className="border-t"><td className="p-2 font-mono">{a.code}</td><td className="p-2">{a.name}</td><td className="p-2 capitalize">{a.type}</td></tr>)}</tbody></table>{!accounts.length&&!loading&&<p className="p-4 text-sm text-slate-500">No accounts yet. Add your chart of accounts to begin.</p>}</div>
         </CardContent></Card>
@@ -88,6 +90,7 @@ export default function AccountingPage() {
           <p className="text-xs text-slate-500">The API rejects unbalanced entries and postings into closed accounting periods.</p>
         </CardContent></Card>
       </div>
+      <div className="flex flex-wrap gap-2"><Link href="/accounting/reports/balance-sheet"><Button variant="outline">Balance sheet</Button></Link><Link href="/accounting/reports/cash-flow"><Button variant="outline">Cash flow</Button></Link></div>
       <Card><CardHeader><CardTitle>Trial balance</CardTitle></CardHeader><CardContent><div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-slate-100"><tr><th className="p-2 text-left">Code</th><th className="p-2 text-left">Account</th><th className="p-2 text-left">Type</th><th className="p-2 text-right">Debits</th><th className="p-2 text-right">Credits</th></tr></thead><tbody>{rows.map((r,i)=><tr key={String(r.code)+i} className="border-b"><td className="p-2 font-mono">{r.code}</td><td className="p-2">{r.name}</td><td className="p-2 capitalize">{r.type}</td><td className="p-2 text-right tabular-nums">{naira(r.debitMinor)}</td><td className="p-2 text-right tabular-nums">{naira(r.creditMinor)}</td></tr>)}</tbody></table>{!rows.length&&!loading&&<p className="p-4 text-sm text-slate-500">No posted journals. The trial balance will populate after the first journal entry.</p>}</div></CardContent></Card>
     </div>
   </main>;
