@@ -10,7 +10,8 @@ export async function queuePropertySync(unitId,eventType='updated'){
  const unit=await EnterpriseRecord.findOne({_id:unitId,kind:'property_unit'}).lean();
  if(!unit)return null;
  const payload={event:eventType,property:publicUnit(unit)};
- const eventKey=`${unit._id}:${new Date(unit.updatedAt||Date.now()).getTime()}:${eventType}`;
+ const dayKey=new Date().toISOString().slice(0,10);
+ const eventKey=`${unit._id}:${new Date(unit.updatedAt||Date.now()).getTime()}:${eventType}:${dayKey}`;
  try{return await PropertySyncEvent.create({eventKey,unit:unit._id,eventType,payload});}
  catch(error){if(error?.code===11000)return null;throw error;}
 }
