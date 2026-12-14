@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 const { Schema } = mongoose;
 export const ALERT_TYPES = [
   'ingestion_failed', 'ingestion_dead_letter', 'token_expiring', 'token_expired',
-  'permission_revoked', 'webhook_unhealthy', 'lead_assigned', 'lead_sla_breached', 'reservation_expired',
+  'permission_revoked', 'webhook_unhealthy', 'lead_assigned', 'lead_sla_breached', 'reservation_expired', 'payment_overdue',
 ];
 const alertSchema = new Schema({
   type: { type: String, enum: ALERT_TYPES, required: true },

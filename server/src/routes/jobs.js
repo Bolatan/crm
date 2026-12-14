@@ -11,6 +11,7 @@ import Alert from '../models/Alert.js';
 import { runInactivityWorkflows, runNurtureSequences } from '../services/automation.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
+import { runPaymentReminders } from '../services/paymentReminders.js';
 
 const router = Router();
 
@@ -161,6 +162,12 @@ router.get('/expire-reservations', requireCronSecret, async (_req, res) => {
     }
   }
   res.json({ checked: candidates.length, expired });
+});
+
+// Payment reminders, overdue notices and manager escalations (run daily).
+router.get('/send-payment-reminders', requireCronSecret, async (_req, res) => {
+  await connectDB();
+  res.json(await runPaymentReminders());
 });
 
 // Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).
