@@ -162,6 +162,7 @@ router.post('/', managers, async (req, res) => {
     throw error;
   }
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id });
+  if (record.kind === 'property_unit') await queuePropertySync(record._id, 'created');
   res.status(201).json({ record });
 });
 
