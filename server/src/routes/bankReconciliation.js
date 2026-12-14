@@ -84,9 +84,11 @@ router.get('/statements/:id/lines',async(req,res)=>{
   const suggestions=await Promise.all(lines.map(async line=>{
     if(line.direction!=='credit'||line.status!=='unmatched')return {lineId:String(line._id),matches:[]};
     const from=new Date(line.transactionDate.getTime()-3*86400000),to=new Date(line.transactionDate.getTime()+3*86400000+86399999);
-    const base={amountMinor:line.amountMinor,receivedAt:{$gte:from,$lte:to}};
+    const matchedLines=await BankStatementLine.find({status:'matched',matchedPayment:{$ne:null}}).select('matchedPayment').lean();
+    const alreadyMatched=matchedLines.map(item=>item.matchedPayment);
+    const base={amountMinor:line.amountMinor,receivedAt:{$gte:from,$lte:to},_id:{$nin:alreadyMatched}};
     const candidates=await Payment.find(base).select('receiptNumber sale amountMinor reference receivedAt').limit(20).lean();
-    const ranked=candidates.map(p=>({...p,score:key(p.reference)===line.referenceKey&&line.referenceKey?100:key(p.reference)===line.referenceKey?80:40})).sort((a,b)=>b.score-a.score);
+    const ranked=candidates.map(p=>({...p,score:line.referenceKey&&key(p.reference)===line.referenceKey?100:40})).sort((a,b)=>b.score-a.score);
     return {lineId:String(line._id),matches:ranked};
   }));
   res.json({statement,lines,suggestions});
@@ -107,7 +109,7 @@ router.post('/statements/:id/lines/:lineId/match',async(req,res)=>{
   if(await BankStatementLine.exists({matchedPayment:payment._id,status:'matched'}))return res.status(409).json({error:'Payment is already matched to another statement line'});
   const updated=await BankStatementLine.findOneAndUpdate({_id:line._id,status:'unmatched'},{ $set:{status:'matched',matchedPayment:payment._id,matchedBy:req.user.id,matchedAt:new Date()}},{new:true});
   if(!updated)return res.status(409).json({error:'Statement line was matched by another user'});
-  statement.matchedCount+=1;await statement.save();
+  await BankStatement.updateOne({_id:statement._id,status:'imported'},{$inc:{matchedCount:1}});
   await audit(statement._id,'updated',req.user.id,{lineId:String(line._id),status:'unmatched'},{lineId:String(line._id),status:'matched',paymentId:String(payment._id)});
   res.json({line:updated,statement});
 });
