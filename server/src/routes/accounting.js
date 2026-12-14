@@ -73,8 +73,12 @@ router.get('/periods', async (_req, res) => {
 router.post('/periods/:year/:month/close', financeRoles, async (req, res) => {
   const year = Number(req.params.year), month = Number(req.params.month);
   if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return res.status(400).json({ error: 'Invalid accounting period' });
-  const period = await AccountingPeriod.findOneAndUpdate({ year, month, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: req.user.id } }, { new: true, upsert: true, setDefaultsOnInsert: true });
-  await logAudit(period._id, 'accounting_period', 'closed', req.user.id, { status: 'open' }, { status: 'closed' });
+  const existing = await AccountingPeriod.findOne({ year, month });
+  if (existing?.status === 'closed') return res.status(409).json({ error: 'This accounting period is already closed' });
+  const period = existing
+    ? await AccountingPeriod.findByIdAndUpdate(existing._id, { $set: { status: 'closed', closedAt: new Date(), closedBy: req.user.id } }, { new: true })
+    : await AccountingPeriod.create({ year, month, status: 'closed', closedAt: new Date(), closedBy: req.user.id });
+  await logAudit(period._id, 'accounting_period', 'closed', req.user.id, { status: existing?.status || 'new' }, { status: 'closed' });
   res.json({ period });
 });
 router.post('/periods/:year/:month/reopen', requireRole('admin'), async (req, res) => {
