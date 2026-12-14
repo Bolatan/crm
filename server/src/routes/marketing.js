@@ -15,7 +15,7 @@ const inputSchema = z.object({
   mediaUrl: z.string().url().optional().nullable(),
   mediaType: z.enum(['none', 'image', 'video']).default('none'),
   platforms: z.array(z.enum(providers)).min(1),
-  targets: z.record(z.string()).optional().default({}),
+  targets: z.record(z.string(), z.string()).optional().default({}),
   scheduledAt: z.string().datetime().optional().nullable(),
   whatsapp: z.object({ recipients: z.array(z.string()).optional(), templateName: z.string().optional(), language: z.string().optional() }).optional(),
 });
