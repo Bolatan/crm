@@ -20,10 +20,12 @@ router.post('/sales/:saleId/initialize',requireAuth,requireRole('admin','manager
  const outstanding=sale.netPriceMinor-sale.paidMinor;
  if(amountMinor>outstanding)return res.status(422).json({error:'Payment amount exceeds the outstanding sale balance'});
  if(!sale.customerEmail)return res.status(422).json({error:'The buyer needs a valid email address before online payment can be initiated'});
+ const callbackUrl=provider==='paystack'?process.env.PAYSTACK_CALLBACK_URL:process.env.FLUTTERWAVE_REDIRECT_URL;
+ if(provider==='flutterwave'&&!callbackUrl)return res.status(503).json({error:'FLUTTERWAVE_REDIRECT_URL is not configured'});
  const reference='OIK-'+provider.toUpperCase()+'-'+new mongoose.Types.ObjectId().toString().toUpperCase();
  const intent=await PaymentIntent.create({provider,sale:sale._id,lead:sale.lead,amountMinor,reference,createdBy:req.user.id});
  try{
-  const result=await initializeGatewayPayment({provider,reference,amountMinor,email:sale.customerEmail,name:sale.customerName,phone:sale.customerPhone,callbackUrl:provider==='paystack'?process.env.PAYSTACK_CALLBACK_URL:process.env.FLUTTERWAVE_REDIRECT_URL});
+  const result=await initializeGatewayPayment({provider,reference,amountMinor,email:sale.customerEmail,name:sale.customerName,phone:sale.customerPhone,callbackUrl});
   intent.authorizationUrl=result.authorizationUrl;intent.providerTransactionId=result.providerTransactionId;intent.rawResponse=result.rawResponse;await intent.save();
   res.status(201).json({intent:{id:String(intent._id),provider:intent.provider,reference:intent.reference,amountMinor:intent.amountMinor,authorizationUrl:intent.authorizationUrl,status:intent.status}});
  }catch(error){intent.status='failed';intent.rawResponse={error:error.message};await intent.save();res.status(502).json({error:error.message});}
