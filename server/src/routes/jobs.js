@@ -169,7 +169,8 @@ router.get('/expire-reservations', requireCronSecret, async (_req, res) => {
 // Publish posts whose scheduled time has arrived. Call from an external scheduler every 1-5 minutes.
 router.get('/publish-scheduled', requireCronSecret, async (_req, res) => {
   await connectDB();
-  const now = new Date();\n  const due = await MarketingPost.find({ $or: [{ status: 'scheduled', scheduledAt: { $lte: now } }, { status: 'failed', attempts: { $lt: 4 }, nextRetryAt: { $lte: now } }] }).sort({ scheduledAt: 1, updatedAt: 1 }).limit(20);
+  const now = new Date();
+  const due = await MarketingPost.find({ $or: [{ status: 'scheduled', scheduledAt: { $lte: now } }, { status: 'failed', attempts: { $lt: 4 }, nextRetryAt: { $lte: now } }] }).sort({ scheduledAt: 1, updatedAt: 1 }).limit(20);
   const results = [];
   for (const candidate of due) {
     const locked = await MarketingPost.findOneAndUpdate({ _id: candidate._id, status: candidate.status }, { $set: { status: 'publishing' } }, { new: true });
