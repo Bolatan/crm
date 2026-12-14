@@ -3,7 +3,6 @@ import ChartAccount from '../models/ChartAccount.js';
 import {formatNaira} from './salesFinance.js';
 
 const esc=value=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-const amount=value=>Number(value||0)/100;
 const money=value=>formatNaira(Number(value||0));
 export async function buildAccountingExport({report,from,to,asOf}){
  const definitions=await ChartAccount.find().select('_id code name type isCashAccount cashFlowCategory').lean();
@@ -14,10 +13,10 @@ export async function buildAccountingExport({report,from,to,asOf}){
   const entries=await JournalEntry.aggregate([
    {$match:{status:'posted',...dateFilter}},{$unwind:'$lines'},
    {$group:{_id:'$lines.account',code:{$first:'$lines.accountCode'},name:{$first:'$lines.accountName'},type:{$first:'$lines.accountType'},debitMinor:{$sum:'$lines.debitMinor'},creditMinor:{$sum:'$lines.creditMinor'}}},
-   {$sort:{'_id.code':1}},
+   {$sort:{code:1}},
   ]);
   const data=entries.map(entry=>{
-   const account=byId.get(String(entry._id.account));const type=entry.type||account?.type||'unknown';
+   const account=byId.get(String(entry._id));const type=entry.type||account?.type||'unknown';
    const balanceMinor=['asset','expense'].includes(type)?entry.debitMinor-entry.creditMinor:entry.creditMinor-entry.debitMinor;
    return {code:entry.code||account?.code||'',name:entry.name||account?.name||'',type,debitMinor:entry.debitMinor,creditMinor:entry.creditMinor,balanceMinor};
   });
