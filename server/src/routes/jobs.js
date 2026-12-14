@@ -12,6 +12,8 @@ import { runInactivityWorkflows, runNurtureSequences } from '../services/automat
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
 import { runPaymentReminders } from '../services/paymentReminders.js';
+import MarketingPost from '../models/MarketingPost.js';
+import { publishMarketingPost } from '../routes/marketing.js';
 
 const router = Router();
 
@@ -162,6 +164,20 @@ router.get('/expire-reservations', requireCronSecret, async (_req, res) => {
     }
   }
   res.json({ checked: candidates.length, expired });
+});
+
+// Publish posts whose scheduled time has arrived. Call from an external scheduler every 1-5 minutes.
+router.get('/publish-scheduled', requireCronSecret, async (_req, res) => {
+  await connectDB();
+  const due = await MarketingPost.find({ status: 'scheduled', scheduledAt: { $lte: new Date() } }).sort({ scheduledAt: 1 }).limit(20);
+  const results = [];
+  for (const candidate of due) {
+    const locked = await MarketingPost.findOneAndUpdate({ _id: candidate._id, status: 'scheduled' }, { $set: { status: 'publishing' } }, { new: true });
+    if (!locked) continue;
+    try { results.push({ id: String(locked._id), outcomes: await publishMarketingPost(locked) }); }
+    catch (error) { locked.status = 'failed'; locked.lastError = error.message; await locked.save(); results.push({ id: String(locked._id), error: error.message }); }
+  }
+  res.json({ checked: due.length, processed: results.length, results });
 });
 
 // Payment reminders, overdue notices and manager escalations (run daily).

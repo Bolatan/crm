@@ -37,7 +37,7 @@ export class LinkedInConnector extends BaseConnector {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', cb);
     url.searchParams.set('state', state);
-    url.searchParams.set('scope', 'r_ads r_ads_leadgen_automation');
+    url.searchParams.set('scope', process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social w_organization_social');
     return url.toString();
   }
 
@@ -71,7 +71,7 @@ export class LinkedInConnector extends BaseConnector {
       accessToken: data.access_token,
       refreshToken: data.refresh_token || null,
       expiresAt: new Date(Date.now() + Number(data.expires_in || 60 * 24 * 3600) * 1000),
-      scopes: ['r_ads', 'r_ads_leadgen_automation'],
+      scopes: (process.env.LINKEDIN_OAUTH_SCOPES || 'r_ads r_ads_leadgen_automation rw_conversions w_member_social w_organization_social').split(/\s+/),
     };
   }
 

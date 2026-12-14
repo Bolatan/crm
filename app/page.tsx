@@ -55,6 +55,7 @@ import {
   MessageCircle,
   Linkedin,
   Eye,
+  Megaphone,
 } from 'lucide-react';
 
 const STATUS_STYLES: Record<LeadStatus, string> = {
@@ -481,6 +482,12 @@ export default function Dashboard() {
               <Button variant="outline" size="sm" className="gap-1.5">
                 <Workflow className="h-4 w-4" />
                 <span className="hidden sm:inline">Automation</span>
+              </Button>
+            </Link>
+            <Link href="/marketing">
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <Megaphone className="h-4 w-4" />
+                <span className="hidden sm:inline">Marketing</span>
               </Button>
             </Link>
             <Link href="/connectors">

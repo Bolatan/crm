@@ -166,6 +166,15 @@ schema.post('save', async function dispatchAutomation(doc) {
   } catch (error) {
     console.error('Lead automation dispatch failed:', error?.message ?? error);
   }
+  try {
+    const conversionEvent = event.created ? 'lead' : (event.changedFields.includes('status') ? (['qualified','nurturing'].includes(doc.status) ? 'qualified' : (['converted','won'].includes(doc.status) ? 'converted' : null)) : null);
+    if (conversionEvent) {
+      const { sendLinkedInConversion } = await import('../services/linkedinConversions.js');
+      await sendLinkedInConversion(doc, conversionEvent);
+    }
+  } catch (error) {
+    console.error('LinkedIn conversion event failed:', error?.message ?? error);
+  }
 });
 
 schema.pre('validate', function setFirstResponseDeadline(next) {
