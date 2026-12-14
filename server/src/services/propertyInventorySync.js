@@ -6,18 +6,21 @@ const publicUnit=unit=>({
  assetType:unit.details?.assetType||null,areaSqm:unit.details?.areaSqm||null,priceMinor:unit.amountMinor,
  currency:'NGN',status:unit.status,availability:unit.details?.availability||unit.status,updatedAt:unit.updatedAt,
 });
-export async function queuePropertySync(unitId,eventType='updated'){
+export async function queuePropertySync(unitId,eventType='updated',{deliver=true}={}){
  const unit=await EnterpriseRecord.findOne({_id:unitId,kind:'property_unit'}).lean();
  if(!unit)return null;
  const payload={event:eventType,property:publicUnit(unit)};
  const dayKey=new Date().toISOString().slice(0,10);
  const eventKey=`${unit._id}:${new Date(unit.updatedAt||Date.now()).getTime()}:${eventType}:${dayKey}`;
- try{return await PropertySyncEvent.create({eventKey,unit:unit._id,eventType,payload});}
- catch(error){if(error?.code===11000)return null;throw error;}
+ try{
+  const event=await PropertySyncEvent.create({eventKey,unit:unit._id,eventType,payload});
+  if(deliver)await processPropertySyncEvents({limit:5});
+  return event;
+ }catch(error){if(error?.code===11000)return null;throw error;}
 }
 export async function queueFullPropertySync(){
  const units=await EnterpriseRecord.find({kind:'property_unit'}).select('_id').lean();
- let queued=0;for(const unit of units){if(await queuePropertySync(unit._id,'updated'))queued++;}
+ let queued=0;for(const unit of units){if(await queuePropertySync(unit._id,'updated',{deliver:false}))queued++;}
  return {units:units.length,queued};
 }
 export async function processPropertySyncEvents({limit=50,now=new Date()}={}){
