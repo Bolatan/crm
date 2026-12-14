@@ -23,7 +23,7 @@ router.get('/status', async (_req, res) => {
   const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
   const byProvider = {};
   for (const provider of providers) byProvider[provider] = connectors.filter(c => provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp' ? c.provider === 'meta' : c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
-  if (process.env.TIKTOK_CONTENT_ACCESS_TOKEN && !byProvider.tiktok.length) byProvider.tiktok = [{ id: 'environment', name: 'TikTok Content Posting API', status: 'connected', targets: [] }];
+  byProvider.tiktok = process.env.TIKTOK_CONTENT_ACCESS_TOKEN ? [{ id: 'environment', name: 'TikTok Content Posting API', status: 'connected', targets: [] }] : [];
   const linkedin = connectors.find(c => c.provider === 'linkedin');
   res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
 });
@@ -56,7 +56,7 @@ router.post('/posts', async (req, res) => {
   const p = inputSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'Invalid post', details: p.error.issues });
   const d = p.data;
-  if (d.platforms.some(x => ['instagram','tiktok'].includes(x)) && !d.mediaUrl) return res.status(422).json({ error: 'Instagram and TikTok posts require a public media URL.' });
+  if (d.platforms.some(x => ['instagram','tiktok'].includes(x)) && !d.mediaUrl) return res.status(422).json({ error: 'Instagram and TikTok posts require a public media URL.' });\n  if (d.platforms.includes('tiktok') && d.mediaType !== 'video') return res.status(422).json({ error: 'TikTok Direct Post requires video media.' });\n  if (d.platforms.includes('tiktok') && d.content.length > 2200) return res.status(422).json({ error: 'TikTok captions must be 2,200 characters or fewer.' });
   if (d.platforms.includes('whatsapp') && (!d.whatsapp?.templateName || !d.whatsapp?.recipients?.length)) return res.status(422).json({ error: 'WhatsApp requires an approved template and at least one opted-in recipient.' });
   const scheduledAt = d.scheduledAt ? new Date(d.scheduledAt) : null;
   const post = await MarketingPost.create({ ...d, scheduledAt, status: scheduledAt && scheduledAt > new Date() ? 'scheduled' : 'draft', createdBy: req.user.id, updatedBy: req.user.id });
@@ -94,7 +94,7 @@ async function publishToPlatform(post, platform) {
     const pageToken = decryptSecret(page?.pageAccessToken) || token;
     if (!pageId || !pageToken) throw new Error('Select a Facebook Page with a Page access token.');
     const body = new URLSearchParams({ message: post.content, access_token: pageToken });
-    if (post.mediaUrl && post.mediaType === 'image') { body.set('url', post.mediaUrl); const r = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/photos`, { method:'POST', body }); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook photo publishing failed'); return { id:j.id || j.post_id }; }
+    if (post.mediaUrl && post.mediaType === 'image') { body.set('url', post.mediaUrl); const r = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/photos`, { method:'POST', body }); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook photo publishing failed'); return { id:j.id || j.post_id }; }\n    if (post.mediaUrl && post.mediaType === 'video') { const videoBody = new URLSearchParams({ file_url: post.mediaUrl, description: post.content, access_token: pageToken }); const r = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/videos`, { method:'POST', body:videoBody }); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook video publishing failed'); return { id:j.id }; }
     if (post.mediaUrl) body.set('link', post.mediaUrl);
     const r=await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/feed`,{method:'POST',body}); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook publishing failed'); return { id:j.id };
   }
