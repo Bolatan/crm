@@ -68,7 +68,7 @@ export default function AccountingPage() {
     <div className="mx-auto max-w-7xl space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div><Link href="/enterprise" className="mb-2 inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900"><ArrowLeft className="h-4 w-4"/> Operations & finance</Link><h1 className="text-2xl font-semibold text-slate-900">Accounting</h1><p className="text-sm text-slate-500">Chart of accounts, double-entry journals and trial balance. Amounts are stored in kobo.</p></div>
-        <Button variant="outline" onClick={load} disabled={loading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button>
+        <div className="flex gap-2"><Link href="/accounting/bank-reconciliation"><Button variant="outline">Bank reconciliation</Button></Link><Button variant="outline" onClick={load} disabled={loading}><RefreshCw className="mr-2 h-4 w-4"/>Refresh</Button></div>
       </div>
       {message && <div role="status" className="rounded-lg border bg-white p-3 text-sm text-slate-700">{message}</div>}
       <div className="grid gap-6 lg:grid-cols-2">
