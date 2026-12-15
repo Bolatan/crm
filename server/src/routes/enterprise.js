@@ -39,11 +39,12 @@ const detailSchemas = {
   property_unit: z.object({ estateName: z.string().trim().min(1).max(160), unitNumber: z.string().trim().min(1).max(80), assetType: z.enum(['plot', 'house', 'flat', 'commercial']), areaSqm: z.number().positive().max(1000000).optional(), bedrooms: z.number().int().min(0).max(100).optional(), priceMinor: minor, availability: z.literal('available').default('available') }).strict(),
   invoice: z.object({ invoiceNumber: z.string().trim().min(1).max(80), customerName: z.string().trim().min(1).max(160), customerEmail: z.string().trim().email().max(254).optional(), issueDate: dateField, dueDate: dateField, lines: z.array(lineItem).min(1).max(100), taxBasisPoints: z.number().int().min(0).max(10000).optional(), vatBasisPoints: z.number().int().min(0).max(10000).default(0), withholdingTaxBasisPoints: z.number().int().min(0).max(10000).default(0), discountMinor: minor.default(0), initialDepositMinor: minor.default(0), installmentCount: z.number().int().min(1).max(60).default(1), firstInstallmentDate: dateField.optional(), intervalDays: z.number().int().min(1).max(365).default(30) }).strict().refine((value) => new Date(value.dueDate) >= new Date(value.issueDate) && (!value.firstInstallmentDate || new Date(value.firstInstallmentDate) >= new Date(value.issueDate)), { path: ['dueDate'], message: 'Invoice and installment dates must not be before the issue date' }),
   receipt: z.object({ invoiceId: idField, amountMinor: minor.refine((n) => n > 0), method: z.enum(['bank_transfer', 'cash', 'pos', 'cheque']), reference: z.string().trim().min(1).max(120), receivedAt: dateField }).strict(),
-  contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional(), status: z.enum(['draft', 'review', 'signed', 'void']).default('draft') }).strict().refine((value) => !value.expiryDate || !value.effectiveDate || new Date(value.expiryDate) > new Date(value.effectiveDate), { path: ['expiryDate'], message: 'Expiry date must be after the effective date' }),
+  contract: z.object({ customerName: z.string().trim().min(1).max(160), contractType: z.enum(['offer_letter', 'allocation_letter', 'deed', 'lease', 'other']), opportunityId: idField.optional(), propertyUnitId: idField.optional(), effectiveDate: dateField.optional(), expiryDate: dateField.optional() }).strict().refine((value) => !value.expiryDate || !value.effectiveDate || new Date(value.expiryDate) > new Date(value.effectiveDate), { path: ['expiryDate'], message: 'Expiry date must be after the effective date' }),
   commission: z.object({ agentId: idField, opportunityId: idField.optional(), commissionTier: z.enum(['standard', 'silver', 'gold', 'marketer']).default('standard'), basisMinor: minor, rateBasisPoints: z.number().int().min(0).max(10000), payoutStatus: z.enum(['pending', 'approved', 'paid', 'clawback']).default('pending') }).strict(),
   legal_document: z.object({ propertyUnitId: idField, documentType: z.enum(['title', 'survey', 'certificate', 'deed', 'other']), verificationStatus: z.enum(['pending', 'verified', 'rejected']).default('pending'), documentName: z.string().trim().min(1).max(180), documentReference: z.string().trim().max(180).optional(), notes: z.string().max(1000).optional() }).strict(),
-  development_project: z.object({ estateName: z.string().trim().min(1).max(160), contractor: z.string().trim().max(160).optional(), budgetMinor: minor, spentMinor: minor.default(0), milestone: z.string().trim().max(160).optional(), targetDate: dateField.optional() }).strict(),
+  development_project: z.object({ estateName: z.string().trim().min(1).max(160), contractor: z.string().trim().max(160).optional(), budgetMinor: minor, milestone: z.string().trim().max(160).optional(), targetDate: dateField.optional() }).strict(),
   agro_investment: z.object({ projectName: z.string().trim().min(1).max(160), investorName: z.string().trim().min(1).max(160), principalMinor: minor, expectedReturnBasisPoints: z.number().int().min(0).max(100000), maturityDate: dateField.optional(), payoutStatus: z.enum(['active', 'matured', 'paid', 'paused']).default('active') }).strict(),
+  agro_site: z.object({ siteName: z.string().trim().min(2).max(160), location: z.string().trim().min(2).max(240), areaHectares: z.number().positive().max(100000), status: z.enum(['active', 'paused', 'closed']).default('active') }).strict(),
   procurement: z.object({ vendorName: z.string().trim().min(1).max(160), itemDescription: z.string().trim().min(1).max(500), quantity: z.number().positive().max(100000), unitPriceMinor: minor, approvalStatus: z.enum(['requested', 'approved', 'rejected', 'ordered', 'received']).default('requested'), neededBy: dateField.optional() }).strict(),
   employee: z.object({ employeeName: z.string().trim().min(1).max(160), workEmail: z.string().trim().email().max(254), department: z.string().trim().min(1).max(100), jobTitle: z.string().trim().min(1).max(120), grossPayMinor: minor, pensionBasisPoints: z.number().int().min(0).max(10000).default(0), attendanceDays: z.number().int().min(0).max(31).default(0), reviewStatus: z.enum(['not_due', 'due', 'complete']).default('not_due') }).strict(),
   rental: z.object({ propertyUnitId: idField, tenantName: z.string().trim().min(1).max(160), tenantEmail: z.string().trim().email().max(254).optional(), monthlyRentMinor: minor, leaseStart: dateField, leaseEnd: dateField, rentStatus: z.enum(['current', 'due', 'overdue', 'ended']).default('current'), maintenanceNotes: z.string().max(1000).optional() }).strict().refine((value) => new Date(value.leaseEnd) > new Date(value.leaseStart), { path: ['leaseEnd'], message: 'Lease end must be after its start' }),
@@ -111,6 +112,8 @@ router.post('/', managers, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: 'Invalid record', details: parsed.error.issues });
   const input = parsed.data;
   const details = input.details;
+  if (input.kind === 'contract') details.customerVisible = false;
+  if (input.kind === 'development_project') { details.spentMinor = 0; details.progressPercent = 0; }
   const [linkedLeadExists, linkedOpportunityExists] = await Promise.all([
     input.linkedLead ? Lead.exists({ _id: input.linkedLead }) : Promise.resolve(true),
     input.linkedOpportunity ? Opportunity.exists({ _id: input.linkedOpportunity }) : Promise.resolve(true),
@@ -162,7 +165,7 @@ router.post('/', managers, async (req, res) => {
   let record;
   try {
     const initialStatus = {
-      invoice: 'draft', property_unit: details.availability || 'available', contract: details.status || 'draft',
+      invoice: 'draft', property_unit: details.availability || 'available', contract: 'draft',
       commission: details.payoutStatus || 'pending', legal_document: details.verificationStatus || 'pending',
       procurement: details.approvalStatus || 'requested', agro_investment: details.payoutStatus || 'active',
       rental: details.rentStatus || 'current',
@@ -530,13 +533,14 @@ router.patch('/:id/status', managers, async (req, res) => {
   if (adminOnly.has(record.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
   if (record.kind === 'commission' && ['paid', 'clawback'].includes(parsed.data.status)) return res.status(409).json({ error: 'Use the commission payout or clawback workflow with its required reference.' });
   if (record.kind === 'legal_document' && ['verified', 'rejected'].includes(parsed.data.status)) return res.status(409).json({ error: 'Use the legal verification or rejection workflow with its required evidence.' });
+  if (record.kind === 'contract' && parsed.data.status === 'signed') return res.status(409).json({ error: 'Record signer details through the contract signing workflow.' });
   const transitions = {
     invoice: { draft: ['issued', 'void'], issued: ['void'] },
-    procurement: { requested: ['approved', 'rejected'], approved: ['ordered', 'rejected'], ordered: ['received'] },
+    procurement: { requested: ['approved', 'rejected'], approved: ['ordered', 'rejected'], ordered: [] },
     legal_document: { pending: ['verified', 'rejected'], rejected: ['pending', 'verified'] },
-    contract: { draft: ['review', 'void'], review: ['signed', 'void'] },
+    contract: { draft: ['review', 'void'], review: ['void'] },
     commission: { pending: ['approved', 'clawback'], approved: ['paid', 'clawback'] },
-    agro_investment: { active: ['matured', 'paused'], paused: ['active'], matured: ['paid'] },
+    agro_investment: { active: ['paused'], paused: ['active'], matured: [] },
     rental: { current: ['due', 'ended'], due: ['overdue', 'current', 'ended'], overdue: ['current', 'ended'] },
   };
   const nextStatuses = transitions[record.kind]?.[record.status];

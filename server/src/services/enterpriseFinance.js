@@ -45,6 +45,13 @@ export function calculateCommissionMinor(basisMinor, rateBasisPoints) {
   return commission;
 }
 
+export function calculateInvestmentReturnMinor(principalMinor, rateBasisPoints) {
+  if (!Number.isSafeInteger(principalMinor) || principalMinor < 0 || !Number.isInteger(rateBasisPoints) || rateBasisPoints < 0 || rateBasisPoints > 100000) throw new RangeError('Invalid investment return terms');
+  const amount = Number((BigInt(principalMinor) * BigInt(rateBasisPoints) + 5000n) / 10000n);
+  if (!Number.isSafeInteger(amount)) throw new RangeError('Investment return exceeds the supported range');
+  return amount;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const utcDay = (value) => {
   const date = new Date(value);

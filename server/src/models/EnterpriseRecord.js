@@ -21,6 +21,13 @@ export const ENTERPRISE_KINDS = [
   'payroll_run',
   'rental_payment',
   'maintenance_request',
+  'development_task',
+  'development_progress',
+  'agro_return',
+  'support_ticket',
+  'agro_site',
+  'agro_activity',
+  'procurement_vendor',
 ];
 
 const schema = new mongoose.Schema({
@@ -62,6 +69,18 @@ schema.index({ 'details.rentalId': 1, 'details.period': 1 }, {
 schema.index({ 'details.reference': 1 }, {
   unique: true,
   partialFilterExpression: { 'details.reference': { $type: 'string' } },
+});
+schema.index({ kind: 1, 'details.investmentId': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'agro_return', 'details.investmentId': { $type: 'objectId' } },
+});
+schema.index({ 'details.invoiceMatch.reference': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'procurement', 'details.invoiceMatch.reference': { $type: 'string' } },
+});
+schema.index({ 'details.taxIdNormalized': 1 }, {
+  unique: true,
+  partialFilterExpression: { kind: 'procurement_vendor', 'details.taxIdNormalized': { $type: 'string' } },
 });
 
 schema.set('toJSON', {

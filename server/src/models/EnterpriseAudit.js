@@ -6,6 +6,12 @@ export const AUDIT_ACTIONS = [
   'units_imported', 'price_change_requested', 'price_change_decided',
   'receipt_reconciled', 'commission_paid', 'commission_clawed_back', 'legal_rejected', 'legal_verified', 'ledger_posted',
   'refund_issued', 'sale_transferred', 'invoice_reminder_sent', 'invoice_reminder_escalated',
+  'project_task_created', 'project_task_status_changed', 'project_progress_logged',
+  'agro_return_prepared', 'agro_return_approved',
+  'procurement_goods_received', 'procurement_invoice_matched',
+  'support_request_created', 'support_message_added', 'support_status_changed', 'support_request_reopened',
+  'agro_activity_logged', 'contract_visibility_changed', 'buyer_document_downloaded', 'contract_signed',
+  'vendor_created', 'vendor_bank_change_requested', 'vendor_bank_change_approved',
 ];
 
 const schema = new mongoose.Schema({

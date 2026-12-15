@@ -8,10 +8,11 @@ import Lead from '../models/Lead.js';
 import PortalAccount from '../models/PortalAccount.js';
 import PortalInvite from '../models/PortalInvite.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import EnterpriseAudit from '../models/EnterpriseAudit.js';
 import Sale from '../models/Sale.js';
 import Payment from '../models/Payment.js';
 import { STAGE_LABELS, outstandingMinor } from '../services/salesFinance.js';
-import { renderReceiptPdf } from '../services/simplePdf.js';
+import { renderReceiptPdf, renderContractPdf } from '../services/simplePdf.js';
 import { clearBuyerSession, issueBuyerSession, requireBuyer } from '../middleware/buyerSession.js';
 
 const router = Router();
@@ -94,9 +95,19 @@ router.get('/records', requireBuyer, async (req, res) => {
     details: record.kind === 'invoice' ? { invoiceNumber: record.details?.invoiceNumber, issueDate: record.details?.issueDate, dueDate: record.details?.dueDate } :
       record.kind === 'property_unit' ? { estateName: record.details?.estateName, unitNumber: record.details?.unitNumber, assetType: record.details?.assetType, availability: record.details?.availability } :
         record.kind === 'legal_document' ? { documentType: record.details?.documentType, documentName: record.details?.documentName, verificationStatus: record.details?.verificationStatus, documentReference: record.details?.documentReference } :
-          record.kind === 'contract' ? { contractType: record.details?.contractType, effectiveDate: record.details?.effectiveDate, expiryDate: record.details?.expiryDate } :
+          record.kind === 'contract' ? { contractType: record.details?.contractType, effectiveDate: record.details?.effectiveDate, expiryDate: record.details?.expiryDate, customerVisible: Boolean(record.details?.customerVisible) } :
             record.kind === 'refund' ? { method: record.details?.method, reference: record.details?.reference, refundedAt: record.details?.refundedAt, reason: record.details?.reason } : { method: record.details?.method, reference: record.details?.reference, receivedAt: record.details?.receivedAt },
   })) });
+});
+
+router.get('/contracts/:id/document.pdf', requireBuyer, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid contract id' });
+  const contract = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'contract', status: 'signed', linkedLead: req.buyer.leadId, 'details.customerVisible': true }).lean();
+  if (!contract) return res.status(404).json({ error: 'Customer-visible contract not found.' });
+  await EnterpriseAudit.create({ recordId: contract._id, kind: 'contract', action: 'buyer_document_downloaded', actor: req.buyer.id, reason: 'contract PDF downloaded from buyer portal' });
+  const pdf = renderContractPdf({ contract });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="contract-${contract._id}.pdf"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.send(pdf);
 });
 
 // US-POR-02 / US-POR-04: what I bought, what I have paid, what I owe, and where the purchase stands.
@@ -127,6 +138,61 @@ router.get('/sales/:saleId/payments/:paymentId/receipt.pdf', requireBuyer, async
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${payment.receiptNumber}.pdf"`);
   res.send(renderReceiptPdf({ receipt: payment, sale }));
+});
+
+router.get('/support-requests', requireBuyer, async (req, res) => {
+  const records = await EnterpriseRecord.find({ kind: 'support_ticket', linkedLead: req.buyer.leadId }).sort({ updatedAt: -1 }).limit(50).lean();
+  res.json({ requests: records.map((record) => ({
+    id: String(record._id), title: record.title, status: record.status,
+    category: record.details?.category, createdAt: record.createdAt, updatedAt: record.updatedAt,
+    messages: (record.details?.messages || []).filter((message) => message.visibility === 'customer').map((message) => ({ sender: message.senderRole === 'buyer' ? 'You' : 'OiK Support', body: message.body, createdAt: message.createdAt })),
+  })) });
+});
+
+router.post('/support-requests', requireBuyer, async (req, res) => {
+  const parsed = z.object({ title: z.string().trim().min(5).max(140), category: z.enum(['account', 'purchase', 'payment', 'document', 'other']), message: z.string().trim().min(10).max(2000) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Provide a subject, category and message.', details: parsed.error.issues });
+  const now = new Date();
+  const record = await EnterpriseRecord.create({
+    kind: 'support_ticket', title: parsed.data.title, status: 'open', linkedLead: req.buyer.leadId,
+    details: { category: parsed.data.category, messages: [{ senderRole: 'buyer', senderId: req.buyer.id, visibility: 'customer', body: parsed.data.message, createdAt: now }], resolvedAt: null, closedAt: null },
+    createdBy: req.buyer.id, updatedBy: req.buyer.id,
+  });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'support_request_created', actor: req.buyer.id, reason: parsed.data.category });
+  res.status(201).json({ request: { id: String(record._id), title: record.title, status: record.status, category: record.details.category, createdAt: record.createdAt, updatedAt: record.updatedAt, messages: [{ sender: 'You', body: parsed.data.message, createdAt: now }] } });
+});
+
+router.post('/support-requests/:id/messages', requireBuyer, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid support request id' });
+  const parsed = z.object({ message: z.string().trim().min(2).max(2000) }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Enter a message before replying.' });
+  const now = new Date();
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'support_ticket', linkedLead: req.buyer.leadId, status: { $in: ['open', 'in_progress', 'awaiting_customer'] }, 'details.messages.99': { $exists: false } },
+    { $push: { 'details.messages': { senderRole: 'buyer', senderId: req.buyer.id, visibility: 'customer', body: parsed.data.message, createdAt: now } }, $set: { status: 'open', updatedBy: req.buyer.id } },
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(404).json({ error: 'Support request not found, closed, or full. Reopen it if it was recently resolved.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'support_message_added', actor: req.buyer.id });
+  res.json({ ok: true });
+});
+
+router.post('/support-requests/:id/reopen', requireBuyer, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid support request id' });
+  const parsed = z.object({ message: z.string().trim().min(2).max(2000).optional() }).strict().safeParse(req.body || {});
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid reopen message.' });
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const update = { $set: { status: 'open', 'details.reopenedAt': now, updatedBy: req.buyer.id } };
+  if (parsed.data.message) update.$push = { 'details.messages': { senderRole: 'buyer', senderId: req.buyer.id, visibility: 'customer', body: parsed.data.message, createdAt: now } };
+  const record = await EnterpriseRecord.findOneAndUpdate(
+    { _id: req.params.id, kind: 'support_ticket', linkedLead: req.buyer.leadId, status: { $in: ['resolved', 'closed'] }, $or: [{ 'details.resolvedAt': { $gte: cutoff } }, { 'details.closedAt': { $gte: cutoff } }] },
+    update,
+    { new: true, runValidators: true },
+  );
+  if (!record) return res.status(409).json({ error: 'Only a recently resolved or closed request can be reopened within seven days.' });
+  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'support_request_reopened', actor: req.buyer.id });
+  res.json({ ok: true });
 });
 
 export default router;
