@@ -60,7 +60,7 @@ router.post('/login', async (req, res) => {
   const valid = await bcrypt.compare(parsed.data.password, account.passwordHash);
   if (!valid) {
     account.failedLoginCount += 1;
-    if (account.failedLoginCount >= 10) {
+    if (account.failedLoginCount >= 5) {
       account.failedLoginCount = 0;
       account.lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
     }
