@@ -503,6 +503,12 @@ export default function Dashboard() {
             </Button>
           </div>
         </div>
+        <div className="border-t bg-muted/30">
+          <nav aria-label="Business modules" className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-2 sm:px-6">
+            <Link href="/accounting"><Button variant="ghost" size="sm"><DollarSign data-icon="inline-start" />Accounting</Button></Link>
+            <Link href="/marketing"><Button variant="ghost" size="sm"><BarChart3 data-icon="inline-start" />Marketing</Button></Link>
+          </nav>
+        </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">

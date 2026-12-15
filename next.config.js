@@ -5,7 +5,10 @@ const nextConfig = {
   },
   images: { unoptimized: true },
   async rewrites() {
-    return [{ source: '/backend/:path*', destination: '/api/index?path=/backend/:path*' }];
+    const destination = process.env.NODE_ENV === 'development'
+      ? 'http://127.0.0.1:4000/backend/:path*'
+      : '/api/index?path=/backend/:path*';
+    return [{ source: '/backend/:path*', destination }];
   },
   async headers() {
     return [{
