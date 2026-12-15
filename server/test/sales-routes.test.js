@@ -71,6 +71,7 @@ beforeEach(() => {
   state.opportunity = { _id: ID.opp, stageName: 'Closed Won', owner: ID.rep, contactEmail: ' ADA@example.com ' };
   state.lead = { _id: ID.lead, name: 'Ada Obi', email: 'ada@example.com', phone: '+2348000000000' };
   state.unit = { _id: ID.unit, kind: 'property_unit', title: 'Palm Court, A1', amountMinor: 90_000, status: 'available', details: { estateName: 'Palm Court', unitNumber: 'A1' } };
+  state.contract = { _id: oid(), kind: 'contract', title: 'Offer letter', status: 'draft', details: { customerName: 'Ada Obi', contractType: 'offer_letter' } };
 
   mongoose.startSession = async () => ({ withTransaction: async (fn) => { await fn(); }, endSession: async () => {} });
   Opportunity.findById = () => query(state.opportunity);
@@ -78,7 +79,7 @@ beforeEach(() => {
   Lead.findOne = () => query(state.lead);
   Lead.findById = () => query(state.lead);
   EnterpriseAudit.create = async (docs) => { calls.audit.push(...(Array.isArray(docs) ? docs : [docs])); return docs; };
-  EnterpriseRecord.findOne = () => query(state.unit ?? state.estate);
+  EnterpriseRecord.findOne = (filter) => query(filter?.kind === 'contract' ? state.contract : state.unit ?? state.estate);
   EnterpriseRecord.find = () => query(state.existingUnits);
   EnterpriseRecord.findOneAndUpdate = (filter, update) => { calls.claim = { filter, update }; return query(state.claim); };
   EnterpriseRecord.updateOne = async (filter, update) => { calls.unitUpdates.push({ filter, update }); return { modifiedCount: state.unitModified }; };
@@ -321,6 +322,18 @@ test('a price change needs a different approver and updates the plot only on app
 });
 
 // ---- Enterprise finance -----------------------------------------------------------------------
+test('contract PDFs are limited to managers and administrators', async () => {
+  const path = `/v1/enterprise/${state.contract._id}/document.pdf`;
+  assert.equal((await call('GET', path, 'rep')).status, 403);
+
+  const response = await call('GET', path, 'manager');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /application\/pdf/);
+  assert.match(response.body.toString('latin1'), /^%PDF-1\.4/);
+
+  assert.equal((await call('GET', path, 'admin')).status, 200);
+});
+
 test('invoice creation calculates VAT, withholding tax, a balanced installment schedule and audit data', async () => {
   EnterpriseRecord.create = async (data) => new EnterpriseRecord(data);
   const response = await call('POST', '/v1/enterprise', 'manager', {

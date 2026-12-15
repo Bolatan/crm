@@ -78,7 +78,7 @@ router.get('/summary', managers, async (_req, res) => {
   });
 });
 
-router.get('/:id/document.pdf', async (req, res) => {
+router.get('/:id/document.pdf', managers, async (req, res) => {
   if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid contract id' });
   const contract = await EnterpriseRecord.findOne({ _id: req.params.id, kind: 'contract' }).lean();
   if (!contract) return res.status(404).json({ error: 'Contract not found' });
