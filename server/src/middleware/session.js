@@ -1,4 +1,8 @@
 import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
+import { connectDB } from '../db.js';
+import { OikSession } from '../oik/models.js';
+import { enabled, roleFor } from '../oik/policy.js';
 
 export const COOKIE_NAME = 'crm_session';
 const MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -27,8 +31,9 @@ export function parseCookies(header = '') {
   return out;
 }
 
-export function issueSession(res, req, user) {
-  const token = jwt.sign({ role: user.role }, secret(), {
+export async function issueSession(res, req, user) {
+  const session = enabled() ? await OikSession.create({user:user._id,version:user.sessionVersion||0,lastSeen:new Date(),expiresAt:new Date(Date.now()+MAX_AGE_SECONDS*1000)}) : null;
+  const token = jwt.sign({ role: user.role, version:user.sessionVersion||0, sid:session?.id }, secret(), {
     subject: String(user._id ?? user.id),
     expiresIn: MAX_AGE_SECONDS,
     algorithm: 'HS256',
@@ -44,7 +49,7 @@ export function issueSession(res, req, user) {
 
 export const clearSession = (res) => res.clearCookie(COOKIE_NAME, { path: '/' });
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const token = parseCookies(req.get('cookie'))[COOKIE_NAME];
   if (!token) return res.status(401).json({ error: 'Authentication required' });
 
@@ -70,8 +75,27 @@ export function requireAuth(req, res, next) {
     }
   }
 
-  req.user = { id: payload.sub, role: payload.role };
-  next();
+  // Preserve the established CRM's session semantics outside the controlled cutover.
+  // A controlled-mode token may never fall back to a legacy route.
+  if(!enabled()){
+    if(payload.sid||!['admin','manager','rep'].includes(payload.role))return res.status(401).json({error:'Sign in again'});
+    req.user={id:payload.sub,role:payload.role};
+    return next();
+  }
+  if(!payload.sid)return res.status(401).json({error:'MFA sign-in required'});
+  try {
+    await connectDB();
+    const user=await User.findOne({_id:payload.sub,active:true}).select('role team clientId sessionVersion mustSetPassword');
+    if(!user||user.mustSetPassword||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
+    if(enabled()){
+      const idle=['admin','finance'].includes(roleFor(user.role))?15:60;
+      const now=new Date();
+      const live=await OikSession.findOneAndUpdate({_id:payload.sid,user:user._id,version:user.sessionVersion||0,expiresAt:{$gt:now},lastSeen:{$gt:new Date(+now-idle*60000)}},{$set:{lastSeen:now}});
+      if(!live)return res.status(401).json({error:'Session expired. Sign in again.'});
+    }
+    req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,team:user.team,clientId:user.clientId,sid:payload.sid};
+    next();
+  }catch(error){next(error);}
 }
 
 export const requireRole =

@@ -2,11 +2,11 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { connectDB } from '../db.js';
-import User, { ROLES } from '../models/User.js';
+import User from '../models/User.js';
 import { requireRole } from '../middleware/session.js';
 
 const router = Router();
-const roleSchema = z.enum(ROLES);
+const roleSchema = z.enum(['admin','manager','rep']);
 const createUser = z.object({
   name: z.string().trim().min(1).max(200),
   email: z.string().trim().email().max(320),
@@ -61,6 +61,7 @@ router.patch('/:id', async (req, res) => {
   if (parsed.data.name !== undefined) target.name = parsed.data.name;
   if (parsed.data.role !== undefined) target.role = parsed.data.role;
   if (parsed.data.active !== undefined) target.active = parsed.data.active;
+  if(parsed.data.active!==undefined||parsed.data.role!==undefined)target.sessionVersion=(target.sessionVersion||0)+1;
   await target.save();
   res.json({ user: target });
 });

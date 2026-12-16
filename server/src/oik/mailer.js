@@ -1,0 +1,82 @@
+import {randomUUID,createHash} from 'node:crypto';
+import {OikMail,OikSignature} from './artifactModels.js';
+import {roleFor} from './policy.js';
+import {normaliseEmail} from '../services/normalize.js';
+import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import User from '../models/User.js';
+import {documentFor} from './documentMail.js';
+import {unpaidSchedule} from './artifacts.js';
+import {internal} from './access.js';
+
+export function smtpConfigured(){
+ return process.env.OIK_SMTP_ENABLED==='true'&&Boolean(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS&&(process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER));
+}
+async function transport(){
+ const port=Number(process.env.SMTP_PORT||587);
+ if(![465,587,2525,25].includes(port))throw Error('Invalid SMTP port');
+ const {default:nodemailer}=await import('nodemailer');
+ return nodemailer.createTransport({host:process.env.SMTP_HOST,port,secure:port===465,requireTLS:port!==465,auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS},connectionTimeout:7000,greetingTimeout:7000,socketTimeout:10000,tls:{rejectUnauthorized:true},disableFileAccess:true,disableUrlAccess:true});
+}
+async function recipient(job){
+ if(job.recipientType==='user'){
+  const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role').lean();
+  if(!user||['agent','buyer'].includes(roleFor(user.role)))return null;
+  if(job.reminder?.type==='complaint'&&!['sales_head','cx'].includes(roleFor(user.role)))return null;
+  if(job.reminder?.type==='signature'&&roleFor(user.role)!=='legal')return null;
+  return normaliseEmail(user.email);
+ }
+ const client=await EnterpriseRecord.findOne({_id:job.recipientId,kind:'client',deletedAt:null}).select('details.email details.consentBasis').lean();
+ return client?.details?.consentBasis?normaliseEmail(client.details.email):null;
+}
+async function reminderStillDue(job,now){
+ if(!job.reminder)return true;
+ if(job.reminder.type==='signature')return Boolean(await OikSignature.exists({_id:job.reminder.signatureId,status:job.reminder.status,expiresAt:{$gt:now}}));
+ let source;try{source=await internal(job.module,job.recordId);}catch(e){if([404,422].includes(e?.status))return false;throw e;}
+ const r=job.reminder,x=source.details;
+ if(r.type==='lease_renewal')return ['active','renewal_due','arrears'].includes(source.status)&&String(x.leaseEnd)===r.leaseEnd;
+ if(r.type==='complaint')return !['resolved','closed'].includes(source.status);
+ if(r.type==='payment'){
+  if(job.module==='payment_plan'){
+   if(source.status!=='active')return false;
+   const sub=await internal('subscription',x.subscriptionId);if(!['reserved','claimed','subscribed','allocated','sold_documented'].includes(sub.status))return false;
+   const due=unpaidSchedule(x.schedule,sub.paidMinor,now);return due?.dueAt===r.dueAt&&due?.index===r.index&&due?.band===r.band;
+  }
+  if(!['active','renewal_due','arrears'].includes(source.status))return false;
+  const due=unpaidSchedule(x.rentSchedule,Math.max(0,source.paidMinor-(x.depositMinor||0)),now);return due?.dueAt===r.dueAt&&due?.index===r.index&&due?.band===r.band;
+ }
+ return true;
+}
+const messageId=job=>'<oik-'+createHash('sha256').update(job.key).digest('hex')+'@'+(process.env.OIK_MAIL_MESSAGE_DOMAIN||'oik-crm.local')+'>';
+export async function drainMail(now=new Date(),limit=8){
+ if(!smtpConfigured())return {configured:false,sent:0,failed:0,skipped:0};
+ const smtp=await transport();let sent=0,failed=0,skipped=0;
+ const start=Date.now();
+ try{
+  for(let i=0;i<limit&&Date.now()-start<25000;i++){
+   const at=new Date(),lockId=randomUUID();
+   const job=await OikMail.findOneAndUpdate({$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}});
+   if(!job)break;
+   const patch=async update=>OikMail.updateOne({_id:job._id,status:'sending',lockId},{$set:update,$unset:{lockedUntil:1,lockId:1}});
+   try{
+    const to=await recipient(job);
+    if(!to||!await reminderStillDue(job,now)){await patch({status:'skipped',lastError:!to?'No eligible registered email address':'Reminder no longer applicable'});skipped++;continue;}
+    const attachments=[];
+    if(['receipt','allocation'].includes(job.kind)){
+     const doc=await documentFor(job.module,job.recordId);
+     if(String(doc.clientId)!==job.recipientId)throw Error('Document owner mismatch');
+     attachments.push({filename:doc.name,content:doc.bytes,contentType:doc.mime});
+    }
+    const info=await smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text:job.text,attachments,messageId:messageId(job)});
+    if(!info.accepted?.length)throw Error('SMTP recipient not accepted');
+    await patch({status:'sent',sentAt:new Date(),messageId:info.messageId||messageId(job),lastError:null});sent++;
+   }catch(e){
+    // SMTP errors can include addresses or credentials; persist only safe error classes.
+    const code=String(e?.code||'DELIVERY_ERROR').replace(/[^A-Z0-9_]/g,'').slice(0,40)||'DELIVERY_ERROR';
+    await patch({status:job.attempts>=6?'failed':'retry',lastError:code,nextAt:new Date(Date.now()+Math.min(24*3600000,Math.pow(2,job.attempts)*60000))});failed++;
+   }
+  }
+  // A final attempt interrupted after acquiring a lease must become visible for review.
+  await OikMail.updateMany({status:'sending',attempts:{$gte:6},lockedUntil:{$lte:new Date()}},{$set:{status:'failed',lastError:'DELIVERY_UNCERTAIN'},$unset:{lockedUntil:1,lockId:1}});
+ }finally{smtp.close();}
+ return {configured:true,sent,failed,skipped};
+}

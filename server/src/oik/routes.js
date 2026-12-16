@@ -1,0 +1,248 @@
+import {Router} from 'express';
+import bcrypt from 'bcryptjs';
+import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import Lead from '../models/Lead.js';
+import User from '../models/User.js';
+import {requireAuth} from '../middleware/session.js';
+import {runInTransaction} from '../services/tx.js';
+import {OikConfig,OikSession,OikAudit,OikNotice,audit} from './models.js';
+import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand} from './policy.js';
+import {FIELDS,ACTIONS} from './fields.js';
+import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
+import {create,transition,validateFields,checkEstate,touchEstate} from './workflow.js';
+import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from './files.js';
+import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
+import {downloadDocument} from './documentMail.js';
+import {OikMail} from './artifactModels.js';
+import {smtpConfigured} from './mailer.js';
+import {invitation,hashToken} from './auth.js';
+
+const router=Router();
+router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
+router.use(requireAuth);
+router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
+const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
+const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:roleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false});
+const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];
+async function rows(req,m,limit=500){
+ if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
+ const filter=await scoped(req,m);
+ const docs=await (m==='lead'?Lead:EnterpriseRecord).find(filter).sort(m==='lead'?{created_at:-1}:{createdAt:-1}).limit(limit).lean();
+ const records=[];
+ for(const doc of docs){
+  if(['estate','property_unit'].includes(m)){
+   const estateId=m==='estate'?String(doc._id):doc.details?.estateId;
+   const clear=estateId?await checkEstate(estateId).catch(()=>false):false;
+   if(role(req)==='agent'){
+    if(!clear)continue;
+    const estate=m==='estate'?doc:await EnterpriseRecord.findById(estateId).lean();
+    if(!['Selling','Letting & Resale'].includes(estate?.details?.lifecycle))continue;
+    if(m==='property_unit'&&await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':String(doc._id),'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}))continue;
+   }
+   const r=serialize(req,m,doc);r.details.titleLocked=!clear;records.push(r);
+  }else records.push(serialize(req,m,doc));
+ }
+ return records;
+}
+router.get('/meta',async(req,res)=>{
+ const p=await permissions(req);
+ const fields=Object.fromEntries(Object.entries(FIELDS).filter(([m])=>p[m]?.scope!=='none'));
+ // Agents do not receive bank details or other modules in their metadata.
+ // Strip bank picklist from accounts without permission to record payments.
+ res.json({role:role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],fileCapabilities:Object.fromEntries(Object.keys(fields).map(m=>[m,fileCapabilities(role(req),m)])),privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
+});
+router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
+router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}res.json({record:serialize(req,m,doc)});});
+router.get('/export/:module',async(req,res)=>{
+ const m=req.params.module;await allowed(req,m,'export');
+ const records=await rows(req,m,10000);await audit(req,'export',m,null,{after:{count:records.length}});
+ res.set('Content-Disposition','attachment; filename="'+m+'.json"').json({records});
+});
+router.post('/records/:module',async(req,res)=>{
+ const m=req.params.module;
+ if(!Object.hasOwn(FIELDS,m))fail(400,'Unsupported record');
+ const doc=await atomic(session=>create(req,m,req.body||{},session));
+ res.status(201).json({record:serialize(req,m,doc)});
+});
+router.patch('/records/:module/:id',async(req,res)=>{
+ const {module:m,id}=req.params;
+ // Locked workflow records have no generic patch endpoint. Changes use transition endpoints.
+ if(!persistent.includes(m))fail(403,'Workflow-controlled records cannot be edited directly');
+ const doc=await atomic(async session=>{
+  const doc=await load(req,m,id,session,'edit');
+  const before=serialize(req,m,doc);
+  const input=req.body?.details||{};
+  if(m==='lead'){
+   const permit=['interest','nextAction','nextActionDate','value','consentBasis','consentDate','consentEvidence'];
+   if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'Lead identity and source cannot be modified here');
+   const d=await validateFields(req,m,input,session,true);
+   if(d.consentBasis||d.consentDate||d.consentEvidence){if(!d.consentBasis||!d.consentDate||!d.consentEvidence)fail(422,'Record the complete lawful basis and evidence');doc.consent_basis=d.consentBasis;doc.consent_date=d.consentDate;doc.consent_text=d.consentEvidence;}
+   doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>['interest','nextAction','nextActionDate'].includes(k)))};if(d.value!==undefined)doc.value=d.value;
+  }else{
+   const permit={
+    estate:['class','lifecycle','location','lga','state','grossArea','netArea','priceBasis','titleRoute','launchDate','layoutReference','accessRoad'],
+    block:['unitCount','sizeBand'],property_unit:['areaSqm','premiumFlags','bedrooms','condition','annualRentMinor','serviceChargeMinor','furnishing','handoverDate'],
+    client:['address','diaspora','consentBasis','consentDate','consentEvidence'],company:['sector'],opportunity:['probability','closeDate'],
+    referral:['contact','agreementReference','commissionBasis'],inspection:['scheduledAt','inspectionType'],ticket:['description'],maintenance:['assignee','costMinor','issue'],privacy_request:['owner','dueAt'],
+   }[m];
+   if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'One or more fields are controlled by workflow');
+   const d=await validateFields(req,m,input,session,true);
+   if(m==='property_unit'&&doc.status!=='available')fail(409,'Non-available units are locked');
+   if(m==='property_unit'&&doc.details.estateId)await touchEstate(doc.details.estateId,session);
+   if(m==='estate'){await touchEstate(id,session);if((d.netArea??doc.details.netArea)>(d.grossArea??doc.details.grossArea))fail(422,'Net area exceeds gross area');if(d.lifecycle)doc.status=d.lifecycle;}
+   if(m==='inspection'&&doc.status!=='booked')fail(409,'Completed inspection is locked');
+   if(m==='client'&&(d.consentBasis||d.consentDate||d.consentEvidence)&&(!d.consentBasis||!d.consentDate||!d.consentEvidence))fail(422,'Record the complete lawful basis and evidence');
+   Object.assign(doc.details,d);doc.markModified('details');doc.updatedBy=req.user.id;
+  }
+  if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'edit',m,id,{before,after:serialize(req,m,doc)},session);return doc;
+ });
+ res.json({record:serialize(req,m,doc)});
+});
+router.post('/records/:module/:id/actions/:action',async(req,res)=>{
+ const {module:m,id,action}=req.params;
+ if(!ACTIONS[m]?.some(a=>a[0]===action))fail(400,'Unknown workflow action');
+ const doc=await atomic(session=>transition(req,m,id,action,req.body?.value,session));
+ res.json({record:serialize(req,m,doc)});
+});
+router.post('/records/:module/:id/archive',async(req,res)=>{
+ const {module:m,id}=req.params;hardRole(req,'admin');await allowed(req,m,'delete');
+ // Financial, legal, ownership and evidence records cannot be archived even by admin.
+ if(!['lead','referral','opportunity','ticket','privacy_request'].includes(m))fail(403,'This record is retained as part of the authoritative history');
+ await atomic(async session=>{
+  const doc=await load(req,m,id,session,'delete');
+  if(m==='lead'&&await EnterpriseRecord.exists({deletedAt:null,$or:[{'details.leadId':id},{linkedLead:id}]}).session(session))fail(409,'Lead is linked to retained records');
+  doc.deletedAt=new Date();if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'archive',m,id,{before:{status:doc.status},after:{deletedAt:doc.deletedAt}},session);
+ });res.json({ok:true});
+});
+router.post('/records/:module/:id/assign',async(req,res)=>{
+ const {module:m,id}=req.params;hardRole(req,'admin','sales_head','telesales_supervisor');
+ if(!['lead','client','inspection','subscription','opportunity','ticket','maintenance'].includes(m))fail(422,'Record cannot be reassigned');
+ const uid=req.body?.userId;if(!idValid(uid))fail(422,'Invalid staff member');
+ const assignee=await User.findOne({_id:uid,active:true}).lean();if(!assignee||['buyer','agent','board'].includes(roleFor(assignee.role)))fail(422,'Select an active staff member');
+ if(role(req)==='telesales_supervisor'&&(!req.user.team||assignee.team!==req.user.team))fail(403,'Assignment must stay within your team');
+ if(ceiling(assignee.role,m).scope==='none')fail(422,'Staff member cannot access this module');
+ await atomic(async session=>{
+  const doc=await load(req,m,id,session,'edit');
+  const old=m==='lead'?doc.owner:doc.details.ownerId;
+  if(m==='lead')doc.owner=uid;else{doc.details.ownerId=uid;doc.markModified('details');}
+  if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
+ });res.json({ok:true});
+});
+router.get('/assignees',async(req,res)=>{
+ hardRole(req,'admin','sales_head','telesales_supervisor');
+ if(role(req)==='telesales_supervisor'&&!req.user.team)return res.json({users:[]});
+ const users=await User.find({active:true,...(role(req)==='telesales_supervisor'?{team:req.user.team}:{})}).select('name role team').lean();
+ res.json({users:users.map(u=>({id:String(u._id),name:u.name,role:roleFor(u.role)}))});
+});
+router.get('/dashboard',async(req,res)=>{
+ await allowed(req,'dashboard');const p=await permissions(req);const result={};
+ for(const m of ['lead','property_unit','subscription','purchase_receipt','tenancy','ticket','marketing_item','maintenance','inspection']){
+  if(p[m].scope==='none')continue;
+  const filter=await scoped(req,m),model=m==='lead'?Lead:EnterpriseRecord;
+  const docs=await model.find(filter).select('status amountMinor paidMinor details.slaDueAt details.priority details.firstResponseAt details.renewalDates details.rentDueAt createdAt created_at source').lean();
+  result[m]={count:docs.length,byStatus:docs.reduce((a,d)=>{a[d.status]=(a[d.status]||0)+1;return a;},{}),weekly:docs.filter(d=>new Date(d.createdAt||d.created_at)>new Date(Date.now()-7*DAY)).length};
+  if(m==='purchase_receipt'&&!['field_sales','agent'].includes(role(req)))result[m].confirmedMinor=docs.filter(d=>d.status==='confirmed').reduce((a,d)=>a+(d.amountMinor||0),0);
+  if(m==='property_unit'&&role(req)==='agent'){const visible=await rows(req,m);result[m]={count:visible.length,byStatus:{available:visible.length},weekly:0};}
+  if(m==='ticket')result[m].overdue=docs.filter(d=>!d.details.firstResponseAt&&new Date(d.details.slaDueAt)<new Date()).length;
+  if(m==='tenancy')result[m].arrears=docs.filter(d=>d.details.rentDueAt&&arrearsBand(d.details.rentDueAt,new Date())&&d.paidMinor<d.amountMinor).length;
+ }
+ const audience=[{userId:req.user.id},{roles:role(req)}];if(role(req)==='buyer'&&req.user.clientId)audience.push({clientId:String(req.user.clientId)});const notices=await OikNotice.find({$or:audience}).sort({createdAt:-1}).limit(50).select('title message module recordId createdAt').lean();
+ res.json({metrics:result,notices});
+});
+router.get('/permissions',async(req,res)=>{
+ hardRole(req,'admin');const config=await OikConfig.findOne({key:'permissions'}).lean();
+ res.json({matrix:Object.fromEntries(Object.keys(ROLES).map(r=>[r,Object.fromEntries(Object.keys(MODULES).map(m=>[m,effective(r,m,config?.value?.[r]?.[m])]))])),ceilings:Object.fromEntries(Object.keys(ROLES).map(r=>[r,Object.fromEntries(Object.keys(MODULES).map(m=>[m,ceiling(r,m)]))]))});
+});
+router.put('/permissions/:role/:module',async(req,res)=>{
+ hardRole(req,'admin');const {role:r,module:m}=req.params;
+ if(!Object.hasOwn(ROLES,r)||r==='admin'||!Object.hasOwn(MODULES,m))fail(422,'Invalid role or module');
+ const p=req.body;if(!['none','own','team','all'].includes(p?.scope)||['create','edit','delete','export','approve'].some(k=>typeof p[k]!=='boolean'))fail(422,'Invalid permission cell');
+ const cell=effective(r,m,p);
+ await atomic(async session=>{
+  await OikConfig.updateOne({key:'permissions'},{$set:{['value.'+r+'.'+m]:cell}},{upsert:true,session});
+  await audit(req,'permission_changed','permissions',null,{after:{role:r,module:m,cell}},session);
+ });res.json({cell});
+});
+router.get('/users',async(req,res)=>{
+ hardRole(req,'admin');res.json({users:(await User.find().sort({name:1})).map(safeUser)});
+});
+router.post('/users',async(req,res)=>{
+ hardRole(req,'admin');const {name,email,role:r,team,clientId}=req.body||{};
+ if(typeof name!=='string'||!name.trim()||name.length>200||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||!Object.hasOwn(ROLES,r)||r==='admin')fail(422,'Enter a named user, valid email and non-admin role');
+ if(r==='buyer'){await internal('client',clientId);}
+ const token=invitation(),passwordHash=await bcrypt.hash(invitation(),12);
+ const user=await atomic(async session=>{
+  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:typeof team==='string'?team.slice(0,100):'',clientId:r==='buyer'?clientId:null,passwordHash,mustSetPassword:true,inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
+  await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
+ });
+ res.status(201).json({user:safeUser(user),inviteToken:token});
+});
+router.patch('/users/:id',async(req,res)=>{
+ hardRole(req,'admin');const {id}=req.params;if(!idValid(id)||id===req.user.id)fail(422,'You cannot change your own account here');
+ const p=req.body||{};if(Object.keys(p).some(k=>!['role','team','active','clientId','resetPassword'].includes(k)))fail(422,'Unknown user setting');
+ if(p.role!==undefined&&(!Object.hasOwn(ROLES,p.role)||p.role==='admin'))fail(422,'Invalid role');
+ if(p.active!==undefined&&typeof p.active!=='boolean')fail(422,'Invalid active state');
+ const token=p.resetPassword===true?invitation():null;
+ const user=await atomic(async session=>{
+  const u=await User.findById(id).session(session);if(!u||u.role==='admin')fail(403,'Administrator accounts must be managed by the secure deployment procedure');
+  const before=safeUser(u);if(p.role)u.role=p.role;if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
+  if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
+  if(token){u.mustSetPassword=true;u.inviteHash=hashToken(token);u.inviteExpiresAt=new Date(Date.now()+DAY);}
+  u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,'user_changed','users',id,{before,after:safeUser(u)},session);return u;
+ });res.json({user:safeUser(user),...(token?{inviteToken:token}:{})});
+});
+router.get('/migration',async(req,res)=>{
+ hardRole(req,'admin');
+ const [estates,units,missingConsent,legacySales,legacyReceipts,legacyRentals]=await Promise.all([
+ EnterpriseRecord.find({kind:'estate',deletedAt:null}).select('title details.code details.lifecycle').lean(),
+ EnterpriseRecord.find({kind:'property_unit',deletedAt:null}).select('title status details.estateName details.estateId details.unitNumber').lean(),
+ Lead.countDocuments({deletedAt:null,$or:[{consent_basis:{$exists:false}},{consent_date:{$exists:false}}]}),
+ (await import('../models/Sale.js')).default.countDocuments(),EnterpriseRecord.countDocuments({kind:'receipt'}),EnterpriseRecord.countDocuments({kind:'rental'})]);
+ res.json({estates:estates.map(x=>({id:String(x._id),title:x.title,code:x.details?.code,lifecycle:x.details?.lifecycle})),unlinkedUnits:units.filter(x=>!x.details?.estateId).map(x=>({id:String(x._id),title:x.title,estateName:x.details?.estateName,status:x.status,reference:x.details?.unitNumber})),missingConsent,legacySales,legacyReceipts,legacyRentals,totalUnits:units.length});
+});
+router.post('/migration/link-unit',async(req,res)=>{
+ hardRole(req,'admin');const {unitId,estateId}=req.body||{};
+ await atomic(async session=>{
+  const unit=await internal('property_unit',unitId,session),estate=await touchEstate(estateId,session);
+  if(unit.details.estateId)fail(409,'Unit already linked to an estate');
+  if(!estate.details.code)fail(422,'Configure estate code before linking its inventory');
+  const before={estateName:unit.details.estateName,unitNumber:unit.details.unitNumber};
+  Object.assign(unit.details,{estateId:estate.id,estateName:estate.title,unitNumber:String(unit.details.unitNumber||'').toUpperCase()});
+  if(!unit.details.unitNumber)fail(422,'Unit reference must first be reconciled to registered layout');
+  unit.markModified('details');await unit.save({session});await audit(req,'migration_link','property_unit',unit.id,{before,after:{estateId:estate.id}},session);
+ });res.json({ok:true});
+});
+router.post('/migration/estate-code',async(req,res)=>{
+ hardRole(req,'admin');const {estateId,code}=req.body||{};
+ if(typeof code!=='string'||!/^[-A-Za-z0-9_]{1,40}$/.test(code))fail(422,'Enter a valid estate code');
+ await atomic(async session=>{const doc=await touchEstate(estateId,session);if(doc.details.code)fail(409,'Estate already has a code');doc.details.code=code.toUpperCase();doc.markModified('details');await doc.save({session});await audit(req,'migration_estate_code','estate',doc.id,{after:{code:doc.details.code}},session);});res.json({ok:true});
+});
+router.get('/audit',async(req,res)=>{
+ await allowed(req,'audit');const events=await OikAudit.find().sort({createdAt:-1}).limit(500).select('-__v').lean();res.json({events});
+});
+router.get('/records/:module/:id/files',async(req,res)=>res.json({files:await listFiles(req,req.params.module,req.params.id)}));
+router.post('/records/:module/:id/files',async(req,res)=>res.status(201).json({file:await atomic(session=>uploadFile(req,req.params.module,req.params.id,req.body,session))}));
+router.get('/records/:module/:id/files/:fileId/download',async(req,res)=>{const {file,bytes}=await downloadFile(req,req.params.module,req.params.id,req.params.fileId);sendAttachment(res,file,bytes);});
+router.get('/records/:module/:id/signatures',async(req,res)=>res.json({signatures:await listSignatures(req,req.params.module,req.params.id)}));
+router.post('/records/:module/:id/signatures',async(req,res)=>res.status(201).json({signature:await atomic(session=>requestSignature(req,req.params.module,req.params.id,req.body,session))}));
+router.post('/records/:module/:id/signatures/:sigId/sign',async(req,res)=>res.json({signature:await signAgreement(req,req.params.module,req.params.id,req.params.sigId,req.body,atomic)}));
+router.post('/records/:module/:id/signatures/:sigId/cancel',async(req,res)=>res.json({signature:await atomic(session=>cancelSignature(req,req.params.module,req.params.id,req.params.sigId,session))}));
+router.get('/records/:module/:id/signatures/:sigId/document',async(req,res)=>{const {file,bytes}=await signingDocument(req,req.params.module,req.params.id,req.params.sigId);sendAttachment(res,file,bytes);});
+router.get('/records/:module/:id/signatures/:sigId/certificate',async(req,res)=>{const bytes=await signingCertificate(req,req.params.module,req.params.id,req.params.sigId);sendAttachment(res,{name:'signing-certificate-'+req.params.sigId+'.pdf',mime:'application/pdf'},bytes);});
+router.get('/records/:module/:id/pdf',async(req,res)=>{const pdf=await downloadDocument(req,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);});
+router.get('/mail',async(req,res)=>{
+ hardRole(req,'admin');const jobs=await OikMail.find().select('kind module recordId status attempts nextAt lastError sentAt createdAt').sort({createdAt:-1}).limit(200).lean();
+ res.json({configured:smtpConfigured(),jobs});
+});
+router.post('/mail/:id/retry',async(req,res)=>{
+ hardRole(req,'admin');if(!idValid(req.params.id))fail(400,'Invalid notification ID');
+ await atomic(async session=>{const job=await OikMail.findOneAndUpdate({_id:req.params.id,status:{$in:['failed','skipped']}},{$set:{status:'pending',attempts:0,nextAt:new Date(),lastError:null}},{session,new:true});if(!job)fail(409,'Only failed or skipped notifications may be retried');await audit(req,'notification_retry','mail',job.id,{},session);});
+ res.json({ok:true});
+});
+// Audit rejected actions, including read/URL authorization failures. Unexpected faults remain faults.
+router.use(async(err,req,res,next)=>{
+ if(err?.code===11000)err=Object.assign(new Error('A record with this unique reference already exists'),{status:409});
+ if(err?.status&&err.status<500){try{await audit(req,req.method,req.params?.module||req.path.slice(0,100),req.params?.id,{result:'blocked',reason:err.message});}catch(auditError){return next(auditError);}return res.status(err.status).json({error:err.message});}
+ next(err);
+});
+export default router;

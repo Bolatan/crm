@@ -31,6 +31,13 @@ import portalRouter from './routes/portal.js';
 import portalAccessRouter from './routes/portalAccess.js';
 import { restoreBackendUrl } from './middleware/vercelPath.js';
 import { requireAuth } from './middleware/session.js';
+import { requireCronSecret } from './middleware/auth.js';
+import { enabled } from './oik/policy.js';
+import { drainMail } from './oik/mailer.js';
+import { runBlueprintJobs } from './oik/jobs.js';
+import { connectDB } from './db.js';
+import oikRouter from './oik/routes.js';
+import oikPublic from './oik/public.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -42,6 +49,25 @@ app.use(express.json({ limit: '4mb', verify: (req, _res, buf) => { req.rawBody =
 app.get('/health', (_req, res) => res.json({ ok: true }));
 const at = (path) => [`/backend${path}`, path];
 const publicCors = cors({ origin: '*' });
+// In controlled mode no old endpoint (including integrations and jobs) may bypass a gate.
+app.get(at('/jobs/daily-erp-operations'), (req,res,next)=>{
+ if(!enabled())return next('route');return requireCronSecret(req,res,next);
+},async(req,res,next)=>{
+ if(!enabled())return next('route');await connectDB();res.json(await runBlueprintJobs());
+});
+app.get(at('/jobs/oik-email'), (req,res,next)=>{
+ if(!enabled())return res.status(404).json({error:'Not enabled'});return requireCronSecret(req,res,next);
+},async(req,res)=>{await connectDB();res.json(await drainMail());});
+app.use((req,res,next)=>{
+ if(!enabled())return next();
+ const path=req.path.replace(/^\/backend(?=\/)/,'');
+ if(/^\/v1\/(auth|oik)(\/|$)/.test(path))return next();
+ if(/^\/jobs\//.test(path))return res.json({disabled:true,reason:'Legacy job disabled in OiK controlled mode'});
+ return res.status(403).json({error:'Use the controlled OiK workspace at /oik'});
+});
+app.use(at('/v1/oik/public'),oikPublic);
+app.use(at('/v1/oik'),oikRouter);
+
 app.use(at('/embed'), publicCors, (_req, res, next) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   next();

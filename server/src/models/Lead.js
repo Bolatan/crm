@@ -68,6 +68,10 @@ const schema = new Schema(
     submission_time: { type: Date, default: null },
 
     // Consent, duplicate management and normalized identity.
+    consent_basis: {type:String, enum:['consent','contract','legal_obligation','legitimate_interest','vital_interest','public_interest']},
+    consent_date: Date,
+    deletedAt: {type:Date,default:null},
+    referralAgent: {type:Schema.Types.ObjectId,ref:'User'},
     consent_marketing: { type: Boolean, default: false },
     consent_email: { type: Boolean, default: false },
     consent_sms: { type: Boolean, default: false },

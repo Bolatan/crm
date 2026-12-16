@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const { Schema } = mongoose;
-export const ROLES = ['admin', 'manager', 'rep'];
+export const ROLES = ['admin', 'manager', 'rep', 'board', 'sales_head', 'telesales_supervisor', 'telesales', 'field_sales', 'finance', 'legal', 'cx', 'facility', 'compliance', 'agent', 'buyer'];
 const savedViewSchema = new Schema({
   name: { type: String, required: true, maxlength: 80 },
   filters: { type: Schema.Types.Mixed, default: {} },
@@ -12,6 +12,18 @@ const schema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ROLES, default: 'rep' },
+  team: {type:String,trim:true,default:''},
+  clientId: {type:Schema.Types.ObjectId,ref:'EnterpriseRecord',default:null},
+  sessionVersion: {type:Number,default:0},
+  mfaSecret: {type:String,select:false},
+  mfaPending: {type:String,select:false},
+  mfaLastStep: {type:Number,default:-1,select:false},
+  loginFailures: {type:Number,default:0,select:false},
+  loginLockedUntil: {type:Date,select:false},
+  inviteHash: {type:String,select:false},
+  inviteExpiresAt: {type:Date,select:false},
+  mustSetPassword: {type:Boolean,default:false},
+  passwordHistory: {type:[String],select:false,default:[]},
   active: { type: Boolean, default: true },
   territories: [{ type: String, trim: true }],
   languages: [{ type: String, lowercase: true, trim: true }],
@@ -27,7 +39,7 @@ schema.set('toJSON', {
     ret.id = ret._id.toString();
     delete ret._id;
     delete ret.__v;
-    delete ret.passwordHash;
+    for(const key of ['passwordHash','mfaSecret','mfaPending','mfaLastStep','loginFailures','loginLockedUntil','inviteHash','inviteExpiresAt','passwordHistory'])delete ret[key];
     return ret;
   },
 });

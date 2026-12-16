@@ -1,0 +1,84 @@
+// Blueprint role ceilings are deliberately enforced independently of administrator configuration.
+export const enabled = () => process.env.OIK_BLUEPRINT_MODE === 'true';
+export const ROLES = {
+ admin:'System Administrator', board:'Executive / Board', sales_head:'Head of Sales & Marketing',
+ telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer',
+ finance:'Finance Officer', legal:'Legal & Documentation', cx:'Client Experience Officer',
+ facility:'Property / Facility Manager', compliance:'Compliance Officer', agent:'External Agent',
+ buyer:'Client Portal',
+};
+export const roleFor = role => ({manager:'sales_head',rep:'telesales'}[role] || role);
+export const MODULES = {
+ estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', due_diligence:'Due Diligence',
+ title_document:'Title Documents', lead:'Leads', client:'Clients', company:'Company Accounts', opportunity:'Sales Pipeline',
+ referral:'Referral Partners', inspection:'Inspections', subscription:'Subscriptions & Allocations',
+ payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
+ client_document:'Client Documents', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
+ maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals',
+ privacy_request:'Privacy & Compliance Requests', dashboard:'Dashboard', reports:'Reports', users:'Users',
+ permissions:'Roles & Permissions', audit:'Audit Trail', migration:'Migration Readiness'
+};
+const none = () => ({scope:'none',create:false,edit:false,delete:false,export:false,approve:false});
+const grant = (scope='all', actions='') => ({...none(),scope,...Object.fromEntries(actions.split(' ').filter(Boolean).map(a=>[a,true]))});
+const groups = {
+ sales:['lead','client','company','opportunity','inspection','subscription','referral','resale'],
+ inventory:['estate','block','property_unit'],
+ money:['purchase_receipt','payment_plan','subscription','allocation','tenancy'],
+ titles:['due_diligence','title_document','client_document','allocation'],
+ letting:['tenancy','maintenance','inspection','client','property_unit','estate','purchase_receipt'],
+ service:['ticket','privacy_request','client','subscription','tenancy','client_document'],
+};
+export function ceiling(role,module){
+ role=roleFor(role);
+ if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
+ if(role==='admin')return grant('all','create edit delete export approve');
+ if(['users','permissions','migration'].includes(module))return none();
+ if(role==='board')return ['audit','privacy_request'].includes(module)?none():grant('all','export');
+ if(role==='agent')return ['lead','property_unit','estate','dashboard'].includes(module)?grant(module==='lead'?'own':'all',module==='lead'?'create':''):none();
+ if(role==='buyer')return ['subscription','allocation','purchase_receipt','payment_plan','client_document','tenancy','property_unit','dashboard'].includes(module)?grant('own'):none();
+ if(module==='dashboard'||module==='reports')return grant(role==='telesales'||role==='field_sales'?'own':role==='telesales_supervisor'?'team':'all',role==='finance'?'export':'');
+ if(role==='sales_head'){
+  if(groups.inventory.includes(module)||module==='purchase_receipt'||module==='payment_plan'||groups.titles.includes(module))return grant('all',module==='allocation'?'create approve':'');
+  if(groups.sales.includes(module)||module==='marketing_item')return grant('all','create edit');
+ }
+ if(role==='telesales_supervisor'||role==='telesales'||role==='field_sales'){
+  const scope=role==='telesales_supervisor'?'team':'own';
+  if(groups.inventory.includes(module))return grant('all');
+  if(groups.sales.includes(module)&&module!=='referral')return grant(scope,'create edit');
+  if(role!=='field_sales'&&['purchase_receipt','payment_plan'].includes(module))return grant(scope,'create edit');
+  if(module==='marketing_item')return grant(scope,'create edit');
+ }
+ if(role==='finance'&&groups.money.includes(module))return grant('all',module==='purchase_receipt'?'approve export':module==='payment_plan'?'create edit export':'export');
+ if(role==='finance'&&['client','property_unit','estate'].includes(module))return grant('all');
+ if(role==='legal'){
+  if(groups.titles.includes(module))return grant('all','create approve');
+  if(['client','subscription','property_unit','estate','resale','tenancy'].includes(module))return grant('all',['client','resale'].includes(module)?'approve':'');
+ }
+ if(role==='cx'&&groups.service.includes(module))return grant('all',['ticket','privacy_request'].includes(module)?'create edit':'');
+ if(role==='facility'&&groups.letting.includes(module))return grant('all',['tenancy','maintenance','inspection','purchase_receipt'].includes(module)?'create edit':'');
+ if(role==='facility'&&module==='lead')return grant('all');
+ if(role==='compliance'){
+  if(module==='marketing_item')return grant('all','approve');
+  if(['audit','lead','client','estate','due_diligence','subscription','purchase_receipt','privacy_request'].includes(module))return grant('all',module==='privacy_request'?'create edit':'');
+ }
+ return none();
+}
+const rank={none:0,own:1,team:2,all:3};
+export function effective(role,module,override){
+ const cap=ceiling(role,module);
+ if(!override||roleFor(role)==='admin')return cap;
+ const scope=rank[override.scope]<=rank[cap.scope]?override.scope:cap.scope;
+ return {...cap,scope,...Object.fromEntries(['create','edit','delete','export','approve'].map(a=>[a,scope!=='none'&&cap[a]&&override[a]===true]))};
+}
+export const CHECKS=['registered_survey','surveyor_general_charting','government_acquisition','community_consent','legal_opinion','gazette_excision'];
+export const CONSENT=['consent','contract','legal_obligation','legitimate_interest','vital_interest','public_interest'];
+export function estateClear(checks){
+ return CHECKS.every(type=>{
+  const current=checks.find(c=>c.details.checkType===type);
+  return current&&['CLEAR','N/A'].includes(current.details.result)&&current.details.evidence&&current.details.verifiedAt;
+ });
+}
+export const DAY=86400000;
+export const expiresOn=now=>new Date(+now+14*DAY);
+export const renewalDates=end=>[90,60,30].map(days=>({days,dueAt:new Date(+new Date(end)-days*DAY)}));
+export const arrearsBand=(due,now)=>[30,14,7].find(d=>+now-+new Date(due)>=d*DAY)||0;

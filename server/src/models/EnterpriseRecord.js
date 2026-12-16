@@ -14,9 +14,13 @@ export const ENTERPRISE_KINDS = [
   'procurement',
   'employee',
   'rental',
+  'block', 'due_diligence', 'title_document', 'client', 'company', 'oik_opportunity', 'referral', 'inspection',
+  'subscription', 'payment_plan', 'purchase_receipt', 'allocation', 'client_document', 'resale', 'tenancy',
+  'maintenance', 'ticket', 'marketing_item', 'privacy_request',
 ];
 
 const schema = new mongoose.Schema({
+  deletedAt: { type: Date, default: null },
   kind: { type: String, enum: ENTERPRISE_KINDS, required: true, index: true },
   title: { type: String, required: true, trim: true, maxlength: 200 },
   status: { type: String, required: true, trim: true, maxlength: 40 },
@@ -45,6 +49,14 @@ schema.index({ 'details.reference': 1 }, {
   partialFilterExpression: { 'details.reference': { $type: 'string' } },
 });
 
+// Identity uniqueness applies to all client records, including archived ones.
+schema.index({'details.email':1},{unique:true,partialFilterExpression:{kind:'client','details.email':{$type:'string'}}});
+schema.index({'details.phone':1},{unique:true,partialFilterExpression:{kind:'client','details.phone':{$type:'string'}}});
+schema.index({'details.code':1},{unique:true,partialFilterExpression:{kind:'estate','details.code':{$type:'string'}}});
+schema.index({'details.estateId':1,'details.unitNumber':1},{unique:true,partialFilterExpression:{kind:'property_unit','details.estateId':{$type:'string'},'details.unitNumber':{$type:'string'}}});
+
+schema.index({'details.bankAccountId':1,'details.bankReference':1},{unique:true,partialFilterExpression:{kind:'purchase_receipt','details.bankAccountId':{$type:'string'},'details.bankReference':{$type:'string'}}});
+schema.index({'details.leadId':1},{unique:true,partialFilterExpression:{kind:'client','details.leadId':{$type:'string'}}});
 schema.set('toJSON', {
   transform: (_doc, ret) => {
     ret.id = String(ret._id);

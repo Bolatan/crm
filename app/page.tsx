@@ -345,6 +345,7 @@ function LeadDetailDialog({ lead, onClose }: { lead: Lead | null; onClose: () =>
 }
 
 export default function Dashboard() {
+  useEffect(()=>{fetch('/backend/v1/auth/me',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(d=>{if(d?.oikMode)window.location.replace('/oik');}).catch(()=>{});},[]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
