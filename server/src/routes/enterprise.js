@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { connectDB } from '../db.js';
 import EnterpriseRecord, { ENTERPRISE_KINDS } from '../models/EnterpriseRecord.js';
 import EnterpriseAudit from '../models/EnterpriseAudit.js';
+import Sale from '../models/Sale.js';
+import { enterpriseEditProblem, prepareEnterpriseEdit, applyEnterpriseEdit } from '../services/enterpriseEdit.js';
 import Lead from '../models/Lead.js';
 import { Opportunity } from '../models/Opportunity.js';
 import User from '../models/User.js';
@@ -90,7 +92,7 @@ router.get('/', async (req, res) => {
   if (req.query.status) filter.status = String(req.query.status).slice(0, 40);
   if (kind === 'receipt' && req.query.reconciliationStatus === 'pending') filter['details.reconciliationStatus'] = { $ne: 'reconciled' };
   const records = await EnterpriseRecord.find(filter).sort({ updatedAt: -1 }).limit(500).lean();
-  res.json({ records: records.map((record) => ({ ...record, id: String(record._id), _id: undefined, __v: undefined })) });
+  res.json({ records: records.map((record) => ({ ...record, id: String(record._id), _id: undefined, __v: undefined, editable: !enterpriseEditProblem(record, req.user.role) })) });
 });
 
 router.post('/', managers, async (req, res) => {
@@ -166,6 +168,73 @@ router.post('/', managers, async (req, res) => {
   await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'created', actor: req.user.id });
   if (record.kind === 'property_unit') await queuePropertySync(record._id, 'created');
   res.status(201).json({ record });
+});
+
+// Full form edit for the current editable fields only. Workflow status, payment balances,
+// existing CRM links and price-change approvals cannot be changed through this endpoint.
+router.patch('/:id', managers, async (req, res) => {
+  if (!isId(req.params.id)) return res.status(400).json({ error: 'Invalid record id' });
+  const parsed = z.object({
+    title: common.title,
+    details: z.record(z.string(), z.unknown()),
+    updatedAt: z.string().datetime({ offset: true }),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid edit request', details: parsed.error.issues });
+  let updated;
+  try {
+    await runInTransaction(async (session) => {
+      const record = await EnterpriseRecord.findOne({ _id: req.params.id, deletedAt: null }).session(session);
+      if (!record) throw new DomainError(404, 'Record not found');
+      if (adminOnly.has(record.kind) && req.user.role !== 'admin') throw new DomainError(403, 'Administrator access is required');
+      const problem = enterpriseEditProblem(record, req.user.role);
+      if (problem) throw new DomainError(409, problem);
+      if (!record.updatedAt || +record.updatedAt !== +new Date(parsed.data.updatedAt)) throw new DomainError(409, 'This record changed after you opened it. Cancel, refresh and try again.');
+
+      const candidate = prepareEnterpriseEdit(record, parsed.data.details);
+      const validated = detailSchemas[record.kind].safeParse(candidate);
+      if (!validated.success) throw new DomainError(422, 'Invalid record details', { details: validated.error.issues });
+      const next = applyEnterpriseEdit(record, validated.data);
+
+      if (record.kind === 'legal_document' || record.kind === 'rental') {
+        if (!await EnterpriseRecord.exists({ _id: next.details.propertyUnitId, kind: 'property_unit', deletedAt: null }).session(session)) throw new DomainError(404, 'Linked property unit not found');
+      }
+      if (record.kind === 'commission' && !await User.exists({ _id: next.details.agentId }).session(session)) throw new DomainError(404, 'Commission agent not found');
+      if (record.kind === 'estate' && parsed.data.title !== record.title) {
+        if (await EnterpriseRecord.exists({ 'details.estateName': record.title, deletedAt: null }).session(session)) throw new DomainError(409, 'This estate name is used by other records and cannot be changed here.');
+      }
+      if (record.kind === 'property_unit') {
+        const keyChanged = ['estateName', 'unitNumber', 'assetType', 'areaSqm'].some(key => next.details[key] !== record.details[key]);
+        if (await Sale.exists({ unit: record._id, status: 'active' }).session(session)) throw new DomainError(409, 'This unit is associated with an active sale.');
+        if (keyChanged && (await Sale.exists({ unit: record._id }).session(session) ||
+          await EnterpriseRecord.exists({ 'details.propertyUnitId': { $in: [String(record._id), record._id] }, deletedAt: null }).session(session))) {
+          throw new DomainError(409, 'Plot identity or size cannot be changed once related sales, legal, contract or rental records exist.');
+        }
+      }
+
+      const before = { title: record.title, amountMinor: record.amountMinor, details: record.details };
+      const changes = { title: parsed.data.title, ...next, updatedBy: req.user.id };
+      updated = await EnterpriseRecord.findOneAndUpdate(
+        { _id: record._id, kind: record.kind, status: record.status, paidMinor: record.paidMinor || 0, deletedAt: null, updatedAt: new Date(parsed.data.updatedAt) },
+        { $set: changes },
+        { new: true, runValidators: true, session },
+      );
+      if (!updated) throw new DomainError(409, 'This record changed after you opened it. Cancel, refresh and try again.');
+      await EnterpriseAudit.create([{
+        recordId: record._id, kind: record.kind, action: 'updated', actor: req.user.id,
+        statusFrom: record.status, statusTo: record.status, amountMinor: next.amountMinor,
+        before, after: { title: updated.title, amountMinor: updated.amountMinor, details: updated.details },
+      }], { session });
+    });
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'Another record already has that reference or unit number.' });
+    throw error;
+  }
+  if (updated.kind === 'property_unit') {
+    // Queue the existing website synchronization after the edit has committed.
+    try { await queuePropertySync(updated._id, 'updated', { deliver: false }); }
+    catch (error) { console.error('Could not queue property update', error?.code || error?.name); return res.json({ record: updated, warning: 'Record saved. Website synchronization could not be queued; retry from the inventory sync workflow.' }); }
+  }
+  res.json({ record: updated });
 });
 
 router.post('/:id/reserve', requireRole('admin', 'manager', 'rep'), async (req, res) => {
@@ -529,13 +598,16 @@ router.patch('/:id/status', managers, async (req, res) => {
     return res.json({ record: issued });
   }
   const previousStatus = record.status;
-  record.status = parsed.data.status;
   const detailStatusField = { contract: 'status', commission: 'payoutStatus', legal_document: 'verificationStatus', procurement: 'approvalStatus', agro_investment: 'payoutStatus', rental: 'rentStatus' }[record.kind];
-  if (detailStatusField) record.details = { ...record.details, [detailStatusField]: parsed.data.status };
-  record.updatedBy = req.user.id;
-  await record.save();
-  await EnterpriseAudit.create({ recordId: record._id, kind: record.kind, action: 'status_changed', actor: req.user.id, statusFrom: previousStatus, statusTo: record.status });
-  res.json({ record });
+  // Do not overwrite the details from a concurrently saved record edit.
+  const updated = await EnterpriseRecord.findOneAndUpdate(
+    { _id: record._id, status: previousStatus, updatedAt: record.updatedAt },
+    { $set: { status: parsed.data.status, updatedBy: req.user.id, ...(detailStatusField ? { [`details.${detailStatusField}`]: parsed.data.status } : {}) } },
+    { new: true, runValidators: true },
+  );
+  if (!updated) return res.status(409).json({ error: 'This record changed. Refresh and try again.' });
+  await EnterpriseAudit.create({ recordId: updated._id, kind: updated.kind, action: 'status_changed', actor: req.user.id, statusFrom: previousStatus, statusTo: updated.status });
+  res.json({ record: updated });
 });
 
 router.get('/audit/recent', managers, async (req, res) => {
