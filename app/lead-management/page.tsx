@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity, AlertTriangle, ArrowLeft, Bell, Check, ChevronDown, CircleDollarSign,
-  Download, Filter, GitMerge, Loader2, RefreshCw, Search, Settings2, Sparkles,
+  Download, Filter, GitMerge, Loader2, Maximize2, Minimize2, RefreshCw, Search, Settings2, Sparkles,
   Tag, Target, UserCheck, Users, X, Zap,
 } from 'lucide-react';
 import { apiFetch, signOut } from '@/lib/api';
@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 
@@ -64,6 +64,7 @@ export default function LeadManagementPage() {
   const [tab, setTab] = useState<'leads' | 'duplicates' | 'sla' | 'notifications' | 'routing'>('leads');
   const [selected, setSelected] = useState<string[]>([]);
   const [detail, setDetail] = useState<Lead | null>(null);
+  const [detailMaximized, setDetailMaximized] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -155,6 +156,7 @@ export default function LeadManagementPage() {
   };
 
   const openDetail = async (lead: Lead) => {
+    setDetailMaximized(false);
     setDetail(lead); setLoadingDetail(true); setActivities([]); setLeadTasks([]);
     setTaskTitle(''); setTaskDescription(''); setTaskDueAt(''); setTaskAssignee('');
     try {
@@ -452,23 +454,39 @@ export default function LeadManagementPage() {
         <DialogContent className="sm:max-w-md"><DialogHeader><DialogTitle>Save current filters</DialogTitle></DialogHeader><div className="space-y-3"><Input placeholder="View name, e.g. High-value Lagos leads" value={viewName} onChange={(e) => setViewName(e.target.value)} /><Button onClick={saveView} disabled={!viewName.trim() || busy}>Save view</Button></div></DialogContent>
       </Dialog>
 
-      <Dialog open={!!detail} onOpenChange={(open) => !open && setDetail(null)}>
-        <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-3xl">
+      <Dialog open={!!detail} onOpenChange={(open) => { if (!open) { setDetail(null); setDetailMaximized(false); } }}>
+        <DialogContent className={`flex w-[98vw] flex-col gap-4 overflow-hidden p-4 sm:p-6 ${detailMaximized ? 'h-[96dvh] max-h-[96dvh] max-w-none sm:max-w-none' : 'max-h-[88dvh] sm:max-w-3xl'}`}>
           {detail && <>
-            <DialogHeader><DialogTitle className="flex flex-wrap items-center gap-2">{detail.name}<StatusPill status={detail.status} />{detail.is_duplicate && <Badge variant="destructive">Possible duplicate</Badge>}</DialogTitle></DialogHeader>
-            <div className="grid gap-4 md:grid-cols-[1fr_280px]">
-              <div className="space-y-4">
+            <DialogHeader className="shrink-0 pr-16 text-left">
+              <DialogTitle className="flex flex-wrap items-center gap-2 break-words">
+                <span className="min-w-0 break-words">{detail.name}</span><StatusPill status={detail.status} />{detail.is_duplicate && <Badge variant="destructive">Possible duplicate</Badge>}
+              </DialogTitle>
+              <DialogDescription className="sr-only">Manage lead details, tasks, activity, status, and assignment.</DialogDescription>
+            </DialogHeader>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="absolute right-10 top-2.5 h-8 w-8"
+              aria-label={detailMaximized ? 'Restore manage lead dialog' : 'Maximise manage lead dialog'}
+              title={detailMaximized ? 'Restore size' : 'Maximise'}
+              onClick={() => setDetailMaximized((maximized) => !maximized)}
+            >
+              {detailMaximized ? <Minimize2 className="h-4 w-4" aria-hidden="true" /> : <Maximize2 className="h-4 w-4" aria-hidden="true" />}
+            </Button>
+            <div className={`grid min-h-0 min-w-0 flex-1 content-start items-start gap-4 overflow-y-auto overscroll-contain pr-1 md:grid-cols-[minmax(0,1fr)_280px] ${detailMaximized ? 'xl:grid-cols-[minmax(0,1fr)_320px]' : ''}`}>
+              <div className="min-w-0 space-y-4">
                 <div className="grid grid-cols-2 gap-3 rounded-lg border bg-slate-50 p-3 text-sm">
                   {[['Email',detail.email],['Phone',detail.phone],['Company',detail.company],['Country',detail.country],['Territory',detail.territory],['Language',detail.language],['Source',detail.source],['Campaign',detail.campaign],['Created',dateLabel(detail.created_at)],['SLA due',dateLabel(detail.sla_due_at)]].map(([k,v]) => <div key={k}><p className="text-xs text-slate-500">{k}</p><p className="break-words font-medium">{v || '—'}</p></div>)}
                 </div>
                 {detail.validation_flags?.length ? <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Validation warnings: {detail.validation_flags.map(label).join(', ')}</div> : null}
-                {detail.notes && <div><h3 className="mb-1 text-sm font-semibold">Notes</h3><p className="whitespace-pre-wrap text-sm text-slate-600">{detail.notes}</p></div>}
+                {detail.notes && <div><h3 className="mb-1 text-sm font-semibold">Notes</h3><p className="whitespace-pre-wrap break-words text-sm text-slate-600">{detail.notes}</p></div>}
                 {detail.tags?.length ? <div className="flex flex-wrap gap-1">{detail.tags.map((t) => <Badge key={t} variant="secondary">{t}</Badge>)}</div> : null}
                 <section aria-label="Lead tasks and reminders" className="rounded-lg border p-3">
                   <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Tasks &amp; reminders</h3><span className="text-xs text-slate-500">{leadTasks.length} task{leadTasks.length === 1 ? '' : 's'}</span></div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="grid gap-1.5"><label htmlFor="lead-task-title" className="text-xs font-medium">Task title</label><Input id="lead-task-title" maxLength={200} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Call back about the property" /></div>
-                    <div className="grid gap-1.5"><label htmlFor="lead-task-due" className="text-xs font-medium">Reminder date (optional)</label><Input id="lead-task-due" type="datetime-local" value={taskDueAt} onChange={(event) => setTaskDueAt(event.target.value)} /></div>
+                    <div className="grid min-w-0 gap-1.5"><label htmlFor="lead-task-title" className="text-xs font-medium">Task title</label><Input id="lead-task-title" maxLength={200} value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Call back about the property" /></div>
+                    <div className="grid min-w-0 gap-1.5"><label htmlFor="lead-task-due" className="text-xs font-medium">Reminder date (optional)</label><Input id="lead-task-due" className="min-w-0" type="datetime-local" value={taskDueAt} onChange={(event) => setTaskDueAt(event.target.value)} /></div>
                     <div className="grid gap-1.5"><label htmlFor="lead-task-description" className="text-xs font-medium">Notes (optional)</label><Textarea id="lead-task-description" rows={2} maxLength={2000} value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} placeholder="Add a short reminder" /></div>
                     <div className="grid content-start gap-1.5"><label htmlFor="lead-task-assignee" className="text-xs font-medium">Assigned to</label><select id="lead-task-assignee" className="h-9 rounded-md border bg-background px-2 text-sm" value={taskAssignee} onChange={(event) => setTaskAssignee(event.target.value)}><option value="">Me</option>{assignees.filter((member) => ['rep', 'manager'].includes(member.role)).map((member) => <option key={idOf(member)} value={idOf(member)}>{member.name}</option>)}</select></div>
                   </div>
@@ -482,7 +500,7 @@ export default function LeadManagementPage() {
                 </section>
                 <div><h3 className="mb-2 flex items-center gap-2 text-sm font-semibold"><Activity className="h-4 w-4" />Activity timeline</h3>{loadingDetail ? <p className="text-sm text-slate-500">Loading activity…</p> : activities.length === 0 ? <p className="text-sm text-slate-500">No activity recorded yet.</p> : <div className="space-y-3 border-l pl-4">{activities.map((a,i) => <div key={a.id || a._id || i} className="relative"><span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-indigo-500" /><p className="text-sm font-medium">{label(a.type)}</p><p className="text-xs text-slate-500">{dateLabel(a.created_at)} · {a.actor?.name || 'System'}</p>{a.details && Object.keys(a.details).length > 0 && <p className="mt-1 break-words text-xs text-slate-500">{JSON.stringify(a.details)}</p>}</div>)}</div>}</div>
               </div>
-              <aside className="space-y-3 rounded-lg border p-3">
+              <aside className="min-w-0 space-y-3 rounded-lg border p-3">
                 <h3 className="text-sm font-semibold">Lead actions</h3>
                 <label className="block text-xs font-medium text-slate-600">Change status</label>
                 <select className="h-9 w-full rounded-md border px-2 text-sm" value={detail.status} onChange={async (e) => {
