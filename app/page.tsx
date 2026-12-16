@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ConversationRecord, Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
 import { apiFetch, signOut } from '@/lib/api';
@@ -56,6 +56,10 @@ import {
   Linkedin,
   Eye,
   Megaphone,
+  Menu,
+  ChevronDown,
+  Wrench,
+  X,
 } from 'lucide-react';
 
 const STATUS_STYLES: Record<LeadStatus, string> = {
@@ -131,8 +135,8 @@ function NewLeadDialog({ onCreated }: { onCreated: () => void }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button>
-          <Plus className="h-4 w-4 mr-1.5" /> Add Prospect
+        <Button aria-label="Add prospect" title="Add prospect" className="min-h-[44px] min-w-[44px] shrink-0 gap-1.5 px-2.5 sm:px-4">
+          <Plus className="h-5 w-5 shrink-0" /><span className="hidden sm:inline">Add Prospect</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
@@ -354,6 +358,51 @@ export default function Dashboard() {
   const [inspecting, setInspecting] = useState<Lead | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openAlertsCount, setOpenAlertsCount] = useState(0);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsButton = useRef<HTMLButtonElement>(null);
+  const toolsGroup = useRef<HTMLDivElement>(null);
+  const mobileMenuButton = useRef<HTMLButtonElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const navigation = [
+    { href: '/lead-management', label: 'Lead management', Icon: UserPlus },
+    { href: '/sales-pipeline', label: 'Sales pipeline', Icon: TrendingUp },
+    { href: '/enterprise', label: 'Operations & finance', Icon: DollarSign },
+    { href: '/accounting', label: 'Accounting', Icon: DollarSign },
+    { href: '/marketing', label: 'Marketing', Icon: Megaphone },
+    { href: '/connectors', label: 'Connectors', Icon: Plug },
+  ];
+  const toolsNavigation = [
+    { href: '/user-management', label: 'Team access', Icon: Users },
+    { href: '/automation', label: 'Automation', Icon: Workflow },
+    { href: '/reports', label: 'Reports', Icon: BarChart3 },
+  ];
+  const closeMobileNav = () => {
+    setMobileNavOpen(false);
+    setToolsOpen(false);
+    mobileMenuButton.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!mobileNavOpen && !toolsOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (!headerRef.current?.contains(event.target)) {
+        setMobileNavOpen(false);
+        setToolsOpen(false);
+      } else if (!toolsGroup.current?.contains(event.target)) {
+        setToolsOpen(false);
+      }
+    };
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const closeOnLayoutChange = () => { setMobileNavOpen(false); setToolsOpen(false); };
+    document.addEventListener('pointerdown', closeOnOutsidePress);
+    desktop.addEventListener('change', closeOnLayoutChange);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePress);
+      desktop.removeEventListener('change', closeOnLayoutChange);
+    };
+  }, [mobileNavOpen, toolsOpen]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -437,86 +486,112 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="border-b bg-white sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-9 w-9 rounded-lg bg-slate-900 flex items-center justify-center shrink-0">
-              <Users className="h-5 w-5 text-white" />
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-30 border-b bg-white shadow-sm"
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          if (toolsOpen) {
+            event.preventDefault();
+            setToolsOpen(false);
+            toolsButton.current?.focus();
+          } else if (mobileNavOpen) {
+            event.preventDefault();
+            closeMobileNav();
+          }
+        }}
+      >
+        <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900">
+              <Users className="h-5 w-5 text-white" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-semibold text-lg leading-tight">OIK Investments</h1>
-              <p className="text-xs text-slate-500 leading-tight">Real Estate Sales CRM</p>
+              <h1 className="truncate text-base font-semibold leading-tight sm:text-lg" title="OIK Investments">OIK Investments</h1>
+              <p className="truncate text-xs leading-tight text-slate-500">Real Estate Sales CRM</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <Link href="/lead-management">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <UserPlus className="h-4 w-4" />
-                <span className="hidden sm:inline">Lead management</span>
-              </Button>
-            </Link>
-            <Link href="/user-management">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <Users className="h-4 w-4" />
-                <span className="hidden sm:inline">Team access</span>
-              </Button>
-            </Link>
-            <Link href="/sales-pipeline">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <TrendingUp className="h-4 w-4" />
-                <span className="hidden sm:inline">Sales pipeline</span>
-              </Button>
-            </Link>
-            <Link href="/enterprise">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <DollarSign className="h-4 w-4" />
-                <span className="hidden sm:inline">Operations &amp; finance</span>
-              </Button>
-            </Link>
-            <Link href="/accounting">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <DollarSign className="h-4 w-4" />
-                <span className="hidden sm:inline">Accounting</span>
-              </Button>
-            </Link>
-            <Link href="/reports">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <BarChart3 className="h-4 w-4" />
-                <span className="hidden sm:inline">Reports</span>
-              </Button>
-            </Link>
-            <Link href="/automation">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <Workflow className="h-4 w-4" />
-                <span className="hidden sm:inline">Automation</span>
-              </Button>
-            </Link>
-            <Link href="/marketing">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <Megaphone className="h-4 w-4" />
-                <span className="hidden sm:inline">Marketing</span>
-              </Button>
-            </Link>
-            <Link href="/connectors">
-              <Button variant="outline" size="sm" className="gap-1.5">
-                <Plug className="h-4 w-4" />
-                <span className="hidden sm:inline">Connectors</span>
-                {openAlertsCount > 0 && (
-                  <Badge className="bg-red-600 text-white text-[10px] px-1.5 py-0">
-                    {openAlertsCount}
-                  </Badge>
-                )}
-              </Button>
-            </Link>
-            <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="outline" size="sm" onClick={load} disabled={loading} aria-label="Refresh records" title="Refresh records" className="hidden min-h-[44px] min-w-[44px] lg:inline-flex">
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             </Button>
             <NewLeadDialog onCreated={load} />
-            <Button variant="outline" size="sm" onClick={signOut} title="Sign out">
-              <LogOut className="h-4 w-4" />
+            <Button variant="outline" size="sm" onClick={signOut} aria-label="Sign out" title="Sign out" className="hidden min-h-[44px] min-w-[44px] lg:inline-flex">
+              <LogOut className="h-4 w-4" aria-hidden="true" />
             </Button>
+            <button
+              ref={mobileMenuButton}
+              type="button"
+              aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'}
+              aria-expanded={mobileNavOpen}
+              aria-controls="crm-primary-navigation"
+              onClick={() => { setToolsOpen(false); setMobileNavOpen((open) => !open); }}
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 lg:hidden"
+            >
+              {mobileNavOpen ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
+            </button>
           </div>
         </div>
+        <nav
+          id="crm-primary-navigation"
+          aria-label="Main navigation"
+          className={`${mobileNavOpen ? 'flex' : 'hidden'} absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] flex-col gap-1 overflow-y-auto overscroll-contain border-t border-slate-200 bg-white px-3 py-3 shadow-lg lg:static lg:mx-auto lg:flex lg:max-h-none lg:max-w-7xl lg:flex-row lg:flex-wrap lg:items-center lg:overflow-visible lg:border-t-0 lg:px-6 lg:pb-3 lg:pt-0 lg:shadow-none`}
+        >
+          {navigation.map(({ href, label, Icon }) => (
+            <Link
+              key={href}
+              href={href}
+              onClick={() => { setMobileNavOpen(false); setToolsOpen(false); }}
+              className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 lg:min-h-[36px] lg:px-2.5"
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+              {href === '/connectors' && openAlertsCount > 0 && (
+                <Badge className="ml-auto bg-red-600 px-1.5 py-0 text-[10px] text-white" aria-label={`${openAlertsCount} unacknowledged alerts`}>{openAlertsCount}</Badge>
+              )}
+            </Link>
+          ))}
+          <div ref={toolsGroup} className="relative shrink-0">
+            <button
+              ref={toolsButton}
+              type="button"
+              aria-expanded={toolsOpen}
+              aria-controls="crm-tools-navigation"
+              onClick={() => setToolsOpen((open) => !open)}
+              className={`flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 lg:min-h-[36px] lg:px-2.5 ${toolsOpen ? 'bg-slate-100 text-slate-950' : ''}`}
+            >
+              <Wrench className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Tools</span>
+              <ChevronDown aria-hidden="true" className={`ml-auto h-4 w-4 shrink-0 transition-transform ${toolsOpen ? 'rotate-180' : ''}`} />
+            </button>
+            <ul
+              id="crm-tools-navigation"
+              aria-label="Tools"
+              className={`${toolsOpen ? 'grid' : 'hidden'} ml-5 mt-1 gap-0.5 border-l border-slate-200 pl-2 lg:absolute lg:right-0 lg:top-full lg:z-40 lg:ml-0 lg:mt-1 lg:min-w-[208px] lg:rounded-lg lg:border lg:bg-white lg:p-1.5 lg:shadow-lg`}
+            >
+              {toolsNavigation.map(({ href, label, Icon }) => (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    onClick={() => { setToolsOpen(false); setMobileNavOpen(false); }}
+                    className="flex min-h-[44px] items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="mt-2 grid gap-1 border-t border-slate-200 pt-2 lg:hidden">
+            <button type="button" onClick={() => { closeMobileNav(); void load(); }} disabled={loading} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh records
+            </button>
+            <button type="button" onClick={() => { setMobileNavOpen(false); setToolsOpen(false); void signOut(); }} className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100">
+              <LogOut className="h-4 w-4" aria-hidden="true" /> Sign out
+            </button>
+          </div>
+        </nav>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">

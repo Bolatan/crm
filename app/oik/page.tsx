@@ -1,9 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RecordArtifacts,MailQueuePanel,type FileCapabilities } from './artifacts-panel';
 import { apiFetch, signOut } from '@/lib/api';
-import { Building2, ChevronDown, ChevronRight, ClipboardCheck, LayoutDashboard, LogOut, Search, ShieldCheck } from 'lucide-react';
+import { Building2, ChevronDown, ChevronRight, ClipboardCheck, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
 
 type Cell={scope:string;create:boolean;edit:boolean;delete:boolean;export:boolean;approve:boolean};
 type Field={label:string,type:string,required?:boolean,options?:string[],module?:string};
@@ -117,20 +117,52 @@ function PasswordPanel({onClose}:{onClose:()=>void}){
 }
 export default function OikWorkspace(){
  const [meta,setMeta]=useState<Meta|null>(null);const [module,setModule]=useState('dashboard');const [records,setRecords]=useState<RecordRow[]>([]);const [search,setSearch]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<{row?:RecordRow}|null>(null);const [opened,setOpened]=useState<string|null>(null);const [nav,setNav]=useState(false);const [passwordForm,setPasswordForm]=useState(false);
+ const menuButton=useRef<HTMLButtonElement>(null);
+ const headerRef=useRef<HTMLElement>(null);
+ useEffect(()=>{
+  if(!nav)return;
+  const outside=(e:PointerEvent)=>{if(e.target instanceof Node&&!headerRef.current?.contains(e.target))setNav(false);};
+  const desktop=window.matchMedia('(min-width: 1024px)');
+  const closeOnDesktop=()=>{if(desktop.matches)setNav(false);};
+  document.addEventListener('pointerdown',outside);desktop.addEventListener('change',closeOnDesktop);closeOnDesktop();
+  return()=>{document.removeEventListener('pointerdown',outside);desktop.removeEventListener('change',closeOnDesktop);};
+ },[nav]);
  const refresh=useCallback(async()=>{if(!meta?.fields[module])return;setBusy(true);setError('');try{const data=await call('/records/'+module);setRecords(data.records);}catch(e){setRecords([]);setError((e as Error).message);}finally{setBusy(false);}},[meta,module]);
  useEffect(()=>{call('/meta').then(setMeta).catch(e=>setError(e.message));},[]);
  useEffect(()=>{setRecords([]);setOpened(null);setSearch('');refresh();},[refresh]);
  if(!meta)return <main className="p-8"><h1 className="text-xl font-bold">OiK Client & Property Management</h1><p className="mt-3 text-slate-600">{error||'Loading workspace…'}</p>{error&&<a href="/" className="underline">Return to existing CRM</a>}</main>;
  const p=meta.permissions[module];const filtered=records.filter(x=>[x.title,x.status,JSON.stringify(x.details)].join(' ').toLowerCase().includes(search.toLowerCase()));
- const select=(m:string)=>{setModule(m);setNav(false);setForm(null);setError('');};
+ const closeNav=()=>{setNav(false);menuButton.current?.focus();};
+ const select=(m:string)=>{setModule(m);if(nav)closeNav();setForm(null);setError('');};
  async function act(row:RecordRow,action:string[],archive=false){let value:any; if(archive){if(!window.confirm('Archive this record? It will remain in the audit history.'))return;}else if(action[2]){value=window.prompt(action[1]+' — enter '+action[2]);if(value===null)return;}else if(!window.confirm(action[1]+'?'))return;setBusy(true);try{await call('/records/'+module+'/'+row.id+(archive?'/archive':'/actions/'+action[0]),'POST',{value});await refresh();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function assign(row:RecordRow){try{const d=await call('/assignees');const choices=(d.users as Staff[]).map(x=>x.name+' ('+x.role+') — '+x.id).join('\n');const id=window.prompt('Paste the staff ID from the list:\n'+choices);if(id)await call('/records/'+module+'/'+row.id+'/assign','POST',{userId:id.trim()});await refresh();}catch(e){setError((e as Error).message);}}
+ const navigation=<>
+  {groups.map(([g,...mods])=>{const visible=mods.filter(m=>meta.permissions[m]&&meta.permissions[m].scope!=='none');return visible.length>0&&<section key={g} className="mb-4"><p className="mb-1 px-3 text-xs font-medium uppercase tracking-wider text-emerald-300">{g}</p>{visible.map(m=><button type="button" key={m} onClick={()=>select(m)} aria-current={module===m?'page':undefined} className={(module===m?'bg-white/15 text-white ':'text-emerald-100 hover:bg-white/10 ')+'mb-0.5 flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300'}><span>{meta.modules[m]}</span>{module===m&&<ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true"/>}</button>)}</section>;})}
+  <div className="border-t border-emerald-800 pt-2">
+   <button type="button" className="flex min-h-[44px] w-full items-center rounded-lg px-3 text-left text-sm text-emerald-100 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-emerald-300" onClick={()=>{setNav(false);setPasswordForm(true);}}>Change password</button>
+   <button type="button" className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm text-emerald-100 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-emerald-300" onClick={signOut}><LogOut className="h-4 w-4" aria-hidden="true"/>Sign out</button>
+  </div>
+ </>;
  return <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
- <aside className={(nav?'block ':'hidden ')+'w-full border-r border-emerald-900 bg-emerald-950 p-4 text-white lg:sticky lg:top-0 lg:block lg:h-screen lg:w-64 lg:shrink-0 lg:overflow-y-auto'}>
- <div className="mb-6 flex items-center gap-3"><Building2 className="h-7 w-7 text-emerald-300"/><div><b className="text-lg">OiK Investments</b><p className="text-xs text-emerald-200">Client & property management</p></div></div>
- {groups.map(([g,...mods])=>{const visible=mods.filter(m=>meta.permissions[m]?.scope!=='none');return visible.length>0&&<section key={g} className="mb-5"><p className="mb-2 text-xs uppercase tracking-wider text-emerald-300">{g}</p>{visible.map(m=><button key={m} onClick={()=>select(m)} className={(module===m?'bg-white/15 text-white ':'text-emerald-100 hover:bg-white/10 ')+'mb-0.5 flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm'}>{meta.modules[m]}{module===m&&<ChevronRight className="h-4 w-4"/>}</button>)}</section>;})}
- <button className="mb-3 block text-sm text-emerald-100" onClick={()=>setPasswordForm(true)}>Change password</button><button className="flex items-center gap-2 text-sm text-emerald-100" onClick={signOut}><LogOut className="h-4 w-4"/>Sign out</button></aside>
- <main className="min-w-0 flex-1"><header className="flex flex-wrap items-center justify-between gap-3 border-b bg-white px-4 py-4 lg:px-8"><button className={secondary+' lg:hidden'} onClick={()=>setNav(!nav)}>Modules <ChevronDown className="inline h-4 w-4"/></button><div className="flex items-center gap-2 text-sm"><ShieldCheck className="h-5 w-5 text-emerald-800"/>{meta.roles[meta.role]||meta.role}</div><button className="text-sm text-slate-600 lg:hidden" onClick={signOut}>Sign out</button></header>
+ <aside className="hidden w-64 shrink-0 border-r border-emerald-900 bg-emerald-950 p-4 text-white lg:sticky lg:top-0 lg:block lg:h-screen lg:overflow-y-auto">
+  <div className="mb-6 flex items-center gap-3"><Building2 className="h-7 w-7 shrink-0 text-emerald-300" aria-hidden="true"/><div><b className="text-lg">OiK Investments</b><p className="text-xs text-emerald-200">Client & property management</p></div></div>
+  <nav aria-label="Workspace modules">{navigation}</nav>
+ </aside>
+ <main className="min-w-0 flex-1">
+  <header ref={headerRef} className="sticky top-0 z-30 border-b bg-white shadow-sm lg:static lg:shadow-none" onKeyDown={e=>{if(e.key==='Escape'&&nav){e.preventDefault();closeNav();}}}>
+   <div className="flex min-h-[64px] items-center justify-between gap-2 px-3 py-2 sm:px-4 lg:px-8">
+    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+     <Building2 className="h-6 w-6 shrink-0 text-emerald-800 lg:hidden" aria-hidden="true"/>
+     <ShieldCheck className="hidden h-5 w-5 shrink-0 text-emerald-800 lg:block" aria-hidden="true"/>
+     <div className="min-w-0">
+      <p className="truncate text-base font-semibold leading-tight lg:hidden" title="OiK Investments">OiK Investments</p>
+      <p className="truncate text-xs text-slate-600 lg:text-sm" title={meta.roles[meta.role]||meta.role}>{meta.roles[meta.role]||meta.role}</p>
+     </div>
+    </div>
+    <button ref={menuButton} type="button" aria-label={nav?'Close module navigation':'Open module navigation'} aria-expanded={nav} aria-controls="oik-mobile-navigation" onClick={()=>setNav(open=>!open)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 lg:hidden">{nav?<X className="h-5 w-5" aria-hidden="true"/>:<Menu className="h-5 w-5" aria-hidden="true"/>}</button>
+   </div>
+   <nav id="oik-mobile-navigation" aria-label="Workspace modules" className={(nav?'block ':'hidden ')+'absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-emerald-800 bg-emerald-950 p-3 text-white shadow-lg lg:hidden'}>{navigation}</nav>
+  </header>
  <section className="p-4 lg:p-8"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">{meta.modules[module]}</h1>{meta.fields[module]&&p.create&&(!createRoles[module]||createRoles[module].includes(meta.role))&&<button className={buttonClass} onClick={()=>setForm({})}>+ Add record</button>}</div>
  {error&&<div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
  {module==='dashboard'||module==='reports'?<><Dashboard meta={meta}/>{module==='dashboard'&&meta.role==='admin'&&<MailQueuePanel/>}</>:module==='permissions'?<PermissionGrid meta={meta}/>:module==='users'?<UsersPanel meta={meta}/>:module==='audit'?<AuditPanel/>:module==='migration'?<MigrationPanel/>:<>
