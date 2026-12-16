@@ -2,6 +2,9 @@ import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import User from '../models/User.js';
 import {runInTransaction} from '../services/tx.js';
 import {audit,OikConfig,notice} from './models.js';
+import {unpaidSchedule} from './artifacts.js';
+import {queueClient,queueMail} from './queue.js';
+import {drainMail} from './mailer.js';
 import {DAY,arrearsBand} from './policy.js';
 import {touchEstate} from './workflow.js';
 const system={user:{role:'system'},ip:null};
@@ -25,19 +28,38 @@ export async function runBlueprintJobs(now=new Date()){
    const doc=await EnterpriseRecord.findOne({_id:lease._id,status:{$in:['active','renewal_due','arrears']}}).session(session);if(!doc)return;
    const x=doc.details;let changed=false;
    const due=(x.renewalDates||[]).filter(r=>new Date(r.dueAt)<=now&&!r.notifiedAt);
-   for(const r of due){r.notifiedAt=now;await audit(system,'renewal_due','tenancy',doc.id,{after:{days:r.days,clientId:x.clientId}},session);await notice(session,'renewal:'+doc.id+':'+x.leaseEnd+':'+r.days,{roles:['facility'],clientId:x.clientId,title:'Lease renewal reminder',message:'Lease renewal is due in '+r.days+' days.',module:'tenancy',recordId:doc.id});reminders++;changed=true;}
+   for(const r of due){r.notifiedAt=now;await audit(system,'renewal_due','tenancy',doc.id,{after:{days:r.days,clientId:x.clientId}},session);await notice(session,'renewal:'+doc.id+':'+x.leaseEnd+':'+r.days,{roles:['facility'],clientId:x.clientId,title:'Lease renewal reminder',message:'Lease renewal is due in '+r.days+' days.',module:'tenancy',recordId:doc.id});await queueClient('renewal:'+doc.id+':'+x.leaseEnd+':'+r.days,x.clientId,'reminder','tenancy',doc.id,'Lease renewal reminder','Please sign in to the portal to review your upcoming lease renewal.',session,{type:'lease_renewal',leaseEnd:String(x.leaseEnd)});reminders++;changed=true;}
    if(due.length&&doc.status==='active')doc.status='renewal_due';
-   const band=x.rentDueAt&&doc.paidMinor<doc.amountMinor+(x.depositMinor||0)?arrearsBand(x.rentDueAt,now):0;
-   if(band>(x.arrearsBand||0)){x.arrearsBand=band;doc.status='arrears';await audit(system,'rent_arrears','tenancy',doc.id,{after:{days:band}},session);await notice(session,'arrears:'+doc.id+':'+x.leaseEnd+':'+band,{roles:['facility','finance'],clientId:x.clientId,title:'Rent arrears',message:'Rent arrears have reached the '+band+'-day escalation threshold.',module:'tenancy',recordId:doc.id});changed=true;escalated++;}
+   const outstanding=unpaidSchedule(x.rentSchedule,Math.max(0,doc.paidMinor-(x.depositMinor||0)),now);
+   if(x.rentDueAt!==(outstanding?.dueAt||null)){x.rentDueAt=outstanding?.dueAt||null;changed=true;}
+   const band=outstanding?.days>=7?arrearsBand(outstanding.dueAt,now):0;
+   if(band===0&&doc.status==='arrears'){doc.status=(x.renewalDates||[]).some(r=>r.notifiedAt)?'renewal_due':'active';changed=true;}
+   if(band>0&&doc.status!=='arrears'){doc.status='arrears';changed=true;}
+   if(band!==(x.arrearsBand||0)){x.arrearsBand=band;changed=true;if(band>0){await audit(system,'rent_arrears','tenancy',doc.id,{after:{days:band}},session);escalated++;}}
+   if(outstanding&&outstanding.band!==undefined){
+    const key='rent:'+doc.id+':'+outstanding.index+':'+outstanding.dueAt+':'+outstanding.band;
+    await notice(session,key,{roles:['facility','finance'],clientId:x.clientId,title:'Rent payment reminder',message:'An outstanding rent payment requires attention.',module:'tenancy',recordId:doc.id});
+    await queueClient(key,x.clientId,'reminder','tenancy',doc.id,'Rent payment reminder','Please review your outstanding rent payment in the client portal.',session,{type:'payment',dueAt:outstanding.dueAt,index:outstanding.index,band:outstanding.band});
+   }
    if(changed){doc.markModified('details');await doc.save({session});}
   });
  }
- const tickets=await EnterpriseRecord.find({kind:'ticket',status:{$nin:['resolved']},'details.priority':{$in:['high','critical']},createdAt:{$lte:new Date(+now-2*DAY)},'details.escalatedAt':{$exists:false}}).select('_id').lean();
+ const plans=await EnterpriseRecord.find({kind:'payment_plan',status:'active',deletedAt:null}).select('_id').lean();
+ for(const plan of plans)await runInTransaction(async session=>{
+  const doc=await EnterpriseRecord.findOne({_id:plan._id,status:'active',deletedAt:null}).session(session);if(!doc)return;
+  const x=doc.details,sub=await EnterpriseRecord.findOne({_id:x.subscriptionId,kind:'subscription',deletedAt:null,status:{$in:['reserved','claimed','subscribed','allocated','sold_documented']}}).session(session);if(!sub)return;
+  const outstanding=unpaidSchedule(x.schedule,sub.paidMinor,now);if(!outstanding||outstanding.band===undefined)return;
+  const key='payment:'+doc.id+':'+outstanding.index+':'+outstanding.dueAt+':'+outstanding.band;
+  await notice(session,key,{roles:['finance'],clientId:x.clientId,title:'Payment reminder',message:'An outstanding purchase installment requires attention.',module:'payment_plan',recordId:doc.id});
+  await queueClient(key,x.clientId,'reminder','payment_plan',doc.id,'Payment reminder','Please sign in to review your outstanding installment and payment schedule.',session,{type:'payment',dueAt:outstanding.dueAt,index:outstanding.index,band:outstanding.band});
+ });
+ const tickets=await EnterpriseRecord.find({kind:'ticket',status:{$nin:['resolved']},'details.priority':{$in:['high','critical']},createdAt:{$lte:new Date(+now-2*DAY)},deletedAt:null,'details.escalatedAt':{$exists:false}}).select('_id').lean();
  for(const t of tickets){
   await runInTransaction(async session=>{
    const doc=await EnterpriseRecord.findOneAndUpdate({_id:t._id,status:{$ne:'resolved'},'details.escalatedAt':{$exists:false}},{$set:{'details.escalatedAt':now}},{new:true,session});
-   if(!doc)return;await audit(system,'complaint_escalated','ticket',doc.id,{after:{priority:doc.details.priority}},session);await notice(session,'complaint:'+doc.id,{roles:['sales_head','cx'],title:'High-priority complaint escalated',message:'A high-priority unresolved complaint has passed 48 hours.',module:'ticket',recordId:doc.id});escalated++;
+   if(!doc)return;await audit(system,'complaint_escalated','ticket',doc.id,{after:{priority:doc.details.priority}},session);await notice(session,'complaint:'+doc.id,{roles:['sales_head','cx'],title:'High-priority complaint escalated',message:'A high-priority unresolved complaint has passed 48 hours.',module:'ticket',recordId:doc.id});const staff=await User.find({active:true,role:{$in:['sales_head','manager','cx']}}).select('_id').session(session);for(const u of staff)await queueMail({key:'complaint:'+doc.id+':'+u.id,recipientType:'user',recipientId:u.id,kind:'reminder',module:'ticket',recordId:doc.id,subject:'Complaint escalation',text:'An unresolved high-priority complaint has exceeded its escalation threshold. Sign in to review it.',reminder:{type:'complaint'}},session);escalated++;
   });
  }
- return {expired,reminders,escalated};
+ const mail=await drainMail(now);
+ return {expired,reminders,escalated,mail};
 }

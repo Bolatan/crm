@@ -16,6 +16,7 @@ import Payment from '../models/Payment.js';
 import PriceChange from '../models/PriceChange.js';
 
 import { OikAudit, OikConfig, OikSession, OikNotice } from '../oik/models.js';
+import { OikFile, OikSignature, OikMail } from '../oik/artifactModels.js';
 await connectDB();
 await Lead.syncIndexes();
 await WebhookEvent.syncIndexes();
@@ -34,5 +35,8 @@ await OikAudit.syncIndexes();
 await OikConfig.syncIndexes();
 await OikSession.syncIndexes();
 await OikNotice.syncIndexes();
+await OikFile.syncIndexes();
+await OikSignature.syncIndexes();
+await OikMail.syncIndexes();
 console.log('Indexes are in sync');
 await mongoose.disconnect();

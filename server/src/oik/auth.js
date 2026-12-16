@@ -74,3 +74,20 @@ export async function changePassword(req,res){
  await audit(req,'password_changed','users',user.id);
  res.json({ok:true});
 }
+
+// A signing action requires fresh password + a not-yet-used authenticator code,
+// even if a normal browser session is already active. No credential enters the audit trail.
+export async function verifySigningIdentity(req,input){
+ const {password,otp,name,consent}=input||{};
+ if(consent!==true||typeof password!=='string'||Buffer.byteLength(password)>72||typeof otp!=='string'||typeof name!=='string'||name.length>200)throw new DomainError(422,'Confirm consent, your full registered name, password and fresh authenticator code');
+ const user=await User.findOne({_id:req.user.id,active:true}).select(hidden);
+ if(!user||!user.mfaSecret||user.mustSetPassword||user.loginLockedUntil>new Date()||!await bcrypt.compare(password,user.passwordHash)){await failure(user,req);throw new DomainError(403,'Signing authentication failed');}
+ const step=matchStep(decryptSecret(user.mfaSecret),otp,Date.now(),user.mfaLastStep??-1);
+ if(step==null){await failure(user,req);throw new DomainError(403,'Enter a fresh authenticator code');}
+ const normalize=s=>s.trim().replace(/\s+/g,' ').toLowerCase();
+ if(normalize(name)!==normalize(user.name))throw new DomainError(422,'Signature name must match your registered account name');
+ if(roleFor(user.role)!==req.user.role)throw new DomainError(403,'Account role changed; sign in again');
+ const result=await User.updateOne({_id:user._id,active:true,mustSetPassword:{$ne:true},passwordHash:user.passwordHash,role:user.role,$or:[{sessionVersion:user.sessionVersion||0},{sessionVersion:{$exists:false}}],mfaLastStep:{$lt:step}},{$set:{mfaLastStep:step,loginFailures:0,loginLockedUntil:null}});
+ if(!result.modifiedCount)throw new DomainError(409,'Authenticator code already used or account changed');
+ return {userId:user.id,name:user.name,role:roleFor(user.role),signedAt:new Date(),ip:req.ip,consentVersion:'oik-electronic-signature-v1'};
+}

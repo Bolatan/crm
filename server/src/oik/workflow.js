@@ -5,6 +5,9 @@ import {normaliseEmail,normalisePhone} from '../services/normalize.js';
 import {audit} from './models.js';
 import {FIELDS} from './fields.js';
 import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts} from './access.js';
+import {queueClient} from './queue.js';
+import {completedAgreement} from './signatures.js';
+import {requireEvidence} from './files.js';
 import {estateClear,expiresOn,renewalDates,DAY} from './policy.js';
 
 const requiredText=(value,label,max=4000)=>{
@@ -78,7 +81,7 @@ export async function create(req,m,body,session){
   if(details.blockId){const block=await internal('block',details.blockId,session);if(block.details.estateId!==details.estateId)fail(422,'Block does not belong to estate');}
   details.availability=status='available';amount=details.priceMinor;
  }
- if(m==='due_diligence'){hardRole(req,'legal');await touchEstate(details.estateId,session);if(new Date(details.verifiedAt)>new Date())fail(422,'Verification date cannot be in the future');const previous=await EnterpriseRecord.findOne({kind:'due_diligence','details.estateId':details.estateId,'details.checkType':details.checkType}).sort({createdAt:-1,_id:-1}).session(session);if(previous&&new Date(details.verifiedAt)<new Date(previous.details.verifiedAt))fail(422,'New check cannot predate the latest verification');details.verifyingOfficer=req.user.id;status=details.result;}
+ if(m==='due_diligence'){hardRole(req,'legal');await touchEstate(details.estateId,session);if(new Date(details.verifiedAt)>new Date())fail(422,'Verification date cannot be in the future');const previous=await EnterpriseRecord.findOne({kind:'due_diligence','details.estateId':details.estateId,'details.checkType':details.checkType}).sort({createdAt:-1,_id:-1}).session(session);if(previous&&new Date(details.verifiedAt)<new Date(previous.details.verifiedAt))fail(422,'New check cannot predate the latest verification');details.evidence=await requireEvidence(details.evidence,'estate',details.estateId,['due_diligence','title','survey_plan'],session);details.verifyingOfficer=req.user.id;status=details.result;}
  if(m==='title_document'){hardRole(req,'legal');status='pending';}
  if(m==='client'){
   if(!details.email&&!details.phone)fail(422,'At least one contact method is required');
@@ -125,7 +128,7 @@ export async function create(req,m,body,session){
   const client=await internal('client',sub.details.clientId,session);if(client.details.kycStatus!=='complete')fail(409,'KYC must be complete before allocation');
   const unit=await internal('property_unit',sub.details.unitId,session);await requireClear(unit,session);state(unit,['subscribed']);
   if(!await EnterpriseRecord.exists({kind:'purchase_receipt',status:'confirmed','details.subscriptionId':sub.id}).session(session))fail(409,'Finance-confirmed receipt required');
-  await setUnit(unit,'allocated',session,{'details.holderId':client.id});
+  details.contractSignatureId=await completedAgreement(sub,'subscription','purchase_contract',session);await setUnit(unit,'allocated',session,{'details.holderId':client.id});
   sub.status='allocated';sub.details.step=7;sub.markModified('details');await sub.save({session});
   Object.assign(details,{clientId:client.id,unitId:unit.id,ownerId:sub.details.ownerId,issuedBy:req.user.id,allocatedAt:new Date()});status='issued';
  }
@@ -139,7 +142,9 @@ export async function create(req,m,body,session){
  if(m==='maintenance'){const unit=await internal('property_unit',details.unitId,session);await touchEstate(unit.details.estateId,session);status='open';amount=details.costMinor;}
  if(m==='ticket'){status='open';details.slaDueAt=new Date(Date.now()+DAY).toISOString();}
  if(m==='marketing_item'){await touchEstate(details.estateId,session);if(!await checkEstate(details.estateId,session))fail(409,'Estate is locked by title due diligence');if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}status='submitted';}
- return createRecord(req,m,title,details,status,session,amount);
+ const created=await createRecord(req,m,title,details,status,session,amount);
+ if(m==='allocation')await queueClient('allocation:'+created.id,details.clientId,'allocation',m,created.id,'Your allocation letter','Your approved allocation letter is attached. You can also download it in the client portal.',session);
+ return created;
 }
 export async function transition(req,m,id,action,input,session){
  const doc=await load(req,m,id,session);
@@ -159,7 +164,7 @@ export async function transition(req,m,id,action,input,session){
   if(action==='attend'){doc.status='attended';x.attendedAt=now;x.officerId=req.user.id;}
   else if(action==='no_show'){doc.status='no_show';await Lead.updateOne({_id:x.leadId},{$set:{status:'nurturing','custom_fields.nextAction':'Rebook inspection'}},{session});}
   else fail(422,'Invalid inspection action');
- }else if(m==='client'&&action==='verify_kyc'){hardRole(req,'legal');different(req,doc);x.kycStatus='complete';x.kycEvidence=proof();x.kycVerifiedBy=req.user.id;x.kycVerifiedAt=now;
+ }else if(m==='client'&&action==='verify_kyc'){hardRole(req,'legal');different(req,doc);x.kycStatus='complete';x.kycEvidence=await requireEvidence(proof(),'client',id,['kyc'],session);x.kycVerifiedBy=req.user.id;x.kycVerifiedAt=now;
  }else if(m==='opportunity'){
   if(action==='qualify'){state(doc,['enquiry']);doc.status='qualified';}else if(action==='offer'){state(doc,['qualified']);const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);doc.status='offer';}else if(action==='lost'){state(doc,['enquiry','qualified','offer']);doc.status='lost';x.closeReason=proof();}else fail(422,'Invalid pipeline action');
  }else if(m==='subscription'){
@@ -167,7 +172,7 @@ export async function transition(req,m,id,action,input,session){
   const unit=await internal('property_unit',x.unitId,session);
   if(action==='inspection'){state(doc,['enquiry']);if(!await EnterpriseRecord.exists({kind:'inspection',status:'attended','details.leadId':x.leadId,'details.estateId':x.estateId}).session(session))fail(409,'Attendance at an inspection must be recorded');doc.status='inspected';x.step=2;}
   else if(action==='disclosure'){state(doc,['inspected']);await requireClear(unit,session);x.disclosureEvidence=proof();x.disclosureAt=now;doc.status='disclosed';x.step=3;}
-  else if(action==='reserve'){state(doc,['disclosed']);await requireClear(unit,session);state(unit,['available']);const expiresAt=expiresOn(now);await setUnit(unit,'reserved',session,{'details.reservation':{subscriptionId:doc.id,expiresAt,agentId:req.user.id,leadId:x.leadId}});doc.status='reserved';x.expiresAt=expiresAt;x.step=4;await EnterpriseRecord.updateMany({kind:'oik_opportunity',deletedAt:null,'details.clientId':x.clientId,'details.unitId':x.unitId,status:{$in:['enquiry','qualified']}},{$set:{status:'offer'}},{session});}
+  else if(action==='reserve'){state(doc,['disclosed']);await requireClear(unit,session);state(unit,['available']);x.subscriptionSignatureId=await completedAgreement(doc,'subscription','subscription_form',session);const expiresAt=expiresOn(now);await setUnit(unit,'reserved',session,{'details.reservation':{subscriptionId:doc.id,expiresAt,agentId:req.user.id,leadId:x.leadId}});doc.status='reserved';x.expiresAt=expiresAt;x.step=4;await EnterpriseRecord.updateMany({kind:'oik_opportunity',deletedAt:null,'details.clientId':x.clientId,'details.unitId':x.unitId,status:{$in:['enquiry','qualified']}},{$set:{status:'offer'}},{session});}
   else if(action==='cancel'){state(doc,['enquiry','inspected','disclosed','reserved']);if(doc.status==='reserved'&&same(unit.details.reservation?.subscriptionId,doc.id)){await setUnit(unit,'available',session,{'details.reservation':null});}doc.status='cancelled';x.cancelReason=proof();}
   else fail(422,'Invalid subscription action');
  }else if(m==='purchase_receipt'&&action==='confirm'){
@@ -202,10 +207,10 @@ export async function transition(req,m,id,action,input,session){
     parent.markModified('details');await parent.save({session});
    }
   }
- }else if(m==='title_document'&&action==='verify'){hardRole(req,'legal');different(req,doc);state(doc,['pending']);doc.status='verified';x.verifiedAt=now;x.verifiedBy=req.user.id;x.verificationEvidence=proof();
+ }else if(m==='title_document'&&action==='verify'){hardRole(req,'legal');different(req,doc);state(doc,['pending']);doc.status='verified';x.verifiedAt=now;x.verifiedBy=req.user.id;x.verificationEvidence=await requireEvidence(proof(),'title_document',id,['title','survey_plan'],session);
  }else if(m==='client_document'&&action==='issue'){
   hardRole(req,'legal');different(req,doc);state(doc,['draft']);const sub=await internal('subscription',x.subscriptionId,session);const unit=await internal('property_unit',sub.details.unitId,session);
-  await requireClear(unit,session);if(x.documentType==='deed'){state(sub,['allocated']);state(unit,['allocated']);await setUnit(unit,'sold_documented',session,{'details.documentLocked':true});sub.status='sold_documented';sub.details.step=8;sub.markModified('details');await sub.save({session});await EnterpriseRecord.updateMany({kind:'oik_opportunity',deletedAt:null,'details.clientId':sub.details.clientId,'details.unitId':sub.details.unitId,status:{$in:['enquiry','qualified','offer']}},{$set:{status:'won'}},{session});}
+  x.file=await requireEvidence(proof(),'client_document',id,['issued_document'],session);await requireClear(unit,session);if(x.documentType==='deed'){state(sub,['allocated']);state(unit,['allocated']);await setUnit(unit,'sold_documented',session,{'details.documentLocked':true});sub.status='sold_documented';sub.details.step=8;sub.markModified('details');await sub.save({session});await EnterpriseRecord.updateMany({kind:'oik_opportunity',deletedAt:null,'details.clientId':sub.details.clientId,'details.unitId':sub.details.unitId,status:{$in:['enquiry','qualified','offer']}},{$set:{status:'won'}},{session});}
   doc.status='issued';x.issuedBy=req.user.id;x.issuedAt=now;x.locked=true;
  }else if(m==='resale'){
   const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);if(unit.status!=='sold_documented'||unit.details.holderId!==x.clientId)fail(409,'Title history no longer matches');
@@ -215,8 +220,8 @@ export async function transition(req,m,id,action,input,session){
   hardRole(req,'facility');const unit=await internal('property_unit',x.unitId,session);
   if(action==='viewed'){state(doc,['viewing_booked']);doc.status='viewed';}
   else if(action==='offer'){state(doc,['viewed']);const client=await internal('client',x.clientId,session);if(client.details.kycStatus!=='complete')fail(409,'Tenant KYC is incomplete');x.referenceChecks=proof();doc.status='offer';}
-  else if(action==='activate'){state(doc,['offer']);await requireClear(unit,session);await noMaintenance(unit,session);state(unit,['available']);if(doc.paidMinor<x.depositMinor)fail(409,'Deposit not confirmed by Finance');await setUnit(unit,'let',session,{'details.holderId':x.clientId,'details.tenancyId':doc.id});x.signedLease=proof();x.renewalDates=renewalDates(x.leaseEnd);x.rentDueAt=x.leaseStart;doc.status='active';}
-  else if(action==='renew'){state(doc,['active','renewal_due','arrears']);const date=new Date(input);if(!Number.isFinite(+date)||date<=new Date(x.leaseEnd))fail(422,'New lease end must be after current end');const previousEnd=x.leaseEnd;x.leaseEnd=date.toISOString();x.renewalDates=renewalDates(date);x.rentSchedule=[...(x.rentSchedule||[]),{dueAt:previousEnd,amountMinor:x.annualRentMinor}];doc.amountMinor+=x.annualRentMinor;doc.status='active';}
+  else if(action==='activate'){state(doc,['offer']);await requireClear(unit,session);await noMaintenance(unit,session);state(unit,['available']);if(doc.paidMinor<x.depositMinor)fail(409,'Deposit not confirmed by Finance');x.signedLease=await completedAgreement(doc,'tenancy','tenancy_agreement',session);await setUnit(unit,'let',session,{'details.holderId':x.clientId,'details.tenancyId':doc.id});x.renewalDates=renewalDates(x.leaseEnd);x.rentDueAt=x.leaseStart;doc.status='active';}
+  else if(action==='renew'){state(doc,['active','renewal_due','arrears']);const date=new Date(input);if(!Number.isFinite(+date)||date<=new Date(x.leaseEnd))fail(422,'New lease end must be after current end');x.signedLease=await completedAgreement(doc,'tenancy','tenancy_agreement',session,date.toISOString());const previousEnd=x.leaseEnd;x.leaseEnd=date.toISOString();x.renewalDates=renewalDates(date);x.rentSchedule=[...(x.rentSchedule||[]),{dueAt:previousEnd,amountMinor:x.annualRentMinor}];doc.amountMinor+=x.annualRentMinor;doc.status='active';}
   else if(action==='vacate'){state(doc,['active','renewal_due','arrears']);if(!same(unit.details.tenancyId,doc.id))fail(409,'Unit is not held by this lease');x.depositReconciliationAndConditionReport=proof();await setUnit(unit,'maintenance',session,{'details.holderId':null,'details.tenancyId':null});await createRecord(req,'maintenance','Vacating inspection: '+unit.title,{unitId:unit.id,issue:'Complete post-tenancy condition and maintenance',priority:'high',ownerId:req.user.id,assignee:req.user.id},'open',session);doc.status='vacated';}
   else fail(422,'Invalid lease action');
  }else if(m==='maintenance'&&action==='close'){hardRole(req,'facility');state(doc,['open']);x.closureEvidence=proof();doc.status='closed';const unit=await internal('property_unit',x.unitId,session);await touchEstate(unit.details.estateId,session);if(unit.status==='maintenance'&&!await EnterpriseRecord.exists({kind:'maintenance',_id:{$ne:doc._id},'details.unitId':unit.id,status:{$ne:'closed'},'details.priority':{$in:['high','critical']}}).session(session))await setUnit(unit,'available',session);
@@ -231,5 +236,6 @@ export async function transition(req,m,id,action,input,session){
  }else if(m==='privacy_request'&&action==='resolve'){state(doc,['open']);x.resolution=proof();doc.status='resolved';}
  else fail(422,'Invalid workflow action');
  doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
+ if(m==='purchase_receipt'&&action==='confirm')await queueClient('receipt:'+id,x.clientId,'receipt',m,id,'Your payment receipt','Your Finance-confirmed payment receipt is attached. You can also download it in the client portal.',session);
  await audit(req,action,m,id,{before,after:{status:doc.status,details:doc.details}},session);return doc;
 }

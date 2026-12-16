@@ -33,6 +33,7 @@ import { restoreBackendUrl } from './middleware/vercelPath.js';
 import { requireAuth } from './middleware/session.js';
 import { requireCronSecret } from './middleware/auth.js';
 import { enabled } from './oik/policy.js';
+import { drainMail } from './oik/mailer.js';
 import { runBlueprintJobs } from './oik/jobs.js';
 import { connectDB } from './db.js';
 import oikRouter from './oik/routes.js';
@@ -54,6 +55,9 @@ app.get(at('/jobs/daily-erp-operations'), (req,res,next)=>{
 },async(req,res,next)=>{
  if(!enabled())return next('route');await connectDB();res.json(await runBlueprintJobs());
 });
+app.get(at('/jobs/oik-email'), (req,res,next)=>{
+ if(!enabled())return res.status(404).json({error:'Not enabled'});return requireCronSecret(req,res,next);
+},async(req,res)=>{await connectDB();res.json(await drainMail());});
 app.use((req,res,next)=>{
  if(!enabled())return next();
  const path=req.path.replace(/^\/backend(?=\/)/,'');

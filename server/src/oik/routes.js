@@ -10,6 +10,11 @@ import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand} from '.
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
 import {create,transition,validateFields,checkEstate,touchEstate} from './workflow.js';
+import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from './files.js';
+import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
+import {downloadDocument} from './documentMail.js';
+import {OikMail} from './artifactModels.js';
+import {smtpConfigured} from './mailer.js';
 import {invitation,hashToken} from './auth.js';
 
 const router=Router();
@@ -44,7 +49,7 @@ router.get('/meta',async(req,res)=>{
  const fields=Object.fromEntries(Object.entries(FIELDS).filter(([m])=>p[m]?.scope!=='none'));
  // Agents do not receive bank details or other modules in their metadata.
  // Strip bank picklist from accounts without permission to record payments.
- res.json({role:role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
+ res.json({role:role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],fileCapabilities:Object.fromEntries(Object.keys(fields).map(m=>[m,fileCapabilities(role(req),m)])),privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
 });
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
 router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}res.json({record:serialize(req,m,doc)});});
@@ -214,6 +219,25 @@ router.post('/migration/estate-code',async(req,res)=>{
 });
 router.get('/audit',async(req,res)=>{
  await allowed(req,'audit');const events=await OikAudit.find().sort({createdAt:-1}).limit(500).select('-__v').lean();res.json({events});
+});
+router.get('/records/:module/:id/files',async(req,res)=>res.json({files:await listFiles(req,req.params.module,req.params.id)}));
+router.post('/records/:module/:id/files',async(req,res)=>res.status(201).json({file:await atomic(session=>uploadFile(req,req.params.module,req.params.id,req.body,session))}));
+router.get('/records/:module/:id/files/:fileId/download',async(req,res)=>{const {file,bytes}=await downloadFile(req,req.params.module,req.params.id,req.params.fileId);sendAttachment(res,file,bytes);});
+router.get('/records/:module/:id/signatures',async(req,res)=>res.json({signatures:await listSignatures(req,req.params.module,req.params.id)}));
+router.post('/records/:module/:id/signatures',async(req,res)=>res.status(201).json({signature:await atomic(session=>requestSignature(req,req.params.module,req.params.id,req.body,session))}));
+router.post('/records/:module/:id/signatures/:sigId/sign',async(req,res)=>res.json({signature:await signAgreement(req,req.params.module,req.params.id,req.params.sigId,req.body,atomic)}));
+router.post('/records/:module/:id/signatures/:sigId/cancel',async(req,res)=>res.json({signature:await atomic(session=>cancelSignature(req,req.params.module,req.params.id,req.params.sigId,session))}));
+router.get('/records/:module/:id/signatures/:sigId/document',async(req,res)=>{const {file,bytes}=await signingDocument(req,req.params.module,req.params.id,req.params.sigId);sendAttachment(res,file,bytes);});
+router.get('/records/:module/:id/signatures/:sigId/certificate',async(req,res)=>{const bytes=await signingCertificate(req,req.params.module,req.params.id,req.params.sigId);sendAttachment(res,{name:'signing-certificate-'+req.params.sigId+'.pdf',mime:'application/pdf'},bytes);});
+router.get('/records/:module/:id/pdf',async(req,res)=>{const pdf=await downloadDocument(req,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);});
+router.get('/mail',async(req,res)=>{
+ hardRole(req,'admin');const jobs=await OikMail.find().select('kind module recordId status attempts nextAt lastError sentAt createdAt').sort({createdAt:-1}).limit(200).lean();
+ res.json({configured:smtpConfigured(),jobs});
+});
+router.post('/mail/:id/retry',async(req,res)=>{
+ hardRole(req,'admin');if(!idValid(req.params.id))fail(400,'Invalid notification ID');
+ await atomic(async session=>{const job=await OikMail.findOneAndUpdate({_id:req.params.id,status:{$in:['failed','skipped']}},{$set:{status:'pending',attempts:0,nextAt:new Date(),lastError:null}},{session,new:true});if(!job)fail(409,'Only failed or skipped notifications may be retried');await audit(req,'notification_retry','mail',job.id,{},session);});
+ res.json({ok:true});
 });
 // Audit rejected actions, including read/URL authorization failures. Unexpected faults remain faults.
 router.use(async(err,req,res,next)=>{
