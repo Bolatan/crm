@@ -5,8 +5,9 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource } from '../services/botpressChat.js';
 
+import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
 
 export const visitorRouter=Router();
@@ -55,12 +56,13 @@ router.use(async(req,res,next)=>{
   }else if(!['admin','manager','rep'].includes(req.user.role))fail(403,'Staff access required');
   next();
 });
-const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor,nativeSyncedAt:t.nativeSyncedAt});
+const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor,nativeSyncedAt:t.nativeSyncedAt,historyIntegration:t.historyIntegration});
 router.get('/',async(req,res)=>{
   const before=req.query.before;
   const filter=before&&typeof before==='string'&&!Number.isNaN(+new Date(before))?{lastMessageAt:{$lt:new Date(before)}}:{};
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
-  res.json({threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+  const source=await historySource();
+  res.json({historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
 });
 router.post('/history/sync',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
@@ -68,13 +70,29 @@ router.post('/history/sync',async(req,res)=>{
 });
 router.post('/history/probe',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
-  res.json(await probeHistory());
+  const integration=req.body?.integration;
+  if(integration!==undefined&&!validIntegration(integration))fail(400,'Invalid integration name');
+  res.json(await probeHistory(integration));
+});
+router.post('/history/discover',async(req,res)=>{
+  if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
+  const cursor=req.body?.cursor;
+  if(cursor!=null&&(typeof cursor!=='string'||cursor.length>2000))fail(400,'Invalid cursor');
+  res.json(await discoverHistory(cursor||undefined));
+});
+router.post('/history/source',async(req,res)=>{
+  if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
+  const result=await selectHistorySource(req.body?.integration);
+  if(result.saved&&enabled())await audit(req,'chat_history_source','ticket','botpress',{after:{integration:result.source.integration}});
+  res.json(result);
 });
 router.post('/history/import',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
   const cursor=typeof req.body?.cursor==='string'?req.body.cursor:undefined;
   if(cursor&&cursor.length>2000)fail(400,'Invalid cursor');
-  res.json(await importHistoryPage(cursor));
+  const source=await historySource();
+  if((cursor||req.body?.integration!==undefined)&&req.body?.integration!==source.integration)fail(409,'History source changed. Restart synchronization using the current source.');
+  res.json(await importHistoryPage(cursor,source.integration));
 });
 router.get('/:id',async(req,res)=>{
   const thread=await ChatThread.findById(req.params.id);

@@ -29,3 +29,6 @@ export const ChatMessage=mongoose.models.BotpressChatMessage??mongoose.model('Bo
 
 const syncState=new Schema({_id:String,cursor:String,lease:String,leaseUntil:Date,lastSuccessAt:Date,lastError:String},{timestamps:true});
 export const NativeChatSync=mongoose.models.BotpressNativeChatSync??mongoose.model('BotpressNativeChatSync',syncState);
+
+const historySource=new Schema({_id:String,integration:{type:String,required:true},verifiedAt:Date},{timestamps:true});
+export const BotpressHistorySource=mongoose.models.BotpressHistorySource??mongoose.model('BotpressHistorySource',historySource);

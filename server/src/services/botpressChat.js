@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { ChatThread,ChatMessage,NativeChatSync } from '../models/BotpressChat.js';
+import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource } from '../models/BotpressChat.js';
 import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
+import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
 
 export const fail=(status,message)=>{ throw new DomainError(status,message); };
@@ -12,8 +13,8 @@ export async function request(url,headers,body,method=body===undefined?'GET':'PO
   let response;
   try { response=await fetch(url,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(8000),redirect:'error'}); }
   catch { fail(502,'Botpress did not respond'); }
-  if(!response.ok)fail(502,'Botpress returned HTTP '+response.status);
-  return response.json();
+  if(!response.ok)throw new DomainError(502,'Botpress returned HTTP '+response.status,{providerStatus:response.status});
+  try{return await response.json();}catch{fail(502,'Unexpected Botpress JSON response');}
 }
 function chatRequest(thread,path,body){
   if(!bridgeConfigured())fail(503,'Botpress Chat API is not configured');
@@ -104,32 +105,45 @@ export async function readMessages(threadId,{visitor=false,before}={}){
   const docs=await ChatMessage.find(filter).sort({sentAt:-1,_id:-1}).limit(100).lean();
   return docs.reverse().map(m=>({id:String(m._id),sender:m.sender,text:m.text,sentAt:m.sentAt,status:m.status,hidden:m.hidden,actorId:visitor?undefined:m.actorId}));
 }
-export async function probeHistory(){
-  const data=await runtime('conversations',historyParams());
-  if(!Array.isArray(data.conversations))fail(502,'Unexpected Runtime API conversation response');
-  const sample=data.conversations.find(c=>c.id);
-  if(sample){
-    const messages=await runtime('messages',{conversationId:sample.id});
-    if(!Array.isArray(messages.messages))fail(502,'Unexpected Runtime API message response');
-  }
-  return {integration:historyParams().integrationName,conversations:data.conversations.length,messagesEndpointVerified:Boolean(sample),hasMore:Boolean(data.meta?.nextToken)};
+// Scope the administrative override to the configured bot. A different bot falls back to env.
+const historySourceId=()=>hash('botpress-history-source:'+process.env.BOTPRESS_BOT_ID);
+export async function historySource(){
+  const saved=process.env.BOTPRESS_BOT_ID?await BotpressHistorySource.findById(historySourceId()).lean():null;
+  return {integration:saved?.integration||historyParams().integrationName,origin:saved?'crm':'environment',verifiedAt:saved?.verifiedAt||null};
 }
-export async function importHistoryPage(cursor){
-  const data=await runtime('conversations',historyParams(cursor));
+export async function discoverHistory(cursor){
+  try{return {status:'ok',...await discoverRuntimePage(runtime,cursor)};}
+  catch(error){return {status:'error',...runtimeError(error)};}
+}
+export async function probeHistory(integration){
+  const source=integration??(await historySource()).integration;
+  return testRuntimeSource(runtime,source);
+}
+export async function selectHistorySource(integration){
+  if(!validIntegration(integration))fail(400,'Invalid integration name');
+  const result=await probeHistory(integration);
+  if(!result.messagesEndpointVerified)return {saved:false,diagnostic:result};
+  const verifiedAt=new Date();
+  await BotpressHistorySource.updateOne({_id:historySourceId()},{$set:{integration,verifiedAt}},{upsert:true});
+  return {saved:true,source:{integration,origin:'crm',verifiedAt},diagnostic:result};
+}
+export async function importHistoryPage(cursor,integration){
+  const source=integration??(await historySource()).integration;
+  const data=await runtime('conversations',historyParams(cursor,process.env,source));
   if(!Array.isArray(data.conversations))fail(502,'Unexpected Runtime API conversation response');
   let imported=0; const ids=[];
   for(const item of data.conversations??[]){
-    if(!item.id)continue;
+    if(!item?.id||item.integration!==source)continue;
     const id='legacy:'+hash(process.env.BOTPRESS_BOT_ID+':'+item.id);
     const existing=await ChatThread.exists({botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,source:'bridge'});
     if(existing)continue;
     const updated=new Date(item.updatedAt||item.createdAt||0);
-    await ChatThread.updateOne({_id:id},{$set:{historyIntegration:historyParams().integrationName},$setOnInsert:{source:'legacy',status:'closed',botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,lastMessageAt:new Date(item.createdAt||0)}},{upsert:true});
+    await ChatThread.updateOne({_id:id},{$set:{historyIntegration:source},$setOnInsert:{source:'legacy',status:'closed',botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,lastMessageAt:new Date(item.createdAt||0)}},{upsert:true});
     // Mark new/changed conversations for the bounded background reader. Never reset an in-progress page.
     await ChatThread.updateOne({_id:id,$or:[{providerUpdatedAt:{$ne:updated}},{nativeSyncedAt:null},{nativeSyncedAt:{$lt:new Date(Date.now()-86400000)}}]},{$set:{nativeSyncPending:true,providerUpdatedAt:updated}});
     imported++;ids.push(id);
   }
-  return {imported,ids,nextToken:data.meta?.nextToken||null};
+  return {imported,ids,integration:source,nextToken:data.meta?.nextToken||null};
 }
 export async function importMessagePage(thread,cursor){
   const data=await runtime('messages',{conversationId:thread.providerConversationId,...(cursor?{nextToken:cursor}:{})});
@@ -143,27 +157,28 @@ export async function importMessagePage(thread,cursor){
   return {nextToken};
 }
 
-const nativeStateId=()=>hash(process.env.BOTPRESS_BOT_ID+':'+historyParams().integrationName);
-export async function nativeSyncStatus(){
+const nativeStateId=integration=>hash(process.env.BOTPRESS_BOT_ID+':'+integration);
+export async function nativeSyncStatus(source){
   if(!nativeSyncEnabled())return {enabled:false};
-  const state=await NativeChatSync.findById(nativeStateId()).lean();
+  const state=await NativeChatSync.findById(nativeStateId(source??(await historySource()).integration)).lean();
   return {enabled:true,lastSuccessAt:state?.lastSuccessAt,lastError:state?.lastError};
 }
 export async function reconcileNative(){
   if(!nativeSyncEnabled())return {enabled:false};
-  const id=nativeStateId(),lease=randomUUID(),now=new Date();
+  const {integration:source}=await historySource();
+  const id=nativeStateId(source),lease=randomUUID(),now=new Date();
   await NativeChatSync.updateOne({_id:id},{$setOnInsert:{_id:id}},{upsert:true});
   const state=await NativeChatSync.findOneAndUpdate({_id:id,$or:[{leaseUntil:null},{leaseUntil:{$lt:now}}]},{$set:{lease,leaseUntil:new Date(+now+120000)}},{new:true});
   if(!state)return {enabled:true,busy:true};
   let imported=0,synced=0,failed=0,error;
   try{
     try{
-      const page=await importHistoryPage(state.cursor||undefined);
+      const page=await importHistoryPage(state.cursor||undefined,source);
       imported=page.imported;
       await NativeChatSync.updateOne({_id:id,lease},{$set:{cursor:page.nextToken}});
     }catch(e){failed++;error=e instanceof DomainError?e.message:'Native sync failed';}
     // One discovery request and at most two message requests per invocation. The queue rotates fairly.
-    const pending=await ChatThread.find({source:'legacy',botId:process.env.BOTPRESS_BOT_ID,historyIntegration:historyParams().integrationName,nativeSyncPending:true}).sort({nativeSyncAttemptAt:1,_id:1}).limit(2);
+    const pending=await ChatThread.find({source:'legacy',botId:process.env.BOTPRESS_BOT_ID,historyIntegration:source,nativeSyncPending:true}).sort({nativeSyncAttemptAt:1,_id:1}).limit(2);
     for(const thread of pending){
       try{
         await withLease(thread._id,async locked=>{
