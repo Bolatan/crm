@@ -1,0 +1,166 @@
+import {Router} from 'express';
+import {z} from 'zod';
+import Connector from '../models/Connector.js';
+import EnterpriseRecord from '../models/EnterpriseRecord.js';
+import Lead from '../models/Lead.js';
+import User from '../models/User.js';
+import {runInTransaction} from '../services/tx.js';
+import {decryptSecret} from '../services/crypto.js';
+import {resolveFacebookPage} from '../services/facebookPublishing.js';
+import {publishToPlatform} from '../routes/marketing.js';
+import {audit} from './models.js';
+import {allowed,scoped,load,internal,fail,hardRole,role,serialize} from './access.js';
+import {create,checkEstate} from './workflow.js';
+import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES} from './socialPublishingRules.js';
+
+const router=Router();
+const activeConnectors=()=>Connector.find({provider:{$in:['meta','linkedin']},status:{$in:['connected','expiring']}}).sort({updatedAt:-1,_id:-1});
+const atomic=async fn=>{let value;await runInTransaction(async session=>{value=await fn(session);});return value;};
+const schema=z.object({
+ title:z.string().trim().min(1).max(200),estateId:z.string(),unitId:z.string().optional(),
+ destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000),
+ mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
+ scheduledAt:z.string().datetime().optional(),
+ recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
+ templateName:z.string().regex(/^[a-z0-9_]{1,512}$/).optional(),
+}).strict();
+async function consent(req,recipients,session=null){
+ const filter=await scoped(req,'lead',session);
+ const rows=await Lead.find({...filter,consent_whatsapp:true,$and:[{$or:[{normalised_phone:{$in:recipients}},{phone:{$in:recipients}}]}]}).select('phone normalised_phone').session(session).lean();
+ const numbers=new Set(rows.flatMap(l=>[l.phone,l.normalised_phone].filter(Boolean).map(v=>String(v).replace(/\D/g,''))));
+ if(recipients.some(n=>!numbers.has(n.replace(/\D/g,''))))fail(422,'Every WhatsApp recipient must be an accessible active CRM lead with recorded WhatsApp consent');
+}
+async function bound(saved){
+ const connectors=await activeConnectors();
+ const current=destinations(connectors).find(x=>x.key===saved.key);
+ if(!sameDestination(saved,current))fail(409,'Approved destination is no longer configured or has changed; submit a new approval');
+ if(saved.platform==='facebook'){
+  const page=resolveFacebookPage(connectors,saved.target);
+  const token=decryptSecret(page.pageAccessToken);
+  if(!token)fail(409,'Approved Facebook Page token is unavailable');
+  return {facebook:{page,token}};
+ }
+ // TikTok uses the existing configured token, fingerprint-bound to its approval.
+ if(saved.platform==='tiktok')return {connector:{provider:'tiktok'}};
+ const connector=connectors.find(c=>String(c._id)===saved.connectorId);
+ if(!connector)fail(409,'Approved connector is unavailable');
+ return {connector};
+}
+router.get('/',async(req,res)=>{
+ const p=await allowed(req,'marketing_item');
+ const filter=await scoped(req,'marketing_item');
+ const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
+ const choices=await activeConnectors();
+ res.json({records:rows.map(row=>serialize(req,'marketing_item',row)),destinations:destinations(choices).map(({version,...d})=>d),canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
+});
+router.post('/',async(req,res)=>{
+ await allowed(req,'marketing_item','create');
+ const v=schema.parse(req.body);
+ const d=destinations(await activeConnectors()).find(x=>x.key===v.destination);
+ if(!d)fail(422,'Choose an available connected destination');
+ if(v.mediaUrl&&(!v.mediaUrl.startsWith('https://')||new URL(v.mediaUrl).username||new URL(v.mediaUrl).password))fail(422,'Use a public HTTPS media URL');
+ if(v.mediaType!=='none'&&!v.mediaUrl)fail(422,'Provide the media URL');
+ if(d.platform==='instagram'&&(!v.mediaUrl||v.mediaType==='none'))fail(422,'Instagram requires an image or video URL');
+ if(d.platform==='tiktok'&&(!v.mediaUrl||v.mediaType!=='video'||v.content.length>2200))fail(422,'TikTok requires a video URL and a caption of 2,200 characters or fewer');
+ if(d.platform==='linkedin'&&(v.mediaUrl||v.mediaType!=='none'))fail(422,'The existing LinkedIn publisher supports text only');
+ if(d.platform==='whatsapp'&&(v.mediaUrl||v.mediaType!=='none'))fail(422,'WhatsApp uses approved templates rather than free-form media');
+ const recipients=Array.from(new Set(v.recipients||[]));
+ if(d.platform==='whatsapp'&&(!recipients.length||!v.templateName))fail(422,'Select an approved WhatsApp template and recipients');
+ if(v.scheduledAt&&new Date(v.scheduledAt)<=new Date())fail(422,'Choose a future scheduled time');
+ await bound(d);
+ const row=await atomic(async session=>{
+  if(d.platform==='whatsapp')await consent(req,recipients,session);
+  return create(req,'marketing_item',{title:v.title,details:{estateId:v.estateId,...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(v.mediaUrl?{mediaReference:v.mediaUrl}:{})}},session,{
+   destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,
+   ...(d.platform==='whatsapp'?{whatsapp:{recipients,templateName:v.templateName,language:'en_US'}}:{})
+  });
+ });
+ res.status(201).json({record:serialize(req,'marketing_item',row)});
+});
+async function checkReady(req,id,session,scheduled=false){
+ hardRole(req,...PUBLISH_ROLES);
+ const doc=await load(req,'marketing_item',id,session,'edit');
+ const x=doc.details,s=x.socialPublication;
+ if(!s||doc.status!==(scheduled?'scheduled':'approved')||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
+ if(scheduled&&(!s.scheduledAt||new Date(s.scheduledAt)>new Date()))fail(409,'Post is not due yet');
+ if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked by title due diligence');
+ if(x.unitId){
+  const unit=await internal('property_unit',x.unitId,session);
+  if(unit.details.estateId!==x.estateId||await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':unit.id,'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}).session(session))fail(409,'Unit is unavailable for approved marketing');
+ }
+ if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients,session);
+ return doc;
+}
+// Claim and audit BEFORE network IO. Never replay an ambiguous attempt automatically.
+async function claim(req,id,scheduled=false){
+ return atomic(async session=>{
+  const doc=await checkReady(req,id,session,scheduled);
+  const s=doc.details.socialPublication;
+  const schedule=!scheduled&&s.scheduledAt&&new Date(s.scheduledAt)>new Date();
+  doc.status=schedule?'scheduled':'publishing';s.publisherId=req.user.id;s.requestedAt=new Date().toISOString();
+  doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
+  await audit(req,schedule?'social_schedule':'social_claim','marketing_item',id,{after:{status:doc.status,destination:s.destination.key}},session);
+  return doc;
+ });
+}
+async function deliver(req,doc){
+ if(doc.status==='scheduled')return doc;
+ const x=doc.details,s=x.socialPublication;
+ let status,result=null,message=null;
+ try{
+  const binding=await bound(s.destination);
+  // Consent was checked in the claim transaction and is checked again immediately before sending.
+  if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients);
+  try{
+   const post={content:x.content,mediaUrl:x.mediaReference||null,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
+   result=await publishToPlatform(post,x.channel,binding.facebook,binding.connector);
+   status=publicationStatus(x.channel,result);
+  }catch{status='delivery_uncertain';message='Provider request did not return a confirmed result. Check the destination before submitting again.';}
+ }catch{status='blocked';message='Destination, credentials or consent changed before dispatch. Submit a new approval after resolving the issue.';}
+ return atomic(async session=>{
+  const row=await EnterpriseRecord.findOne({_id:doc._id,kind:'marketing_item',status:'publishing'}).session(session);
+  if(!row)fail(409,'Publishing state changed; check the destination');
+  row.status=status;
+  Object.assign(row.details.socialPublication,{result,message,completedAt:new Date().toISOString()});
+  if(status==='published')row.details.publicationDate=new Date();
+  row.markModified('details');await row.save({session});
+  await audit(req,'social_result','marketing_item',row.id,{after:{status,result,message}},session);
+  return row;
+ });
+}
+router.post('/:id/publish',async(req,res)=>{
+ const row=await deliver(req,await claim(req,req.params.id));
+ res.json({record:serialize(req,'marketing_item',row)});
+});
+router.post('/:id/cancel',async(req,res)=>{
+ const row=await atomic(async session=>{
+  hardRole(req,...PUBLISH_ROLES);
+  const doc=await load(req,'marketing_item',req.params.id,session,'edit');
+  if(!doc.details.socialPublication||doc.status!=='scheduled')fail(409,'Only scheduled posts can be cancelled');
+  doc.status='cancelled';doc.updatedBy=req.user.id;await doc.save({session});
+  await audit(req,'social_cancel','marketing_item',doc.id,{after:{status:'cancelled'}},session);
+  return doc;
+ });
+ res.json({record:serialize(req,'marketing_item',row)});
+});
+export async function runScheduledSocialPosts(now=new Date()){
+ const rows=await EnterpriseRecord.find({kind:'marketing_item',deletedAt:null,status:'scheduled','details.socialPublication.scheduledAt':{$lte:now.toISOString()}}).limit(5);
+ let processed=0,blocked=0,errors=0;
+ for(const row of rows){
+  try{
+   const staff=await User.findOne({_id:row.details.socialPublication.publisherId,active:true,mustSetPassword:{$ne:true}});
+   if(!staff)fail(403,'Scheduling staff account is no longer active');
+   const req={user:{id:staff.id,role:staff.role,team:staff.team,clientId:staff.clientId},ip:null};
+   await deliver(req,await claim(req,row.id,true));processed++;
+  }catch(e){
+   if(e.status&&e.status<500){
+    try{await atomic(async session=>{
+     const doc=await EnterpriseRecord.findOneAndUpdate({_id:row._id,status:'scheduled'},{$set:{status:'blocked','details.socialPublication.message':'Scheduled post no longer satisfies permission, consent or property controls'}},{session,new:true});
+     if(doc){await audit({user:{role:'system'},ip:null},'social_schedule_blocked','marketing_item',doc.id,{after:{status:'blocked'}},session);blocked++;}
+    });}catch{errors++;}
+   }else errors++;
+  }
+ }
+ return {processed,blocked,errors};
+}
+export default router;

@@ -1,4 +1,5 @@
 import {Router} from 'express';
+import socialPublishingRouter from './socialPublishing.js';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -22,6 +23,7 @@ const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
 router.use(requireAuth);
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
+router.use('/social-publishing',socialPublishingRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
 const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:roleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false});
 const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];

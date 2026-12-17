@@ -63,7 +63,7 @@ const createRecord=async(req,m,title,details,status,session,amountMinor=0)=>{
  return doc;
 };
 const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(409,'Current state does not permit that action');};
-export async function create(req,m,body,session){
+export async function create(req,m,body,session,socialPublication=null){
  await allowed(req,m,'create');
  const title=requiredText(body.title,'Title',200);
  const details=await validateFields(req,m,body.details,session);
@@ -145,7 +145,7 @@ export async function create(req,m,body,session){
  }
  if(m==='maintenance'){const unit=await internal('property_unit',details.unitId,session);await touchEstate(unit.details.estateId,session);status='open';amount=details.costMinor;}
  if(m==='ticket'){status='open';details.slaDueAt=new Date(Date.now()+DAY).toISOString();}
- if(m==='marketing_item'){await touchEstate(details.estateId,session);if(!await checkEstate(details.estateId,session))fail(409,'Estate is locked by title due diligence');if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}status='submitted';}
+ if(m==='marketing_item'){if(socialPublication)details.socialPublication=socialPublication;await touchEstate(details.estateId,session);if(!await checkEstate(details.estateId,session))fail(409,'Estate is locked by title due diligence');if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}status='submitted';}
  const created=await createRecord(req,m,title,details,status,session,amount);
  if(m==='allocation')await queueClient('allocation:'+created.id,details.clientId,'allocation',m,created.id,'Your allocation letter','Your approved allocation letter is attached. You can also download it in the client portal.',session);
  return created;
@@ -269,7 +269,7 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='rate'){state(doc,['resolved']);const v=Number(input);if(!Number.isInteger(v)||v<1||v>5)fail(422,'Rating must be 1–5');x.satisfaction=v;}else fail(422,'Invalid ticket action');
  }else if(m==='marketing_item'){
   if(action==='approve'||action==='reject'){hardRole(req,'compliance');different(req,doc);state(doc,['submitted']);x.reviewNote=proof();x.reviewerId=req.user.id;doc.status=action==='approve'?'approved':'rejected';if(action==='approve')x.approvalReference='MKT-'+randomUUID();}
-  else if(action==='publish'){hardRole(req,'sales_head','telesales','telesales_supervisor','field_sales');state(doc,['approved']);if(!x.approvalReference||!x.reviewerId)fail(409,'Compliance approval required');if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked');if(x.unitId)await noMaintenance(await internal('property_unit',x.unitId,session),session);doc.status='published';x.publicationDate=now;}
+  else if(action==='publish'){if(x.socialPublication)fail(409,'Use Social Media Publishing to submit this approved post');hardRole(req,'sales_head','telesales','telesales_supervisor','field_sales');state(doc,['approved']);if(!x.approvalReference||!x.reviewerId)fail(409,'Compliance approval required');if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked');if(x.unitId)await noMaintenance(await internal('property_unit',x.unitId,session),session);doc.status='published';x.publicationDate=now;}
   else fail(422,'Invalid marketing action');
  }else if(m==='privacy_request'&&action==='resolve'){state(doc,['open']);x.resolution=proof();doc.status='resolved';}
  else fail(422,'Invalid workflow action');
