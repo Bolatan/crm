@@ -90,3 +90,22 @@ export function deskTicketId(conversation){
   const id=conversation?.ticketId;
   return typeof id==='string'&&/^tkt_[A-Za-z0-9_-]{1,100}$/.test(id)?id:null;
 }
+
+/** Expose only linkage metadata; never dump provider tags, users or payloads. */
+export function deskLinkDiagnostic(conversation){
+ const raw=conversation?.ticketId;
+ return {conversationId:conversation.id,integration:conversation.integration,
+  updatedAt:typeof conversation.updatedAt==='string'?conversation.updatedAt:null,
+  ticketField:!Object.hasOwn(conversation,'ticketId')?'missing':raw==null||raw===''?'empty':deskTicketId(conversation)?'present':'invalid',
+  ticketId:deskTicketId(conversation)};
+}
+export function edgeLookupCandidates(rows,ticketId,offset=0,limit=4){
+ const candidates=rows.filter(row=>row?.integration==='edge'&&validId(row.id));
+ // List linkage is a hint: always re-read the exact conversation before importing or enabling Desk.
+ const hinted=candidates.find(row=>deskTicketId(row)===ticketId);
+ const batch=candidates.slice(offset,offset+limit);
+ return {hinted:hinted?.id||null,ids:Array.from(new Set([...(hinted?[hinted.id]:[]),...batch.map(r=>r.id)])),nextOffset:offset+limit<candidates.length?offset+limit:null,total:candidates.length};
+}
+export function verifiedDeskMatches(results,ticketId){
+ return results.filter(result=>result?.integration==='edge'&&validId(result.id)&&deskTicketId(result)===ticketId);
+}
