@@ -9,8 +9,9 @@ import {decryptSecret} from '../services/crypto.js';
 import {resolveFacebookPage} from '../services/facebookPublishing.js';
 import {publishToPlatform} from '../routes/marketing.js';
 import {audit} from './models.js';
-import {allowed,scoped,load,internal,fail,hardRole,role,serialize} from './access.js';
-import {create,checkEstate} from './workflow.js';
+import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
+import {create,checkMarketingProperty} from './workflow.js';
+import {CONTENT_CATEGORIES,PROPERTY_CATEGORY,marketingScope} from './marketingContentRules.js';
 import {getSocialChannelSettings} from './socialConnections.js';
 import {enabledDestinations} from './socialConnectionRules.js';
 import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES} from './socialPublishingRules.js';
@@ -19,7 +20,7 @@ const router=Router();
 const activeConnectors=()=>Connector.find({provider:{$in:['meta','linkedin']},status:{$in:['connected','expiring']}}).sort({updatedAt:-1,_id:-1});
 const atomic=async fn=>{let value;await runInTransaction(async session=>{value=await fn(session);});return value;};
 const schema=z.object({
- title:z.string().trim().min(1).max(200),estateId:z.string(),unitId:z.string().optional(),
+ title:z.string().trim().min(1).max(200),category:z.enum(CONTENT_CATEGORIES.map(c=>c.id)).default(PROPERTY_CATEGORY),estateId:z.string().optional(),unitId:z.string().optional(),
  destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000),
  mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
  scheduledAt:z.string().datetime().optional(),
@@ -53,11 +54,12 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
+ res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
 });
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
  const v=schema.parse(req.body);
+ const scope=marketingScope(v.category,v.estateId,v.unitId);if(scope.error)fail(422,scope.error);
  const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d)fail(422,'Choose an available connected destination');
  if(v.mediaUrl&&(!v.mediaUrl.startsWith('https://')||new URL(v.mediaUrl).username||new URL(v.mediaUrl).password))fail(422,'Use a public HTTPS media URL');
@@ -72,8 +74,8 @@ router.post('/',async(req,res)=>{
  await bound(d);
  const row=await atomic(async session=>{
   if(d.platform==='whatsapp')await consent(req,recipients,session);
-  return create(req,'marketing_item',{title:v.title,details:{estateId:v.estateId,...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(v.mediaUrl?{mediaReference:v.mediaUrl}:{})}},session,{
-   destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,
+  return create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(v.mediaUrl?{mediaReference:v.mediaUrl}:{})}},session,{
+   category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,
    ...(d.platform==='whatsapp'?{whatsapp:{recipients,templateName:v.templateName,language:'en_US'}}:{})
   });
  });
@@ -86,11 +88,8 @@ async function checkReady(req,id,session,scheduled=false){
  if(!s||doc.status!==(scheduled?'scheduled':'approved')||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
  if(!(await getSocialChannelSettings(session))[x.channel])fail(409,'This publishing channel is disabled by the administrator');
  if(scheduled&&(!s.scheduledAt||new Date(s.scheduledAt)>new Date()))fail(409,'Post is not due yet');
- if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked by title due diligence');
- if(x.unitId){
-  const unit=await internal('property_unit',x.unitId,session);
-  if(unit.details.estateId!==x.estateId||await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':unit.id,'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}).session(session))fail(409,'Unit is unavailable for approved marketing');
- }
+ const scope=await checkMarketingProperty(x,session);
+ if(!scope.requiresEstate&&x.nonPropertyConfirmed!==true)fail(409,'Compliance must confirm the non-property classification');
  if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients,session);
  return doc;
 }
