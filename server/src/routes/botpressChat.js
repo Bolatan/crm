@@ -7,6 +7,9 @@ import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
 import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply,deskHandoffMode,deskMember,performDeskHandoff,findDeskConversation } from '../services/botpressChat.js';
 
+import { readDeskInbox } from '../services/botpressDeskInboxRead.js';
+import { ticketDetail,deskInboxMutation } from '../services/botpressDeskInbox.js';
+import { validTicketId } from '../services/botpressDesk.js';
 import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
 
@@ -63,6 +66,29 @@ router.get('/',async(req,res)=>{
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
   const source=await historySource();
   res.json({deskConfigured:deskConfigured(),deskReplyMode:deskReplyMode(),deskHandoffMode:deskHandoffMode(),deskMemberMapped:Boolean(deskMember(req.user.id)),edgeReplyMode:edgeReplyMode(),historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+});
+// Native Desk inbox is deliberately independent of the Runtime conversation ID.
+const deskCursor=req=>{
+ const cursor=req.query.cursor;
+ if(cursor!==undefined&&(typeof cursor!=='string'||cursor.length>2000))fail(400,'Invalid Desk cursor');
+ return cursor;
+};
+router.get('/desk/inbox',async(req,res)=>{
+ res.json(await readDeskInbox('tickets',{cursor:deskCursor(req)}));
+});
+router.get('/desk/inbox/:ticketId',async(req,res)=>{
+ res.json(await ticketDetail(req.params.ticketId,req.user.id));
+});
+router.get('/desk/inbox/:ticketId/activities',async(req,res)=>{
+ if(!validTicketId(req.params.ticketId))fail(400,'Invalid Desk ticket ID');
+ await ticketDetail(req.params.ticketId,req.user.id);
+ res.json(await readDeskInbox('activities',{ticketId:req.params.ticketId,cursor:deskCursor(req)}));
+});
+router.post('/desk/inbox/:ticketId/operation',async(req,res)=>{
+ const {id,action,confirmed}=req.body||{};
+ const result=await deskInboxMutation(req.params.ticketId,req.user.id,req.user.role,{id,action,confirmed,text:action==='reply'?validMessage(req.body):undefined});
+ if(enabled()&&!result.duplicate)await audit(req,'desk_inbox_'+action,'ticket',req.params.ticketId,{after:{requestId:id,status:result.status}});
+ res.json(result);
 });
 router.post('/desk/find-conversation',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
