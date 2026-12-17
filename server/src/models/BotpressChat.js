@@ -18,6 +18,7 @@ const message = new Schema({
   clientRequestId: String,
   sender: {type:String, enum:['visitor','ai','agent'], required:true},
   text: String, payload: Schema.Types.Mixed, sentAt: Date, actorId: String,
+  providerMessageId: String, deliveryDiagnostic: String,
   status: {type:String, enum:['pending','sent','unknown','accepted','rejected'], default:'sent'},
   hidden: {type:Boolean, default:false}
 }, { timestamps:true });

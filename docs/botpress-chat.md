@@ -62,3 +62,7 @@ References:
 - https://botpress.botpress.support/desk/articles/your-inbox/working-with-tickets
 
 A claimed transcript refreshes the newest Runtime message page every 20 seconds while the assigned agent's inbox is visible; staff can also request **Refresh recent messages**. A persisted per-thread throttle limits upstream reads and does not alter the historical cursor. This is polling, not streaming, and very busy threads may need full transcript refresh.
+
+### Diagnosing uncertain sends
+
+A successful POST with incomplete acknowledgment now triggers a read-only GET /v1/chat/messages/{id} for the returned provider ID. Exact identity, conversation, outgoing direction and text must still match; there is never a second POST. The CRM stores sanitized mismatch/HTTP/timeout diagnostic text and returned provider ID for future checks. For older uncertain replies without an ID, **Check reply outcome** searches one Runtime message page in a bounded send-time window and reports potential exact matches without claiming correlation. No message is resent and a matched message does not prove display on the visitor's widget. Keep test mode until end-to-end delivery is verified.

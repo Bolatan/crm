@@ -30,11 +30,57 @@ export async function prepareEdgeReply(runtime,thread,text,env=process.env){
   // Use the configured, authenticated bot ID (never the visitor or a guessed sender).
   return {conversationId:thread.providerConversationId,userId:botId,type:'text',payload:{text},tags:{}};
 }
-export function verifyAcceptedMessage(result,body){
-  const message=result?.message;
-  if(!validId(message?.id)||message.direction!=='outgoing'||message.conversationId!==body.conversationId||message.userId!==body.userId||message.type!=='text'||message.payload?.text!==body.payload.text)
-    throw new DomainError(502,'Botpress did not confirm the expected outgoing message');
-  return message;
+// getMessage documents a string identifier, not the createMessage user/conversation ID length.
+export const validProviderMessageId=value=>typeof value==='string'&&value.length>0&&value.length<=200&&/^[A-Za-z0-9_-]+$/.test(value);
+export function acknowledgementIssues(result,body,expectedId){
+  const m=result?.message;
+  if(!m||typeof m!=='object')return ['message object missing'];
+  const issues=[];
+  if(!validProviderMessageId(m.id))issues.push('message ID missing or invalid');
+  else if(expectedId&&m.id!==expectedId)issues.push('message ID differs');
+  if(m.direction!=='outgoing')issues.push('outgoing direction not confirmed');
+  if(m.conversationId!==body.conversationId)issues.push('conversation ID differs or missing');
+  if(m.userId!==body.userId)issues.push('bot sender differs or missing');
+  if(m.type!=='text')issues.push('text message type not confirmed');
+  if(m.payload?.text!==body.payload.text)issues.push('text payload differs or missing');
+  return issues;
+}
+export function verifyAcceptedMessage(result,body,expectedId){
+  const issues=acknowledgementIssues(result,body,expectedId);
+  if(issues.length)throw new DomainError(502,'Botpress did not confirm the expected outgoing message: '+issues.join('; '));
+  return result.message;
+}
+export function replyDiagnostic(error){
+  const status=error instanceof DomainError?error.extra?.providerStatus:null;
+  if(Number.isInteger(status))return 'Botpress HTTP '+status;
+  if(error instanceof DomainError){
+    if(error.message.startsWith('Botpress did not confirm the expected outgoing message'))return error.message;
+    if(error.message==='Botpress did not respond')return 'Botpress request timed out or connection failed';
+    if(error.message==='Unexpected Botpress JSON response')return 'Botpress response was not valid JSON';
+  }
+  return 'Request outcome could not be confirmed';
+}
+export async function verifyOrLookup(runtime,result,body){
+  const id=result?.message?.id;
+  try{return {message:verifyAcceptedMessage(result,body),providerMessageId:id};}
+  catch(firstError){
+    if(!validProviderMessageId(id))return {providerMessageId:null,diagnostic:replyDiagnostic(firstError)};
+    try{
+      const lookup=await runtime('messages/'+encodeURIComponent(id),{});
+      return {message:verifyAcceptedMessage(lookup,body,id),providerMessageId:id};
+    }catch(error){
+      return {providerMessageId:id,diagnostic:'Create acknowledgment: '+replyDiagnostic(firstError)+'. Read-only lookup: '+replyDiagnostic(error)};
+    }
+  }
+}
+export function matchingReplyCandidates(rows,body,sentAt){
+  const start=+new Date(sentAt);
+  if(!Number.isFinite(start))return 0;
+  // Matching text/time is only a hint, not proof that this was the CRM request.
+  return rows.filter(m=>{
+    const time=+new Date(m?.createdAt);
+    return Number.isFinite(time)&&time>=start-5000&&time<=start+120000&&acknowledgementIssues({message:m},body).length===0;
+  }).length;
 }
 export function rejectedReply(error){
   return error instanceof DomainError&&[400,401,403,404,409,422].includes(error.extra?.providerStatus);
