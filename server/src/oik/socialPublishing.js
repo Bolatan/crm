@@ -15,7 +15,7 @@ import {dispatchPlan,scheduledSnapshotFilter} from './socialDispatchRules.js';
 import {CONTENT_CATEGORIES,PROPERTY_CATEGORY,marketingScope} from './marketingContentRules.js';
 import {getSocialChannelSettings} from './socialConnections.js';
 import {enabledDestinations} from './socialConnectionRules.js';
-import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES} from './socialPublishingRules.js';
+import {destinations,sameDestination,publicationStatus,SOCIAL_PUBLISH_ROLES,SOCIAL_REVIEW_ROLES,socialPublisherAuthority} from './socialPublishingRules.js';
 
 const router=Router();
 const activeConnectors=()=>Connector.find({provider:{$in:['meta','linkedin']},status:{$in:['connected','expiring']}}).sort({updatedAt:-1,_id:-1});
@@ -55,7 +55,7 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
+ res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
 });
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
@@ -83,7 +83,7 @@ router.post('/',async(req,res)=>{
  res.status(201).json({record:serialize(req,'marketing_item',row)});
 });
 async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
- hardRole(req,...PUBLISH_ROLES);
+ hardRole(req,...SOCIAL_PUBLISH_ROLES);
  const doc=await load(req,'marketing_item',id,session,'edit');
  const x=doc.details,s=x.socialPublication;
  if(!s||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
@@ -100,10 +100,10 @@ async function claim(req,id,mode='legacy',scheduleAt=null,snapshot=null){
  return atomic(async session=>{
   const {doc,plan}=await checkReady(req,id,session,mode,scheduleAt,snapshot);
   const s=doc.details.socialPublication;
-  const before={status:doc.status,scheduledAt:s.scheduledAt||null};
-  doc.status=plan.status;s.scheduledAt=plan.scheduledAt;s.publisherId=req.user.id;s.requestedAt=new Date().toISOString();
+  const before={status:doc.status,scheduledAt:s.scheduledAt||null,publisherAuthority:s.publisherAuthority||null};
+  doc.status=plan.status;s.scheduledAt=plan.scheduledAt;s.publisherId=req.user.id;s.publisherAuthority=socialPublisherAuthority(role(req));s.requestedAt=new Date().toISOString();
   doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
-  await audit(req,plan.action,'marketing_item',id,{before,after:{status:doc.status,scheduledAt:s.scheduledAt,destination:s.destination.key}},session);
+  await audit(req,plan.action,'marketing_item',id,{before,after:{status:doc.status,scheduledAt:s.scheduledAt,destination:s.destination.key,publisherAuthority:s.publisherAuthority}},session);
   return doc;
  });
 }
@@ -145,11 +145,11 @@ router.post('/:id/schedule',async(req,res)=>{
 });
 router.post('/:id/cancel',async(req,res)=>{
  const row=await atomic(async session=>{
-  hardRole(req,...PUBLISH_ROLES);
+  hardRole(req,...SOCIAL_PUBLISH_ROLES);
   const doc=await load(req,'marketing_item',req.params.id,session,'edit');
   if(!doc.details.socialPublication||doc.status!=='scheduled')fail(409,'Only scheduled posts can be cancelled');
   doc.status='cancelled';doc.updatedBy=req.user.id;await doc.save({session});
-  await audit(req,'social_cancel','marketing_item',doc.id,{after:{status:'cancelled'}},session);
+  await audit(req,'social_cancel','marketing_item',doc.id,{after:{status:'cancelled',publisherAuthority:socialPublisherAuthority(role(req))}},session);
   return doc;
  });
  res.json({record:serialize(req,'marketing_item',row)});
