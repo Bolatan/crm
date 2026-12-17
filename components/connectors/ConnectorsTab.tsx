@@ -114,7 +114,7 @@ export function ConnectorsTab({ adapters, connectors, mappings, onRefresh, onMes
     }
   };
 
-  const triggerAction = async (id: string, action: 'health-check' | 'poll' | 'backfill' | 'discover', body?: object) => {
+  const triggerAction = async (id: string, action: 'health-check' | 'poll' | 'backfill' | 'discover' | 'register-webhooks', body?: object) => {
     setBusy(`${action}:${id}`);
     try {
       const res = await apiFetch(`/backend/v1/connectors/${id}/${action}`, {
@@ -134,6 +134,9 @@ export function ConnectorsTab({ adapters, connectors, mappings, onRefresh, onMes
         );
       } else if (action === 'health-check') {
         onMessage(`Health status: ${json.health?.status} (webhook: ${json.health?.webhookStatus})`);
+      } else if (action === 'register-webhooks' || (action === 'discover' && json.connector?.provider === 'linkedin')) {
+        const error = json.connector?.healthError;
+        onMessage(error || `LinkedIn webhook status: ${json.connector?.webhookStatus || 'unknown'}`, Boolean(error));
       } else {
         onMessage('Discovered Pages & Lead Forms updated.');
       }
@@ -329,6 +332,12 @@ export function ConnectorsTab({ adapters, connectors, mappings, onRefresh, onMes
                           </Button>
                         </>
                       )}
+                      {c.provider === 'linkedin' && (
+                        <Button size="sm" variant="outline" onClick={() => triggerAction(c.id, 'register-webhooks')}
+                          disabled={busy === `register-webhooks:${c.id}`}>
+                          Register Webhooks
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -350,6 +359,9 @@ export function ConnectorsTab({ adapters, connectors, mappings, onRefresh, onMes
                     </div>
                   </div>
 
+                  {c.provider === 'linkedin' && c.healthError && !needsReconnect && (
+                    <p className="text-xs text-amber-800 rounded-lg border border-amber-200 bg-amber-50 p-3">{c.healthError}</p>
+                  )}
                   {needsReconnect && (
                     <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div className="flex items-start gap-2 text-xs text-amber-900">

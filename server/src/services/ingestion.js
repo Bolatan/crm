@@ -50,7 +50,12 @@ async function resolveConnectorAndMapping(event) {
   if (event.connectorId) {
     connector = await Connector.findById(event.connectorId);
   }
-  if (!connector) {
+  if (!connector && event.provider === 'linkedin') {
+    const pageId = event.payload?.pageId || event.payload?.owner?.sponsoredAccount?.split(':').pop();
+    if (pageId) connector = await Connector.findOne({ provider: 'linkedin', status: { $ne: 'disconnected' },
+      pages: { $elemMatch: { pageId: String(pageId), enabled: true } } }).sort({ updatedAt: -1 });
+  }
+  if (!connector && event.provider !== 'linkedin') {
     connector = await Connector.findOne({ provider: event.provider, status: { $ne: 'disconnected' } }).sort({
       updatedAt: -1,
     });
@@ -138,6 +143,9 @@ export async function processWebhookEvent(event, { rawOverride = null, hookOverr
     }
 
     const { connector, mapping, formMeta } = await resolveConnectorAndMapping(event);
+    if (event.provider === 'linkedin' && (!connector || connector.status === 'disconnected')) {
+      throw new Error('LinkedIn advertising account is no longer connected');
+    }
     const raw =
       rawOverride ??
       (await adapter.fetchLead({
@@ -154,7 +162,7 @@ export async function processWebhookEvent(event, { rawOverride = null, hookOverr
     };
 
     const mapped = adapter.mapLead(raw, { hook, mapping });
-    const { lead } = await upsertLeadFromMapped(mapped, raw);
+    const { lead, idempotentHit } = await upsertLeadFromMapped(mapped, raw);
 
     event.status = 'processed';
     event.leadId = lead._id;
@@ -166,7 +174,7 @@ export async function processWebhookEvent(event, { rawOverride = null, hookOverr
     event.attempts = attemptNumber;
     event.logs.push({ at: new Date(), status: 'processed', attempt: attemptNumber, error: null });
     await event.save();
-    return { event, lead };
+    return { event, lead, idempotentHit };
   } catch (err) {
     const message = String(err?.message ?? err).slice(0, 500);
     const deadLetter = attemptNumber >= MAX_ATTEMPTS;
@@ -215,6 +223,7 @@ export async function runConnectorPoll(connector, { since = null, formIds = null
 
   const stats = { fetched: 0, created: 0, skippedIdempotent: 0, failed: 0 };
   const allowedForms = formIds?.length ? new Set(formIds.map(String)) : null;
+  const pollCache = new Map();
 
   for (const page of connector.pages ?? []) {
     if (!page.enabled) continue;
@@ -227,6 +236,7 @@ export async function runConnectorPoll(connector, { since = null, formIds = null
         page,
         form,
         since: effectiveSince,
+        pollCache,
       });
 
       for (const item of items) {
@@ -245,12 +255,13 @@ export async function runConnectorPoll(connector, { since = null, formIds = null
           continue;
         }
 
-        const { lead } = await processWebhookEvent(event, {
+        const { lead, idempotentHit } = await processWebhookEvent(event, {
           rawOverride: item.raw,
           hookOverride: item.hook,
         });
         if (lead) {
-          stats.created += 1;
+          if (idempotentHit) stats.skippedIdempotent += 1;
+          else stats.created += 1;
         } else {
           stats.failed += 1;
         }

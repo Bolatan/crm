@@ -109,6 +109,8 @@ export interface ConnectorPage {
   instagramUsername: string | null;
   enabled: boolean;
   subscribedWebhook: boolean;
+  webhookSubscriptionId?: string | null;
+  webhookError?: string | null;
   hasPageToken?: boolean;
   forms: ConnectorForm[];
 }

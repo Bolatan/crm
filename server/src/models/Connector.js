@@ -5,6 +5,8 @@ const { Schema } = mongoose;
 const formQuestionSchema = new Schema(
   {
     key: { type: String, required: true },
+    questionId: { type: String, default: null },
+    options: { type: [{ _id: false, id: String, label: String }], default: [] },
     label: { type: String, default: '' },
     type: { type: String, default: 'CUSTOM' },
   },
@@ -15,6 +17,7 @@ const leadFormSchema = new Schema(
   {
     formId: { type: String, required: true },
     formName: { type: String, default: '' },
+    linkedinVersionId: { type: String, default: null },
     status: { type: String, default: 'ACTIVE' },
     placement: { type: String, enum: ['facebook', 'instagram', 'both', 'linkedin', 'tiktok', 'other'], default: 'both' },
     enabled: { type: Boolean, default: true },
@@ -35,6 +38,8 @@ const pageAssetSchema = new Schema(
     instagramUsername: { type: String, default: null },
     enabled: { type: Boolean, default: true },
     subscribedWebhook: { type: Boolean, default: false },
+    webhookSubscriptionId: { type: String, default: null },
+    webhookError: { type: String, default: null },
     forms: { type: [leadFormSchema], default: [] },
   },
   { _id: false },
