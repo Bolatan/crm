@@ -5,12 +5,15 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative } from '../services/botpressChat.js';
+
+import { chatProvider } from '../services/botpressChatUtils.js';
 
 export const visitorRouter=Router();
 visitorRouter.use((req,res,next)=>{
   res.set('Cache-Control','no-store');
   if(!bridgeAuthorized(req.get('x-chat-bridge-key')))return res.status(401).json({error:'Unauthorized bridge'});
+  if(!bridgeConfigured())return res.status(503).json({error:'Chat API bridge disabled'});
   next();
 });
 visitorRouter.use(async(_req,_res,next)=>{await connectDB();next();});
@@ -52,12 +55,20 @@ router.use(async(req,res,next)=>{
   }else if(!['admin','manager','rep'].includes(req.user.role))fail(403,'Staff access required');
   next();
 });
-const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor});
+const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor,nativeSyncedAt:t.nativeSyncedAt});
 router.get('/',async(req,res)=>{
   const before=req.query.before;
   const filter=before&&typeof before==='string'&&!Number.isNaN(+new Date(before))?{lastMessageAt:{$lt:new Date(before)}}:{};
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
-  res.json({threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+  res.json({threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+});
+router.post('/history/sync',async(req,res)=>{
+  if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
+  res.json(await reconcileNative());
+});
+router.post('/history/probe',async(req,res)=>{
+  if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
+  res.json(await probeHistory());
 });
 router.post('/history/import',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
@@ -69,7 +80,7 @@ router.get('/:id',async(req,res)=>{
   const thread=await ChatThread.findById(req.params.id);
   if(!thread)fail(404,'Conversation not found');
   let warning;
-  if(thread.source==='bridge'&&thread.providerConversationId&&thread.status==='ai'){
+  if(bridgeConfigured()&&thread.source==='bridge'&&thread.providerConversationId&&thread.status==='ai'){
     try{await withLease(thread._id,refreshBridge);}catch(e){warning='AI message synchronisation delayed';}
   }
   const before=typeof req.query.before==='string'&&!Number.isNaN(+new Date(req.query.before))?req.query.before:undefined;
@@ -84,7 +95,8 @@ router.post('/:id/history',async(req,res)=>{
 });
 router.post('/:id/status',async(req,res)=>{
   const t=await ChatThread.findById(req.params.id);
-  if(!t||t.source!=='bridge')fail(409,'Imported conversations are read-only');
+  if(!t||t.source!=='bridge')fail(409,'Native Botpress conversations are read-only; use Botpress Desk for handoff');
+  if(!bridgeConfigured())fail(503,'Chat API bridge disabled');
   const status=req.body?.status;
   if(!['ai','human','closed'].includes(status))fail(400,'Invalid status');
   await withLease(t._id,async locked=>{
@@ -99,7 +111,8 @@ router.post('/:id/status',async(req,res)=>{
 });
 router.post('/:id/reply',async(req,res)=>{
   const text=validMessage(req.body), t=await ChatThread.findById(req.params.id);
-  if(!t||t.source!=='bridge')fail(409,'Imported conversations are read-only');
+  if(!t||t.source!=='bridge')fail(409,'Native Botpress conversations are read-only; use Botpress Desk for handoff');
+  if(!bridgeConfigured())fail(503,'Chat API bridge disabled');
   const id=req.body?.id;
   if(typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))fail(400,'Invalid message request ID');
   await withLease(t._id,async locked=>{

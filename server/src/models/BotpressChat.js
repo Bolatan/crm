@@ -7,10 +7,12 @@ const thread = new Schema({
   status: { type: String, enum: ['ai', 'human', 'closed'], default: 'ai' },
   assignedTo: String, lastMessageAt: Date, lastMessage: String,
   lease: String, leaseUntil: Date, lastSendAt: Date, syncError: String,
-  historicalCursor: String, historicalComplete: Boolean
+  historicalCursor: String, historicalComplete: Boolean,
+  nativeSyncPending: Boolean, nativeSyncAttemptAt: Date, nativeSyncedAt: Date, providerUpdatedAt: Date, historyIntegration: String
 }, { timestamps: true });
 thread.index({ lastMessageAt: -1, _id: 1 });
 thread.index({ botId: 1, providerConversationId: 1 });
+thread.index({botId:1,historyIntegration:1,nativeSyncPending:1,nativeSyncAttemptAt:1});
 const message = new Schema({
   threadId: {type:String, required:true}, externalId: {type:String, required:true},
   clientRequestId: String,
@@ -24,3 +26,6 @@ message.index({threadId:1,clientRequestId:1},{unique:true,partialFilterExpressio
 message.index({threadId:1,sentAt:-1,_id:-1});
 export const ChatThread=mongoose.models.BotpressChatThread??mongoose.model('BotpressChatThread',thread);
 export const ChatMessage=mongoose.models.BotpressChatMessage??mongoose.model('BotpressChatMessage',message);
+
+const syncState=new Schema({_id:String,cursor:String,lease:String,leaseUntil:Date,lastSuccessAt:Date,lastError:String},{timestamps:true});
+export const NativeChatSync=mongoose.models.BotpressNativeChatSync??mongoose.model('BotpressNativeChatSync',syncState);

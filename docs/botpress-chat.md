@@ -1,30 +1,43 @@
-# Botpress chat bridge for the property website
+# Botpress conversation inbox
 
-The CRM inbox is at `/conversations`. In controlled OiK mode it is available to administrators and Client Experience users with full Client Care edit permissions; legacy mode allows CRM staff to use the inbox. Replies require taking ownership of a live conversation. The new property widget receives replies from the CRM itself, not from a synthetic visitor message sent to Botpress.
+## Existing Viber chatbot (default)
 
-## Configure
+The Property project keeps its published Viber Edge widget and its existing sessions, bot ID and AI logic. The CRM does not call private Edge endpoints or replace the chatbot. Viber's documented human handoff is **Botpress Desk** (Build > Escalation), not the separate Chat API integration.
 
-1. Confirm that the bot supports the official Botpress **Chat integration** (https://botpress.com/docs/api-reference/chat-api/introduction/). The existing Viber Edge widget uses a different interface. If the existing bot cannot install Chat, use a compatible published bot configured with the same property knowledge. Confirm that the workspace permits a custom branded frontend.
-2. In the Chat integration set a strong random encryption key for manual authentication. Copy the webhook ID from the integration settings. Publish the bot.
-3. Configure these server-side CRM Vercel environment variables:
+Set server-only CRM deployment variables:
 
-| Name | Value |
+| Variable | Purpose |
 | --- | --- |
-| BOTPRESS_BOT_ID | Published bot ID |
-| BOTPRESS_CHAT_WEBHOOK_ID | Chat integration webhook ID (not the bot ID) |
-| BOTPRESS_CHAT_ENCRYPTION_KEY | Same 32+ character encryption key set in Chat integration |
-| BOTPRESS_BRIDGE_SECRET | Independent random 32+ character key shared with property backend |
-| BOTPRESS_API_TOKEN | Optional Botpress Runtime API token for historical import |
-| BOTPRESS_HISTORY_INTEGRATION | Optional actual native integration name, defaults to webchat |
+| BOTPRESS_CHAT_PROVIDER | `viber` (default) |
+| BOTPRESS_BOT_ID | `a5d9e550-51c7-4ae5-ab38-654086f99f35` for the existing property bot |
+| BOTPRESS_API_TOKEN | Personal access token from your Botpress profile with access to that bot |
+| BOTPRESS_HISTORY_INTEGRATION | Runtime API integration name; defaults to `webchat`. Change only to a verified name. |
+| BOTPRESS_NATIVE_SYNC_ENABLED | `true` only after confirming the Runtime API exposes your Viber transcripts |
 
-4. Deploy the CRM. In the property Vercel project set `CRM_CHAT_URL=https://crm-eight-sigma-12.vercel.app/`, the matching `BOTPRESS_BRIDGE_SECRET`, and `CRM_CHAT_ENABLED=true`. Redeploy. Leaving the flag off preserves the current native widget. Neither shared key belongs in a NEXT_PUBLIC variable.
-5. Confirm a new property visitor can send a message, receive a Botpress response, and see the thread in CRM. Take over in CRM, send a reply and confirm the visitor receives it. Send a visitor reply while in human mode; it must reach CRM without being sent to Botpress. Resume AI and test again. Resolve and start a new chat. Sign out and confirm the CRM inbox requires login.
-6. With a valid Runtime token, click **Import previous chats** in the CRM. It follows conversation and message pages and deduplicates by provider message ID. Legacy threads are read-only; existing native sessions cannot receive this custom widget's CRM replies. Confirm the Runtime API actually exposes the Viber conversations before assuming they are imported. If the old bot differs from the new bot, import with its ID and token before changing bot configuration; do not change configuration while live visitor sessions are in use.
+No Chat webhook ID, encryption key or bridge secret is needed for Viber mode. Never expose the PAT to the browser.
 
-## Operational details and limits
+1. Deploy and visit CRM /conversations as an administrator.
+2. Send a distinctive test message from the unchanged Property Viber widget.
+3. Click **Test Runtime API**. This makes authenticated, read-only requests to the documented Cloud Runtime listConversations and listMessages endpoints. It verifies **access**, not that returned items are definitely Viber. No matching conversations means compatibility is unverified. A 401/403/404 or missing test transcript is not a reason to use an undocumented API.
+4. Click **Sync from Botpress** and locate the test message. Check older transcripts and the bot reply. If the message does not appear, contact Botpress support to confirm Runtime API access and the native integration name for this Viber bot. Do not enable background sync until this succeeds.
+5. Enable `BOTPRESS_NATIVE_SYNC_ENABLED=true` and redeploy. The existing daily reconciliation job scans one conversation page and up to two pending message pages per invocation; the administrator's visible CRM inbox also runs a bounded batch every minute. Cursors persist in MongoDB; manual Sync from Botpress walks all pages. Messages deduplicate by provider ID. New/changed and older transcripts are queued, so large backlogs can take time. No additional Vercel cron is required. This is not a realtime webhook.
+6. For human support, configure Viber Build > Escalation, enable escalation, decide when to escalate, publish, and test delivery from Botpress Desk. The CRM links to Desk. **Native Viber replies and AI takeover cannot be performed inside the CRM:** the verified Desk PAT documentation provides read-ticket examples, not a documented native send/reply operation with a supported Viber conversation mapping. The CRM deliberately does not simulate agent requests as visitors or claim delivery. Imported native transcripts are read-only. The available Runtime API may not expose Viber native messages, including Desk replies; verify in your environment.
+
+References:
+- https://botpress.com/docs/viber/build/behavior/
+- https://botpress.com/docs/api-reference/runtime-api/openapi/listConversations/
+- https://botpress.com/docs/api-reference/runtime-api/openapi/listMessages/
+- https://botpress.botpress.support/desk/articles/developers/desk-api-authentication
+
+## Optional separate Chat API bridge (not Viber)
+
+Only use this for a bot which explicitly supports the documented Chat integration. Configure `BOTPRESS_CHAT_PROVIDER=chat-api`, `BOTPRESS_BOT_ID`, `BOTPRESS_CHAT_WEBHOOK_ID`, `BOTPRESS_CHAT_ENCRYPTION_KEY` (same 32+ character manual authentication key configured in Chat), and `BOTPRESS_BRIDGE_SECRET` (independent random 32+ character shared secret). On Property configure `CRM_CHAT_PROVIDER=chat-api`, `CRM_CHAT_ENABLED=true`, `CRM_CHAT_URL=https://crm-eight-sigma-12.vercel.app/`, and the same shared secret. Redeploy both. This opts into a distinct custom chat, not the native Viber session. Verify the bot and plan permit this client. Ensure new AI responses, takeover, visitor replies, resume and resolve work before using it publicly.
+
+
 
 - The property server issues an opaque HttpOnly visitor cookie. The CRM authorizes only its matching thread using a SHA-256 hash and verifies the server-to-server key. Botpress authentication is server-only, with signed per-user JWTs. Agent routes use existing CRM authentication and the controlled workspace's Client Care scope.
-- Active chat clients poll every three seconds; the CRM list polls every ten seconds. Shared MongoDB storage avoids Vercel WebSocket requirements and extra cron entries. Existing daily operations reconcile a bounded set of recent AI threads. Legacy history import is a manual paginated action, not a native Webchat webhook subscription. Incoming customer messages and human replies are stored immediately; Botpress AI messages are retrieved by polling. A message generated while no customer or staff member is polling may be delayed.
+- Active chat clients poll every three seconds; the CRM list polls every ten seconds. Shared MongoDB storage avoids Vercel WebSocket requirements and extra cron entries. Existing daily operations reconcile a bounded set of recent AI threads. Native import is paginated polling, not a native webhook subscription. Incoming customer messages and human replies are stored immediately; Botpress AI messages are retrieved by polling. A message generated while no customer or staff member is polling may be delayed.
 - Imported historical conversations are read-only. Human takeover stops future visitor messages from being forwarded to the Chat API, and AI messages first observed while human-controlled are hidden from the customer. In-flight bot responses are not cancellable and late responses after resume may appear. Human-only messages live in CRM; they are not written into Botpress history, so the bot does not automatically acquire human transcript context on resume.
 - The bridge supports text. Other Botpress payload types are preserved server-side but displayed as labels. No file upload, rich buttons, external agent notifications or automatic lead matching in this first implementation. OiK mode audits staff replies and status changes. Verify consent/retention policies and add deployment-level IP/abuse limits before public rollout.
 - Failed/uncertain AI delivery is displayed; a provider timeout does not guarantee the request was rejected. Inspect conversation before manually retrying. Provider integrations, credentials, quota and actual live delivery require verification in the user's environment.
+
