@@ -8,7 +8,9 @@ import {runInTransaction} from '../services/tx.js';
 import {decryptSecret} from '../services/crypto.js';
 import {resolveFacebookPage} from '../services/facebookPublishing.js';
 import {publishToPlatform} from '../routes/marketing.js';
-import {audit} from './models.js';
+import {instagramVideo,instagramContinuation} from '../services/instagramVideoPublishing.js';
+import {audit,OikConfig} from './models.js';
+import {cloudinaryConfig,mediaTypes,mediaError,uploadSignature,lookupAsset} from './socialMediaUpload.js';
 import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
 import {create,checkMarketingProperty} from './workflow.js';
 import {dispatchPlan,scheduledSnapshotFilter} from './socialDispatchRules.js';
@@ -24,6 +26,7 @@ const schema=z.object({
  title:z.string().trim().min(1).max(200),category:z.enum(CONTENT_CATEGORIES.map(c=>c.id)).default(PROPERTY_CATEGORY),estateId:z.string().optional(),unitId:z.string().optional(),
  destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000),
  mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
+ mediaAsset:z.object({assetId:z.string().regex(/^[a-f0-9]{32}$/i),version:z.number().int().positive()}).strict().optional(),
  scheduledAt:z.string().datetime().optional(),
  recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
  templateName:z.string().regex(/^[a-z0-9_]{1,512}$/).optional(),
@@ -55,7 +58,22 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
+ res.json({mediaUploadEnabled:p.create&&Boolean(cloudinaryConfig()),contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
+});
+router.post('/media-upload',async(req,res)=>{
+ await allowed(req,'marketing_item','create');
+ const config=cloudinaryConfig();if(!config)fail(503,'Cloudinary media uploads are not configured; use a public HTTPS media URL instead');
+ const v=z.object({destination:z.string().min(1).max(300),mediaType:z.enum(['image','video'])}).strict().parse(req.body);
+ const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
+ if(!d||!mediaTypes(d.platform).includes(v.mediaType))fail(422,'Choose an available destination that supports this media type');
+ // Unique daily counter; the existing capture-key cleanup expires old counters.
+ const key='capture:social-upload:'+req.user.id+':'+new Date().toISOString().slice(0,10);
+ let counter;
+ try{counter=await OikConfig.findOneAndUpdate({key},{$inc:{value:1}},{upsert:true,new:true});}catch(e){if(e?.code===11000)fail(429,'Retry the upload request');throw e;}
+ if(Number(counter.value)>20)fail(429,'Daily media upload limit reached (20 requests per user)');
+ const signed=uploadSignature(config,req.user.id,d.platform,v.mediaType);
+ await audit(req,'social_media_upload_authorized','marketing_item',null,{after:{platform:d.platform,mediaType:v.mediaType,publicId:signed.params.public_id}});
+ res.set('Cache-Control','no-store').json(signed);
 });
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
@@ -63,12 +81,13 @@ router.post('/',async(req,res)=>{
  const scope=marketingScope(v.category,v.estateId,v.unitId);if(scope.error)fail(422,scope.error);
  const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d)fail(422,'Choose an available connected destination');
- if(v.mediaUrl&&(!v.mediaUrl.startsWith('https://')||new URL(v.mediaUrl).username||new URL(v.mediaUrl).password))fail(422,'Use a public HTTPS media URL');
- if(v.mediaType!=='none'&&!v.mediaUrl)fail(422,'Provide the media URL');
- if(d.platform==='instagram'&&(!v.mediaUrl||v.mediaType==='none'))fail(422,'Instagram requires an image or video URL');
- if(d.platform==='tiktok'&&(!v.mediaUrl||v.mediaType!=='video'||v.content.length>2200))fail(422,'TikTok requires a video URL and a caption of 2,200 characters or fewer');
- if(d.platform==='linkedin'&&(v.mediaUrl||v.mediaType!=='none'))fail(422,'The existing LinkedIn publisher supports text only');
- if(d.platform==='whatsapp'&&(v.mediaUrl||v.mediaType!=='none'))fail(422,'WhatsApp uses approved templates rather than free-form media');
+ const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.content);if(error)fail(422,error);
+ let asset=null;
+ if(v.mediaAsset){
+  if(v.mediaType==='none'||!v.mediaUrl)fail(422,'Select the uploaded image or video');
+  try{asset=await lookupAsset(cloudinaryConfig(),{...v.mediaAsset,type:v.mediaType,url:v.mediaUrl,platform:d.platform},req.user.id);}catch{fail(503,'Uploaded media could not be verified; try again');}
+  if(!asset)fail(422,'The uploaded file is invalid, too large, changed, or belongs to another user');
+ }
  const recipients=Array.from(new Set(v.recipients||[]));
  if(d.platform==='whatsapp'&&(!recipients.length||!v.templateName))fail(422,'Select an approved WhatsApp template and recipients');
  if(v.scheduledAt&&new Date(v.scheduledAt)<=new Date())fail(422,'Choose a future scheduled time');
@@ -76,7 +95,7 @@ router.post('/',async(req,res)=>{
  const row=await atomic(async session=>{
   if(d.platform==='whatsapp')await consent(req,recipients,session);
   return create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(v.mediaUrl?{mediaReference:v.mediaUrl}:{})}},session,{
-   category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,
+   category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,...(asset?{mediaAsset:asset}:{}),
    ...(d.platform==='whatsapp'?{whatsapp:{recipients,templateName:v.templateName,language:'en_US'}}:{})
   });
  });
@@ -88,7 +107,11 @@ async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
  const x=doc.details,s=x.socialPublication;
  if(!s||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
  if(mode==='due'&&(!snapshot||String(s.publisherId)!==String(snapshot.details.socialPublication.publisherId)||s.scheduledAt!==snapshot.details.socialPublication.scheduledAt||+doc.updatedAt!==+snapshot.updatedAt))fail(409,'Scheduled post changed; the next due batch will recheck it');
- const plan=dispatchPlan(doc.status,s.scheduledAt,mode,scheduleAt);if(plan.error)fail(409,plan.error);
+ let plan;
+ if(mode==='instagram_continue'){
+  const error=instagramContinuation(doc.status,x.channel,s.mediaType,s.result,s.completedAt);if(error)fail(409,error);
+  plan={status:'publishing',scheduledAt:s.scheduledAt||null,action:'social_instagram_continue'};
+ }else{plan=dispatchPlan(doc.status,s.scheduledAt,mode,scheduleAt);if(plan.error)fail(409,plan.error);}
  if(!(await getSocialChannelSettings(session))[x.channel])fail(409,'This publishing channel is disabled by the administrator');
  const scope=await checkMarketingProperty(x,session);
  if(!scope.requiresEstate&&x.nonPropertyConfirmed!==true)fail(409,'Compliance must confirm the non-property classification');
@@ -107,20 +130,30 @@ async function claim(req,id,mode='legacy',scheduleAt=null,snapshot=null){
   return doc;
  });
 }
-async function deliver(req,doc){
+async function deliver(req,doc,continueInstagram=false){
  if(doc.status==='scheduled')return doc;
  const x=doc.details,s=x.socialPublication;
  let status,result=null,message=null;
  try{
   const binding=await bound(s.destination);
+  if(s.mediaAsset){const asset=await lookupAsset(cloudinaryConfig(),{...s.mediaAsset,type:s.mediaType,url:x.mediaReference,platform:x.channel},s.mediaAsset.owner);if(!asset)fail(409,'Approved uploaded media is no longer available or unchanged');}
   // Consent was checked in the claim transaction and is checked again immediately before sending.
   if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients);
   try{
    const post={content:x.content,mediaUrl:x.mediaReference||null,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
-   result=await publishToPlatform(post,x.channel,binding.facebook,binding.connector);
-   status=publicationStatus(x.channel,result);
-  }catch{status='delivery_uncertain';message='Provider request did not return a confirmed result. Check the destination before submitting again.';}
- }catch{status='blocked';message='Destination, credentials or consent changed before dispatch. Submit a new approval after resolving the issue.';}
+   if(x.channel==='instagram'&&s.mediaType==='video'){
+    const connector=binding.connector,page=connector.pages?.find(p=>p.instagramAccountId===s.destination.target);
+    const token=decryptSecret(page?.pageAccessToken)||decryptSecret(connector.accessToken);
+    result=await instagramVideo({graphVersion:process.env.META_GRAPH_API_VERSION||'v27.0',accountId:s.destination.target,token,mediaUrl:post.mediaUrl,caption:post.content,...(continueInstagram?{containerId:s.result.containerId}:{})});
+    status=result.status;
+    if(status==='processing')message='Instagram is processing this video. Wait at least one minute, then use Complete Instagram publication.';
+    if(status==='failed')message='Instagram reports that this media container failed or expired. Check the provider before creating a new post.';
+   }else{
+    result=await publishToPlatform(post,x.channel,binding.facebook,binding.connector);
+    status=publicationStatus(x.channel,result);
+   }
+  }catch{if(continueInstagram)result=s.result;status='delivery_uncertain';message='Provider request did not return a confirmed result. Check the destination before submitting again.';}
+ }catch{if(continueInstagram)result=s.result;status='blocked';message='Destination, credentials, consent or approved media changed before dispatch. Submit a new approval after resolving the issue.';}
  return atomic(async session=>{
   const row=await EnterpriseRecord.findOne({_id:doc._id,kind:'marketing_item',status:'publishing'}).session(session);
   if(!row)fail(409,'Publishing state changed; check the destination');
@@ -135,6 +168,10 @@ async function deliver(req,doc){
 router.post('/:id/publish',async(req,res)=>{
  const body=z.object({mode:z.enum(['now']).optional()}).strict().parse(req.body||{});
  const row=await deliver(req,await claim(req,req.params.id,body.mode||'legacy'));
+ res.json({record:serialize(req,'marketing_item',row)});
+});
+router.post('/:id/complete-instagram',async(req,res)=>{
+ const row=await deliver(req,await claim(req,req.params.id,'instagram_continue'),true);
  res.json({record:serialize(req,'marketing_item',row)});
 });
 router.post('/:id/schedule',async(req,res)=>{

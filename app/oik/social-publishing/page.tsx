@@ -7,9 +7,21 @@ import {apiFetch} from '@/lib/api';
 type Destination={key:string;platform:string;label:string};
 type ContentCategory={id:string;label:string;requiresEstate:boolean};
 type Entry={id:string;title:string;status:string;details:{channel:string;content:string;reviewAuthority?:string;estateId?:string;unitId?:string;mediaReference?:string;approvalReference?:string;socialPublication:{publisherAuthority?:string;category?:string;destination:Destination;mediaType:string;scheduledAt?:string;whatsapp?:{recipients:string[];templateName:string};result?:Record<string,unknown>;message?:string}}};
-type Data={role?:string;contentCategories:ContentCategory[];channels?:Record<string,boolean>;records:Entry[];destinations:Destination[];canSubmit:boolean;canReview:boolean;canPublish:boolean;canManageConnections?:boolean};
+type MediaAsset={assetId:string;version:number};
+type Data={mediaUploadEnabled?:boolean;role?:string;contentCategories:ContentCategory[];channels?:Record<string,boolean>;records:Entry[];destinations:Destination[];canSubmit:boolean;canReview:boolean;canPublish:boolean;canManageConnections?:boolean};
 type Estate={id:string;title:string;details?:{estateId?:string;titleLocked?:boolean}};
 const base='/backend/v1/oik';
+const mediaChoices=(platform?:string)=>platform==='facebook'?['none','image','video']:platform==='instagram'?['image','video']:platform==='tiktok'?['video']:['none'];
+function MediaPreview({url,type}:{url:string;type:string}){
+ let parsed:URL;try{parsed=new URL(url);}catch{return null;}
+ if(parsed.protocol!=='https:'||parsed.username||parsed.password)return null;
+ const uploaded=parsed.hostname==='res.cloudinary.com'&&/^\/[a-zA-Z0-9_-]+\/(image|video)\/upload\/v\d+\/oik-social\//.test(parsed.pathname);
+ return <div className="space-y-2">
+  {uploaded&&type==='image'&&<img src={url} alt="Social post image preview" className="max-h-64 max-w-full rounded-lg border object-contain" referrerPolicy="no-referrer"/>}
+  {uploaded&&type==='video'&&<video src={url} controls preload="metadata" className="max-h-64 w-full max-w-lg rounded-lg border bg-black"/>}
+  <a href={url} target="_blank" rel="noopener noreferrer" className="block break-all text-xs text-emerald-800 underline">Open {type==='none'?'link':type} in a new tab</a>
+ </div>;
+}
 function localInputValue(value?:string){
  if(!value)return '';
  const date=new Date(value);if(!Number.isFinite(+date)||+date<=Date.now())return '';
@@ -26,6 +38,7 @@ async function call(path:string,body?:unknown){
 export default function SocialPublishing(){
  const [data,setData]=useState<Data|null>(null),[estates,setEstates]=useState<Estate[]>([]),[units,setUnits]=useState<Estate[]>([]);
  const [title,setTitle]=useState(''),[category,setCategory]=useState(''),[estate,setEstate]=useState(''),[unit,setUnit]=useState(''),[destination,setDestination]=useState(''),[content,setContent]=useState(''),[mediaType,setMediaType]=useState('none'),[mediaUrl,setMediaUrl]=useState(''),[schedule,setSchedule]=useState(''),[template,setTemplate]=useState(''),[recipients,setRecipients]=useState('');
+ const [mediaAsset,setMediaAsset]=useState<MediaAsset|null>(null),[uploading,setUploading]=useState(false),[fileName,setFileName]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const [reviewNotes,setReviewNotes]=useState<Record<string,string>>({}),[nonPropertyConfirmed,setNonPropertyConfirmed]=useState<Record<string,boolean>>({}),[scheduleDates,setScheduleDates]=useState<Record<string,string>>({});
  const selected=data?.destinations.find(d=>d.key===destination);
@@ -46,10 +59,29 @@ export default function SocialPublishing(){
  },[]);
  useEffect(()=>{void refresh();},[refresh]);
  const run=async(fn:()=>Promise<unknown>,notice:string)=>{setBusy(true);setError('');setMessage('');try{await fn();setMessage(notice);await refresh();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
- const submit=()=>run(async()=>{
-  await call('/social-publishing',{title,category,...(propertyPost?{estateId:estate,...(unit?{unitId:unit}:{})}:{}),destination,content,mediaType,...(mediaUrl?{mediaUrl}:{}),...(schedule?{scheduledAt:new Date(schedule).toISOString()}:{}),...(selected?.platform==='whatsapp'?{templateName:template,recipients:recipients.split(/[\n,;]+/).map(n=>n.trim()).filter(Boolean)}:{})});
-  setTitle('');setCategory('');setEstate('');setUnit('');setContent('');setMediaUrl('');setSchedule('');setTemplate('');setRecipients('');
- },'Submitted for compliance approval. Nothing has been sent.');
+ const clearMedia=()=>{setMediaUrl('');setMediaAsset(null);setFileName('');};
+ const upload=async(file:File)=>{
+  if(!selected||uploading||!['image','video'].includes(mediaType))return;
+  const type=mediaType,platform=selected.platform;
+  const valid=type==='video'?['video/mp4']:platform==='instagram'?['image/jpeg']:['image/jpeg','image/png'];
+  const max=(type==='video'?50:8)*1024*1024;
+  if(!valid.includes(file.type)||file.size===0||file.size>max){setError(type==='video'?'Select an MP4 video up to 50 MB.':platform==='instagram'?'Select a JPEG image up to 8 MB.':'Select a JPEG or PNG image up to 8 MB.');return;}
+  setUploading(true);setError('');setMessage('');
+  try{
+   const signed=await call('/social-publishing/media-upload',{destination,mediaType:type});
+   const body=new FormData();Object.entries(signed.params as Record<string,string>).forEach(([key,value])=>body.append(key,value));
+   body.append('api_key',signed.apiKey);body.append('signature',signed.signature);body.append('file',file);
+   // Do not forward CRM session cookies or bearer credentials to Cloudinary.
+   const response=await fetch(signed.url,{method:'POST',body,credentials:'omit'});
+   const result=await response.json().catch(()=>({}));
+   if(!response.ok||typeof result.secure_url!=='string'||result.resource_type!==type||typeof result.asset_id!=='string'||!Number.isInteger(result.version))throw Error('Upload failed. Check the format, connection and Cloudinary limits, then try again.');
+   setMediaAsset({assetId:result.asset_id,version:result.version});setMediaUrl(result.secure_url);setFileName(file.name);
+  }catch(e){setError((e as Error).message);}finally{setUploading(false);}
+ };
+ const submit=()=>{if(busy||uploading)return;return run(async()=>{
+  await call('/social-publishing',{title,category,...(propertyPost?{estateId:estate,...(unit?{unitId:unit}:{})}:{}),destination,content,mediaType,...(mediaUrl?{mediaUrl}:{}),...(mediaAsset?{mediaAsset}:{}),...(schedule?{scheduledAt:new Date(schedule).toISOString()}:{}),...(selected?.platform==='whatsapp'?{templateName:template,recipients:recipients.split(/[\n,;]+/).map(n=>n.trim()).filter(Boolean)}:{})});
+  setTitle('');setCategory('');setEstate('');setUnit('');setContent('');clearMedia();setSchedule('');setTemplate('');setRecipients('');
+ },'Submitted for compliance approval. Nothing has been sent.');};
  const review=(row:Entry,action:'approve'|'reject')=>{
   const general=action==='approve'&&!!row.details.socialPublication.category&&row.details.socialPublication.category!=='property_advertisement';
   const evidence=(reviewNotes[row.id]||'').trim();
@@ -82,13 +114,24 @@ export default function SocialPublishing(){
      <div><label className="block text-sm">Unit (optional)<select className={input} value={unit} disabled={!selectedEstateReady||inventoryLoading||!!unitError} onChange={e=>setUnit(e.target.value)}><option value="">Whole estate</option>{units.filter(r=>r.details?.estateId===estate).map(r=><option key={r.id} value={r.id}>{r.title}</option>)}</select></label>{unitError&&<p className="text-xs text-amber-800">{unitError}</p>}</div>
     </>}
     {contentCategory&&!propertyPost&&<p className="text-xs text-slate-600 sm:col-span-2">No estate is required for this category. Do not use it for offers or claims about specific properties; compliance must confirm this before approval.</p>}
-    <label className="text-sm">Platform and destination<select required className={input} value={destination} onChange={e=>{setDestination(e.target.value);setMediaType('none');setMediaUrl('');}}><option value="">Choose connected destination</option>{data.destinations.map(d=><option key={d.key} value={d.key}>{d.platform} — {d.label}</option>)}</select></label>
+    <label className="text-sm">Platform and destination<select required className={input} value={destination} disabled={busy||uploading} onChange={e=>{const next=data.destinations.find(d=>d.key===e.target.value);setDestination(e.target.value);setMediaType(mediaChoices(next?.platform)[0]);clearMedia();}}><option value="">Choose connected destination</option>{data.destinations.map(d=><option key={d.key} value={d.key}>{d.platform} — {d.label}</option>)}</select></label>
    </div>
    <label className="block text-sm">{selected?.platform==='whatsapp'?'Template content reference for review (provider sends the template, not this text)':'Exact post text'}<textarea required rows={4} maxLength={selected?.platform==='tiktok'?2200:3000} className={input} value={content} onChange={e=>setContent(e.target.value)}/></label>
-   {selected&&['facebook','instagram','tiktok'].includes(selected.platform)&&<div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Media type<select value={mediaType} className={input} onChange={e=>setMediaType(e.target.value)}><option value="none">None / link</option><option value="image">Image</option><option value="video">Video</option></select></label><label className="text-sm">Public HTTPS media URL<input type="url" className={input} value={mediaUrl} onChange={e=>setMediaUrl(e.target.value)}/></label></div>}
+   {selected&&['facebook','instagram','tiktok'].includes(selected.platform)&&<fieldset className="rounded-lg border border-slate-200 p-4 space-y-3" disabled={busy||uploading}>
+    <legend className="px-1 text-sm font-medium">Post media {selected.platform==='facebook'?'(optional)':'(required)'}</legend>
+    <label className="block text-sm">Content type<select value={mediaType} className={input} onChange={e=>{setMediaType(e.target.value);clearMedia();}}>{mediaChoices(selected.platform).map(type=><option key={type} value={type}>{type==='none'?'Text only / link':type==='image'?'Image + text':'Video + text'}</option>)}</select></label>
+    {mediaType!=='none'&&data.mediaUploadEnabled&&<label className="block text-sm">Upload {mediaType} from your device<input type="file" className={input} accept={mediaType==='video'?'video/mp4':selected.platform==='instagram'?'image/jpeg':'image/jpeg,image/png'} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void upload(file);}}/><span className="text-xs text-slate-500">{mediaType==='video'?'MP4, up to 50 MB':selected.platform==='instagram'?'JPEG, up to 8 MB':'JPEG or PNG, up to 8 MB'}. Only upload content intended for public sharing.</span></label>}
+    {uploading&&<p role="status" className="text-sm text-emerald-800">Uploading media… Please wait.</p>}
+    {mediaType!=='none'&&!data.mediaUploadEnabled&&<p className="text-xs text-amber-800">Device uploads require Cloudinary configuration. You can still use an existing public HTTPS media URL.</p>}
+    <label className="block text-sm">{mediaType==='none'?'Web link (optional)':'Or use a public HTTPS '+mediaType+' URL'}<input type="url" required={mediaType!=='none'} className={input} value={mediaUrl} onChange={e=>{setMediaUrl(e.target.value);setMediaAsset(null);setFileName('');}} placeholder="https://…"/></label>
+    {mediaUrl&&<><div className="flex justify-between items-center"><span className="text-xs text-slate-600">{fileName||'Linked media'}</span><button type="button" className={secondary} onClick={clearMedia}>Remove</button></div><MediaPreview url={mediaUrl} type={mediaType}/></>}
+    {selected.platform==='tiktok'&&<p className="text-xs text-amber-800">Direct Post requires a video URL on a domain or URL prefix verified with TikTok. Confirm the uploaded or linked URL is verified before publishing.</p>}
+    <p className="text-xs text-slate-500">The selected attachment is included in the approval record. Do not replace or modify hosted media after approval.</p>
+   </fieldset>}
+   {selected?.platform==='linkedin'&&<p className="text-xs text-slate-600">This LinkedIn connector currently supports text posts only.</p>}
    {selected?.platform==='whatsapp'&&<div className="space-y-3"><label className="block text-sm">Approved English (US) template name<input required className={input} value={template} onChange={e=>setTemplate(e.target.value)}/></label><label className="block text-sm">Opted-in recipients (E.164, maximum 50)<textarea required rows={3} className={input} value={recipients} onChange={e=>setRecipients(e.target.value)} placeholder="+2348012345678"/></label><p className="text-xs text-slate-500">Sends approved WhatsApp Business template messages, not WhatsApp Status posts.</p></div>}
    <label className="block text-sm">Proposed schedule (optional, local time)<input type="datetime-local" className={input} value={schedule} onChange={e=>setSchedule(e.target.value)}/></label><p className="text-xs text-slate-500">After approval, an administrator or authorized sales officer can choose Post now or Schedule and change the proposed time. The daily background job handles due posts; exact-time delivery is not guaranteed.</p>
-   <button disabled={busy||!selected||!contentCategory||(propertyPost&&(!selectedEstateReady||inventoryLoading))} className={button}>Submit for approval</button>
+   <button disabled={busy||uploading||!selected||!contentCategory||(mediaType!=='none'&&!mediaUrl)||(propertyPost&&(!selectedEstateReady||inventoryLoading))} className={button}>Submit for approval</button>
   </form>}
   <section className="rounded-xl border bg-white p-4 sm:p-6 space-y-3">
    <h2 className="font-semibold">Approval and publishing queue</h2>
@@ -96,11 +139,12 @@ export default function SocialPublishing(){
    {!data?<p className="text-sm text-slate-500">Loading queue…</p>:data.records.length===0?<p className="text-sm text-slate-500">No controlled social posts yet.</p>:data.records.map(r=>{const p=r.details.socialPublication;const general=!!p.category&&p.category!=='property_advertisement';const date=scheduleDates[r.id]??localInputValue(p.scheduledAt);const channelEnabled=data.channels?.[r.details.channel]!==false;return <article key={r.id} className="rounded-lg border p-4 space-y-2">
     <div className="flex flex-wrap justify-between gap-2"><h3 className="font-medium">{r.title}</h3><span className="rounded bg-slate-100 px-2 py-1 text-xs">{r.status.replace(/_/g,' ')}</span></div>
     <p className="text-sm capitalize">{r.details.channel} — {p.destination.label}</p><p className="text-xs text-slate-600">Category: {data.contentCategories.find(c=>c.id===(p.category||'property_advertisement'))?.label||p.category||'Property advertisement'}{r.details.estateId?' · Estate: '+(estates.find(e=>e.id===r.details.estateId)?.title||r.details.estateId):' · No estate linked'}</p><p className="whitespace-pre-wrap break-words text-sm">{r.details.content}</p>
-    {r.details.mediaReference&&<p className="break-all text-xs text-slate-600">Media: {r.details.mediaReference}</p>}
+    {r.details.mediaReference&&<div className="rounded-lg bg-slate-50 p-3"><p className="mb-2 text-xs font-medium capitalize">{p.mediaType==='none'?'Linked page':p.mediaType+' attachment'}</p><MediaPreview url={r.details.mediaReference} type={p.mediaType}/><p className="mt-2 break-all text-xs text-slate-500">{r.details.mediaReference}</p></div>}
     {p.whatsapp&&<div className="text-xs text-slate-600 break-words">Template: {p.whatsapp.templateName} · Recipients: {p.whatsapp.recipients.join(', ')}</div>}
     {p.scheduledAt&&<p className="text-xs text-slate-600">{['submitted','approved'].includes(r.status)?'Proposed schedule':'Scheduled'}: {new Date(p.scheduledAt).toLocaleString()}</p>}
     {r.details.approvalReference&&<p className="text-xs text-slate-600">Approval: {r.details.approvalReference}{r.details.reviewAuthority==='admin_override'?' · Administrator override':''}</p>}{p.publisherAuthority==='admin_override'&&<p className="text-xs text-slate-600">Publishing action: Administrator override</p>}
     {p.message&&<p className="text-sm text-amber-800">{p.message}</p>}{p.result&&<p className="break-all text-xs text-slate-600">Provider result: {JSON.stringify(p.result)}</p>}
+    {r.status==='processing'&&r.details.channel==='instagram'&&p.mediaType==='video'&&<div className="rounded-lg border bg-slate-50 p-3 space-y-2"><p className="text-xs text-slate-600">Wait at least one minute for Instagram to prepare the video before completing publication. This reuses the existing container and will not create another video post.</p>{data.canPublish&&<button disabled={busy||!channelEnabled} className={secondary} onClick={()=>void run(()=>call('/social-publishing/'+r.id+'/complete-instagram',{}),'Instagram status checked. Review the publication result.')}>Complete Instagram publication</button>}</div>}
     {r.status==='publishing'&&<p className="text-xs text-amber-800">In progress or interrupted. Check the destination; do not duplicate the post.</p>}
     {r.status==='submitted'&&(data.canReview?<div className="rounded-lg border bg-slate-50 p-3 space-y-3"><label className="block text-sm font-medium">Approval evidence or rejection reason<textarea rows={2} className={input} value={reviewNotes[r.id]||''} onChange={e=>setReviewNotes(n=>({...n,[r.id]:e.target.value}))}/></label>{general&&<label className="flex gap-2 items-start text-sm"><input type="checkbox" checked={!!nonPropertyConfirmed[r.id]} onChange={e=>setNonPropertyConfirmed(n=>({...n,[r.id]:e.target.checked}))}/>I confirm this content does not advertise or make claims about a specific estate, property or unit.</label>}<div className="flex flex-wrap gap-2"><button disabled={busy||!reviewNotes[r.id]?.trim()||(general&&!nonPropertyConfirmed[r.id])} className={button} onClick={()=>review(r,'approve')}>Approve</button><button disabled={busy||!reviewNotes[r.id]?.trim()} className={secondary} onClick={()=>review(r,'reject')}>Reject</button></div></div>:<p className="text-xs text-amber-800">Awaiting approval from a Compliance Officer or System Administrator.</p>)}
     {['approved','scheduled'].includes(r.status)&&(data.canPublish?<div className="rounded-lg border bg-slate-50 p-3 space-y-3">{!channelEnabled&&<p className="text-xs text-amber-800">Publishing channel disabled. An administrator must enable it before dispatch.</p>}<div className="flex flex-wrap items-end gap-2"><button disabled={busy||!channelEnabled} className={button} onClick={()=>postNow(r)}>Post now</button><label className="text-sm min-w-0 flex-1">Schedule date and time (local time)<input type="datetime-local" className={input} value={date} onChange={e=>setScheduleDates(d=>({...d,[r.id]:e.target.value}))}/></label><button disabled={busy||!channelEnabled||!date} className={secondary} onClick={()=>schedulePost(r,date)}>{r.status==='scheduled'?'Reschedule':'Schedule'}</button>{r.status==='scheduled'&&<button disabled={busy} className={secondary} onClick={()=>{if(window.confirm('Cancel this scheduled post?'))void run(()=>call('/social-publishing/'+r.id+'/cancel',{}),'Scheduled post cancelled.');}}>Cancel scheduled post</button>}</div><p className="text-xs text-slate-600">The daily background job sends due posts after the selected time; exact-time publication cannot be guaranteed.</p></div>:<p className="text-xs text-slate-600">An authorized sales or marketing officer or System Administrator can choose Post now or Schedule.</p>)}
