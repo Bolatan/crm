@@ -11,7 +11,7 @@ import User from '../models/User.js';
 import {requireAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,OikSession,OikAudit,OikNotice,audit} from './models.js';
-import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand} from './policy.js';
+import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
 import {create,transition,validateFields,checkEstate,touchEstate} from './workflow.js';
@@ -22,6 +22,7 @@ import {OikMail} from './artifactModels.js';
 import {smtpConfigured} from './mailer.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
+import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
 
 const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
@@ -30,7 +31,7 @@ router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/social-publishing',socialPublishingRouter);
 router.use('/social-connections',socialConnectionsRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
-const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:roleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false});
+const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false,bootstrapPending:u.superAdminBootstrapPending===true});
 const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];
 async function rows(req,m,limit=500){
  if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
@@ -57,7 +58,7 @@ router.get('/meta',async(req,res)=>{
  const fields=Object.fromEntries(Object.entries(FIELDS).filter(([m])=>p[m]?.scope!=='none'));
  // Agents do not receive bank details or other modules in their metadata.
  // Strip bank picklist from accounts without permission to record payments.
- res.json({role:role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],fileCapabilities:Object.fromEntries(Object.keys(fields).map(m=>[m,fileCapabilities(role(req),m)])),privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
+ res.json({role:role(req),accountRole:req.user.accountRole||role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],fileCapabilities:Object.fromEntries(Object.keys(fields).map(m=>[m,fileCapabilities(isSuperAdmin(req)?'super_admin':role(req),m)])),privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
 });
 router.get('/draft-templates/:module/:id',async(req,res)=>res.json({templates:await draftTemplates(req,req.params.module,req.params.id)}));
 router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
@@ -239,7 +240,7 @@ router.get('/permissions',async(req,res)=>{
 });
 router.put('/permissions/:role/:module',async(req,res)=>{
  hardRole(req,'admin');const {role:r,module:m}=req.params;
- if(!Object.hasOwn(ROLES,r)||r==='admin'||!Object.hasOwn(MODULES,m))fail(422,'Invalid role or module');
+ if(!Object.hasOwn(ROLES,r)||['admin','super_admin'].includes(r)||!Object.hasOwn(MODULES,m))fail(422,'Invalid role or module');
  const p=req.body;if(!['none','own','team','all'].includes(p?.scope)||['create','edit','delete','export','approve'].some(k=>typeof p[k]!=='boolean'))fail(422,'Invalid permission cell');
  const cell=effective(r,m,p);
  await atomic(async session=>{
@@ -247,16 +248,30 @@ router.put('/permissions/:role/:module',async(req,res)=>{
   await audit(req,'permission_changed','permissions',null,{after:{role:r,module:m,cell}},session);
  });res.json({cell});
 });
+// Serialize account privilege changes and re-check the acting user inside the
+// transaction. The unique config key prevents two simultaneous bootstrap grants.
+async function lockUserAdministration(req,session){
+ await OikConfig.updateOne({key:'user-administration-lock'},{$inc:{value:1}},{upsert:true,session});
+ const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true}}).select('role sessionVersion').session(session);
+ if(!actor||!['admin','super_admin'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'Administrator access changed; sign in again');
+ return actor.role;
+}
 router.get('/users',async(req,res)=>{
- hardRole(req,'admin');res.json({users:(await User.find().sort({name:1})).map(safeUser)});
+ hardRole(req,'admin');
+ const users=await User.find().sort({name:1});
+ const superCount=users.filter(u=>u.role==='super_admin').length;
+ res.json({users:users.map(safeUser),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1});
 });
 router.post('/users',async(req,res)=>{
  hardRole(req,'admin');const {name,email,role:r,team,clientId}=req.body||{};
- if(typeof name!=='string'||!name.trim()||name.length>200||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||!Object.hasOwn(ROLES,r)||r==='admin')fail(422,'Enter a named user, valid email and non-admin role');
+ if(typeof name!=='string'||!name.trim()||name.length>200||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||!Object.hasOwn(ROLES,r))fail(422,'Enter a named user, valid email and role');
  if(r==='buyer'){await internal('client',clientId);}
  const token=invitation(),passwordHash=await bcrypt.hash(invitation(),12);
  const user=await atomic(async session=>{
-  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:typeof team==='string'?team.slice(0,100):'',clientId:r==='buyer'?clientId:null,passwordHash,mustSetPassword:true,inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
+  const actor=await lockUserAdministration(req,session);
+  const superCount=await User.countDocuments({role:'super_admin'}).session(session);
+  if(!canInviteRole(actor,r,superCount))fail(403,'Only a Super Administrator can invite another privileged administrator');
+  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:typeof team==='string'?team.slice(0,100):'',clientId:r==='buyer'?clientId:null,passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
   await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
  });
  res.status(201).json({user:safeUser(user),inviteToken:token});
@@ -264,12 +279,18 @@ router.post('/users',async(req,res)=>{
 router.patch('/users/:id',async(req,res)=>{
  hardRole(req,'admin');const {id}=req.params;if(!idValid(id)||id===req.user.id)fail(422,'You cannot change your own account here');
  const p=req.body||{};if(Object.keys(p).some(k=>!['role','team','active','clientId','resetPassword'].includes(k)))fail(422,'Unknown user setting');
- if(p.role!==undefined&&(!Object.hasOwn(ROLES,p.role)||p.role==='admin'))fail(422,'Invalid role');
+ if(p.role!==undefined&&!Object.hasOwn(ROLES,p.role))fail(422,'Invalid role');
  if(p.active!==undefined&&typeof p.active!=='boolean')fail(422,'Invalid active state');
  const token=p.resetPassword===true?invitation():null;
  const user=await atomic(async session=>{
-  const u=await User.findById(id).session(session);if(!u||u.role==='admin')fail(403,'Administrator accounts must be managed by the secure deployment procedure');
-  const before=safeUser(u);if(p.role)u.role=p.role;if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
+  const actor=await lockUserAdministration(req,session);
+  const u=await User.findById(id).session(session);if(!u)fail(404,'User not found');
+  const nextRole=p.role??u.role,nextActive=p.active??u.active;
+  const superCount=await User.countDocuments({role:'super_admin'}).session(session);
+  if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token&&Object.keys(p).length===1}))fail(403,'Only a Super Administrator can manage privileged accounts');
+  const activeSuperCount=await User.countDocuments({role:'super_admin',active:true}).session(session);
+  if(removesLastSuper({role:u.role,active:u.active,nextRole,nextActive,activeSuperCount}))fail(409,'The last active Super Administrator cannot be suspended or demoted');
+  const before=safeUser(u);if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
   if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
   if(token){u.mustSetPassword=true;u.inviteHash=hashToken(token);u.inviteExpiresAt=new Date(Date.now()+DAY);}
   u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,'user_changed','users',id,{before,after:safeUser(u)},session);return u;

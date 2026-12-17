@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ROLES,MODULES,ceiling,effective,estateClear,CHECKS,expiresOn,renewalDates,arrearsBand,DAY,roleFor} from '../src/oik/policy.js';
 import {newSecret,codeAt,matchStep} from '../src/oik/totp.js';
-test('only three role families can export; deletion is admin-only',()=>{
+test('only authorized role families can export; deletion is administrator-only',()=>{
  const exporting=Object.keys(ROLES).filter(r=>Object.keys(MODULES).some(m=>ceiling(r,m).export));
- assert.deepEqual(exporting,['admin','board','finance']);
- for(const r of Object.keys(ROLES).filter(x=>x!=='admin'))for(const m of Object.keys(MODULES))assert.equal(ceiling(r,m).delete,false);
+ assert.deepEqual(exporting,['admin','super_admin','board','finance']);
+ for(const r of Object.keys(ROLES).filter(x=>!['admin','super_admin'].includes(x)))for(const m of Object.keys(MODULES))assert.equal(ceiling(r,m).delete,false);
 });
 test('role grid cannot raise scopes or grant forbidden actions',()=>{
  const attempted={scope:'all',create:true,edit:true,delete:true,export:true,approve:true};

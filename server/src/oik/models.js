@@ -11,7 +11,7 @@ const immutable=()=>{throw new Error('Audit events are immutable');};
 auditSchema.pre(['updateOne','updateMany','replaceOne','deleteOne','deleteMany','findOneAndUpdate','findOneAndReplace','findOneAndDelete'],immutable);
 auditSchema.pre('save',function(){if(!this.isNew)immutable();});
 export const OikAudit=mongoose.models.OikAudit||mongoose.model('OikAudit',auditSchema);
-export const audit=(req,action,module,recordId,extra={},session=null)=>OikAudit.create([{actor:req.user?.id||null,role:req.user?.role,ip:req.ip,action,module,recordId:recordId?String(recordId):undefined,result:'allowed',...extra}],{session});
+export const audit=(req,action,module,recordId,extra={},session=null)=>OikAudit.create([{actor:req.user?.id||null,role:req.user?.accountRole||req.user?.role,ip:req.ip,action,module,recordId:recordId?String(recordId):undefined,result:'allowed',...extra}],{session});
 
 const noticeSchema=new Schema({key:{type:String,unique:true,required:true},roles:[String],clientId:{type:String,default:null},userId:{type:String,default:null},title:{type:String,required:true},message:{type:String,required:true},module:String,recordId:String},{timestamps:true});
 export const OikNotice=mongoose.models.OikNotice||mongoose.model('OikNotice',noticeSchema);

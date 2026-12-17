@@ -22,7 +22,7 @@ async function recipient(job){
   const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role').lean();
   if(!user||['agent','buyer'].includes(roleFor(user.role)))return null;
   if(job.reminder?.type==='complaint'&&!['sales_head','cx'].includes(roleFor(user.role)))return null;
-  if(job.reminder?.type==='signature'&&roleFor(user.role)!=='legal')return null;
+  if(job.reminder?.type==='signature'&&roleFor(user.role)!=='legal'&&user.role!=='super_admin')return null;
   return normaliseEmail(user.email);
  }
  const client=await EnterpriseRecord.findOne({_id:job.recipientId,kind:'client',deletedAt:null}).select('details.email details.consentBasis').lean();

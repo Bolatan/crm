@@ -3,6 +3,9 @@ import {OikFile} from './artifactModels.js';
 import {parseFile,sealFile,openFile} from './artifacts.js';
 import {role,load,fail,idValid,allowed} from './access.js';
 import {audit} from './models.js';
+import {isSuperAdmin} from './policy.js';
+const fileRole=req=>isSuperAdmin(req)?'super_admin':role(req);
+const permits=(roles,r)=>r==='super_admin'||roles.includes(r);
 
 const legal=['legal','admin','compliance'];
 const rules={
@@ -20,11 +23,11 @@ const rules={
 };
 const rule=(m,c)=>Object.hasOwn(rules,m)&&Object.hasOwn(rules[m],c)?rules[m][c]:null;
 const aad=f=>JSON.stringify([String(f._id),f.module,f.recordId,f.category,f.sha256]);
-export function fileCapabilities(r,m){return Object.fromEntries(Object.entries(rules[m]||{}).filter(([,a])=>a.read.includes(r)||a.write.includes(r)).map(([k,a])=>[k,{read:a.read.includes(r),write:a.write.includes(r)}]));}
+export function fileCapabilities(r,m){return Object.fromEntries(Object.entries(rules[m]||{}).filter(([,a])=>permits(a.read,r)||permits(a.write,r)).map(([k,a])=>[k,{read:permits(a.read,r),write:permits(a.write,r)}]));}
 export const fileMeta=f=>({id:String(f._id),module:f.module,recordId:f.recordId,category:f.category,name:f.name,mime:f.mime,size:f.size,sha256:f.sha256,createdAt:f.createdAt});
 export async function uploadFile(req,m,id,input,session){
- const r=role(req),category=input?.category,a=rule(m,category);
- if(!a?.write.includes(r))fail(403,'File type is restricted to an authorized department');
+ const r=fileRole(req),category=input?.category,a=rule(m,category);
+ if(!a||!permits(a.write,r))fail(403,'File type is restricted to an authorized department');
  const parent=await load(req,m,id,session);
  if(m==='client_document'&&parent.status!=='draft')fail(409,'Issued documents cannot be altered');
  if(m==='title_document'&&parent.status!=='pending')fail(409,'Verified title documents cannot be altered');
@@ -44,7 +47,7 @@ export async function uploadFile(req,m,id,input,session){
 }
 export async function listFiles(req,m,id){
  const parent=await load(req,m,id);
- const caps=fileCapabilities(role(req),m);
+ const caps=fileCapabilities(fileRole(req),m);
  if(role(req)==='buyer'&&m==='client_document'&&parent.status!=='issued')return [];
  if(role(req)==='buyer'&&m==='resale'&&parent.status!=='transferred')return [];
  const categories=Object.entries(caps).filter(([,v])=>v.read).map(([k])=>k);
@@ -61,7 +64,7 @@ export function fileBytes(file){return openFile(file,aad(file));}
 export async function downloadFile(req,m,id,fileId){
  const parent=await load(req,m,id);
  const file=await storedFile(fileId);
- if(file.module!==m||file.recordId!==id||!rule(m,file.category)?.read.includes(role(req)))fail(404,'File is not available in your scope');
+ if(file.module!==m||file.recordId!==id||!rule(m,file.category)||!permits(rule(m,file.category).read,fileRole(req)))fail(404,'File is not available in your scope');
  if(role(req)==='buyer'&&m==='client_document'&&(parent.status!=='issued'||String(parent.details.file)!==file.id))fail(404,'Document has not been issued');
  if(role(req)==='buyer'&&m==='resale'&&(parent.status!=='transferred'||String(parent.details.transferEvidence)!==file.id))fail(404,'Transfer document has not been issued');
  const bytes=fileBytes(file);await audit(req,'file_downloaded',m,id,{after:{fileId:file.id,sha256:file.sha256}});return {file,bytes};

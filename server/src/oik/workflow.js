@@ -15,7 +15,7 @@ import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccou
 import {queueClient} from './queue.js';
 import {completedAgreement} from './signatures.js';
 import {requireEvidence} from './files.js';
-import {estateClear,expiresOn,renewalDates,DAY} from './policy.js';
+import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin} from './policy.js';
 
 const requiredText=(value,label,max=4000)=>{
  if(typeof value!=='string'||!value.trim()||value.length>max)fail(422,label+' is required');
@@ -331,7 +331,7 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='rate'){state(doc,['resolved']);const v=Number(input);if(!Number.isInteger(v)||v<1||v>5)fail(422,'Rating must be 1–5');x.satisfaction=v;}else fail(422,'Invalid ticket action');
  }else if(m==='marketing_item'){
   if(action==='approve'||action==='reject'){
-   const authority=marketingReviewAuthority(role(req),x.socialPublication);
+   const authority=isSuperAdmin(req)&&!x.socialPublication?'super_admin':marketingReviewAuthority(role(req),x.socialPublication);
    if(!authority)fail(403,'This workflow step belongs to a different department');
    if(authority!=='admin_override')different(req,doc);
    state(doc,['submitted']);

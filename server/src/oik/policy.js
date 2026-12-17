@@ -1,13 +1,17 @@
 // Blueprint role ceilings are deliberately enforced independently of administrator configuration.
 export const enabled = () => process.env.OIK_BLUEPRINT_MODE === 'true';
 export const ROLES = {
- admin:'System Administrator', board:'Executive / Board', sales_head:'Head of Sales & Marketing',
+ admin:'System Administrator', super_admin:'Super Administrator', board:'Executive / Board', sales_head:'Head of Sales & Marketing',
  telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer',
  finance:'Finance Officer', legal:'Legal & Documentation', cx:'Client Experience Officer',
  facility:'Property / Facility Manager', compliance:'Compliance Officer', agent:'External Agent',
  buyer:'Client Portal',
 };
-export const roleFor = role => ({manager:'sales_head',rep:'telesales'}[role] || role);
+export const accountRoleFor = role => ({manager:'sales_head',rep:'telesales'}[role] || role);
+// Operational admin compatibility keeps existing admin-only integrations and data scopes working.
+export const roleFor = role => role === 'super_admin' ? 'admin' : accountRoleFor(role);
+export const isSuperAdmin = req => req.user?.role === 'admin' && req.user?.accountRole === 'super_admin';
+export const departmentAllowed=(req,roles)=>roles.includes(roleFor(req.user?.role))||(isSuperAdmin(req)&&roles.some(r=>!['buyer','agent'].includes(r)));
 export const MODULES = {
  estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', due_diligence:'Due Diligence',
  title_document:'Title Documents', lead:'Leads', client:'Clients', company:'Company Accounts', opportunity:'Sales Pipeline',

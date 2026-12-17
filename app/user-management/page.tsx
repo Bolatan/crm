@@ -10,15 +10,16 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-type TeamUser = { _id: string; id?: string; name: string; email: string; role: 'admin' | 'manager' | 'rep'; active: boolean; createdAt?: string };
-const roleLabels: Record<TeamUser['role'], string> = { admin: 'Administrator', manager: 'Sales manager', rep: 'Sales representative' };
+type LegacyRole = 'admin' | 'manager' | 'rep';
+type TeamUser = { _id: string; id?: string; name: string; email: string; role: LegacyRole | 'super_admin'; active: boolean; createdAt?: string };
+const roleLabels: Record<LegacyRole, string> = { admin: 'Administrator', manager: 'Sales manager', rep: 'Sales representative' };
 
 export default function UserManagementPage() {
   const [users, setUsers] = useState<TeamUser[]>([]);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<TeamUser['role']>('rep');
+  const [role, setRole] = useState<LegacyRole>('rep');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -117,11 +118,11 @@ export default function UserManagementPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={user.active ? 'outline' : 'secondary'}>{user.active ? 'Active' : 'Inactive'}</Badge>
-                  <Select value={user.role} onValueChange={(value) => void updateUser(user, { role: value as TeamUser['role'] })}>
+                  {user.role==='super_admin'?<Badge>Super Administrator (OiK only)</Badge>:<Select value={user.role} onValueChange={(value) => void updateUser(user, { role: value as TeamUser['role'] })}>
                     <SelectTrigger className="w-48" aria-label={`Role for ${user.name}`}><SelectValue /></SelectTrigger>
                     <SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-                  </Select>
-                  <Button size="sm" variant={user.active ? 'outline' : 'default'} onClick={() => void updateUser(user, { active: !user.active })}>{user.active ? 'Deactivate' : 'Reactivate'}</Button>
+                  </Select>}
+                  <Button disabled={user.role==='super_admin'} size="sm" variant={user.active ? 'outline' : 'default'} onClick={() => void updateUser(user, { active: !user.active })}>{user.active ? 'Deactivate' : 'Reactivate'}</Button>
                 </div>
               </div>
             ))}
@@ -134,7 +135,7 @@ export default function UserManagementPage() {
             <div className="space-y-2"><Label htmlFor="member-name">Full name</Label><Input id="member-name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} /></div>
             <div className="space-y-2"><Label htmlFor="member-email">Work email</Label><Input id="member-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={320} /></div>
             <div className="space-y-2"><Label htmlFor="member-password">Temporary password</Label><Input id="member-password" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={12} maxLength={200} /><p className="text-xs text-slate-500">Use at least 12 characters and share it securely.</p></div>
-            <div className="space-y-2"><Label htmlFor="member-role">Role</Label><Select value={role} onValueChange={(value) => setRole(value as TeamUser['role'])}><SelectTrigger id="member-role"><SelectValue /></SelectTrigger><SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-2"><Label htmlFor="member-role">Role</Label><Select value={role} onValueChange={(value) => setRole(value as LegacyRole)}><SelectTrigger id="member-role"><SelectValue /></SelectTrigger><SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>
             <Button type="submit" className="w-full" disabled={saving}>{saving ? 'Adding…' : 'Add team member'}</Button>
           </form>
           <p className="mt-4 text-xs leading-relaxed text-slate-500">Managers and representatives can be selected as prospect owners from Lead Management. Only active administrators can manage user access.</p>

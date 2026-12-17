@@ -5,7 +5,7 @@ import {OikSession,audit} from './models.js';
 import {newSecret,matchStep} from './totp.js';
 import {encryptSecret,decryptSecret} from '../services/crypto.js';
 import {issueSession} from '../middleware/session.js';
-import {roleFor} from './policy.js';
+import {roleFor,accountRoleFor} from './policy.js';
 import {DomainError} from '../services/domainError.js';
 export const passwordValid=p=>typeof p==='string'&&p.length>=12&&Buffer.byteLength(p)<=72&&/[a-z]/.test(p)&&/[A-Z]/.test(p)&&/\d/.test(p)&&/[^a-zA-Z0-9]/.test(p);
 export const hashToken=t=>createHash('sha256').update(t).digest('hex');
@@ -42,7 +42,7 @@ export async function loginOik(req,res){
  // Old accounts may not have sessionVersion stored yet; normalize during migration.
  if(!result.modifiedCount)throw new DomainError(401,'Code already used or account changed. Try again.');
  await issueSession(res,req,user);
- await audit({ip:req.ip,user:{id:user.id,role:roleFor(user.role)}},'login','users',user.id);
+ await audit({ip:req.ip,user:{id:user.id,role:accountRoleFor(user.role)}},'login','users',user.id);
  res.json({user,oikMode:true});
 }
 export async function acceptInvite(req,res){
@@ -52,10 +52,10 @@ export async function acceptInvite(req,res){
  if(!user)throw new DomainError(400,'Invitation is invalid or expired');
  for(const hash of [user.passwordHash,...(user.passwordHistory||[])])if(await bcrypt.compare(password,hash))throw new DomainError(400,'Choose a password you have not used before');
  const hash=await bcrypt.hash(password,12);
- const result=await User.updateOne({_id:user._id,inviteHash:hashToken(token)},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mustSetPassword:false,loginFailures:0,loginLockedUntil:null,mfaLastStep:-1},$unset:{inviteHash:1,inviteExpiresAt:1,mfaSecret:1,mfaPending:1},$inc:{sessionVersion:1}});
+ const result=await User.updateOne({_id:user._id,inviteHash:hashToken(token)},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mustSetPassword:false,superAdminBootstrapPending:false,loginFailures:0,loginLockedUntil:null,mfaLastStep:-1},$unset:{inviteHash:1,inviteExpiresAt:1,mfaSecret:1,mfaPending:1},$inc:{sessionVersion:1}});
  if(!result.modifiedCount)throw new DomainError(409,'Invitation has already been used');
  await OikSession.deleteMany({user:user._id});
- await audit({ip:req.ip,user:{id:user.id,role:roleFor(user.role)}},'password_set','users',user.id);
+ await audit({ip:req.ip,user:{id:user.id,role:accountRoleFor(user.role)}},'password_set','users',user.id);
  res.json({ok:true});
 }
 
@@ -89,5 +89,5 @@ export async function verifySigningIdentity(req,input){
  if(roleFor(user.role)!==req.user.role)throw new DomainError(403,'Account role changed; sign in again');
  const result=await User.updateOne({_id:user._id,active:true,mustSetPassword:{$ne:true},passwordHash:user.passwordHash,role:user.role,$or:[{sessionVersion:user.sessionVersion||0},{sessionVersion:{$exists:false}}],mfaLastStep:{$lt:step}},{$set:{mfaLastStep:step,loginFailures:0,loginLockedUntil:null}});
  if(!result.modifiedCount)throw new DomainError(409,'Authenticator code already used or account changed');
- return {userId:user.id,name:user.name,role:roleFor(user.role),signedAt:new Date(),ip:req.ip,consentVersion:'oik-electronic-signature-v1'};
+ return {userId:user.id,name:user.name,role:accountRoleFor(user.role),signedAt:new Date(),ip:req.ip,consentVersion:'oik-electronic-signature-v1'};
 }

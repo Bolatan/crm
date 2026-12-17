@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { connectDB } from '../db.js';
 import { OikSession } from '../oik/models.js';
-import { enabled, roleFor } from '../oik/policy.js';
+import { enabled, roleFor, accountRoleFor } from '../oik/policy.js';
 
 export const COOKIE_NAME = 'crm_session';
 const MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -93,7 +93,7 @@ export async function requireAuth(req, res, next) {
       const live=await OikSession.findOneAndUpdate({_id:payload.sid,user:user._id,version:user.sessionVersion||0,expiresAt:{$gt:now},lastSeen:{$gt:new Date(+now-idle*60000)}},{$set:{lastSeen:now}});
       if(!live)return res.status(401).json({error:'Session expired. Sign in again.'});
     }
-    req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,team:user.team,clientId:user.clientId,sid:payload.sid};
+    req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,accountRole:accountRoleFor(user.role),sessionVersion:user.sessionVersion||0,team:user.team,clientId:user.clientId,sid:payload.sid};
     next();
   }catch(error){next(error);}
 }

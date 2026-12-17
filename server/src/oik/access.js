@@ -3,7 +3,7 @@ import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import {websiteLeadDetails} from './websiteLeadFields.js';
 import {OikConfig} from './models.js';
-import {effective,ceiling,MODULES,roleFor} from './policy.js';
+import {effective,ceiling,MODULES,roleFor,departmentAllowed} from './policy.js';
 import {DomainError} from '../services/domainError.js';
 export const fail=(status,message)=>{throw new DomainError(status,message);};
 export const idValid=id=>typeof id==='string'&&/^[a-f0-9]{24}$/i.test(id);
@@ -64,7 +64,7 @@ export async function internal(m,id,session=null){
  if(!doc)fail(422,'Linked record not found');
  return doc;
 }
-export function hardRole(req,...roles){if(!roles.includes(role(req)))fail(403,'This workflow step belongs to a different department');}
+export function hardRole(req,...roles){if(!departmentAllowed(req,roles))fail(403,'This workflow step belongs to a different department');}
 export function different(req,doc){if(same(req.user.id,doc.createdBy))fail(403,'You cannot approve your own work');}
 export function serialize(req,m,doc){
  const x=doc.toObject?doc.toObject():doc;
