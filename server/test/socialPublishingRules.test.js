@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES} from '../src/oik/socialPublishingRules.js';
+import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES,SOCIAL_PUBLISH_ROLES,SOCIAL_REVIEW_ROLES,marketingReviewAuthority,socialPublisherAuthority} from '../src/oik/socialPublishingRules.js';
 
 const connectors=[
  {_id:'meta1',provider:'meta',status:'connected',name:'Business',accessToken:'SECRET',pages:[
@@ -26,7 +26,7 @@ test('destination or TikTok credential change invalidates prior approval',()=>{
  assert.equal(sameDestination(old[0],{...old[0],target:'other'}),false);
  assert.equal(sameDestination(old[0],undefined),false);
 });
-test('accepted, processing, and uncertain results are distinct; approval and publishing roles separate',()=>{
+test('accepted, processing, and uncertain results are distinct; departmental publishing roles remain separate',()=>{
  assert.equal(publicationStatus('facebook',{id:'p'}),'published');
  assert.equal(publicationStatus('facebook',{}),'delivery_uncertain');
  assert.equal(publicationStatus('tiktok',{publishId:'x'}),'processing');
@@ -34,4 +34,22 @@ test('accepted, processing, and uncertain results are distinct; approval and pub
  assert.equal(publicationStatus('whatsapp',{messageIds:[null]}),'delivery_uncertain');
  assert.equal(PUBLISH_ROLES.includes('compliance'),false);
  assert.equal(PUBLISH_ROLES.includes('admin'),false);
+});
+
+test('System Administrator override is available only for integrated social approval and publishing',()=>{
+ const integrated={destination:{platform:'facebook',target:'123'}};
+ assert.equal(marketingReviewAuthority('admin',integrated),'admin_override');
+ assert.equal(marketingReviewAuthority('admin',undefined),null);
+ assert.equal(marketingReviewAuthority('admin',null),null);
+ assert.equal(marketingReviewAuthority('compliance',integrated),'compliance');
+ assert.equal(marketingReviewAuthority('compliance',undefined),'compliance');
+ for(const role of ['sales_head','telesales','field_sales','board','finance','buyer','agent','cx']){
+  assert.equal(marketingReviewAuthority(role,integrated),null);
+ }
+ assert.deepEqual(SOCIAL_REVIEW_ROLES,['admin','compliance']);
+ assert.equal(SOCIAL_PUBLISH_ROLES.includes('admin'),true);
+ assert.equal(socialPublisherAuthority('admin'),'admin_override');
+ assert.equal(socialPublisherAuthority('sales_head'),'sales');
+ assert.equal(SOCIAL_PUBLISH_ROLES.includes('compliance'),false);
+ assert.equal(socialPublisherAuthority('compliance'),null);
 });

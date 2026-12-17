@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {marketingScope,marketingReviewEvidence} from './marketingContentRules.js';
+import {marketingReviewAuthority} from './socialPublishingRules.js';
 import {validateResaleOffer,verifiedResaleSettlement} from './resaleControls.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -279,7 +280,12 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='resolve'){state(doc,['responded']);x.resolution=proof();doc.status='resolved';}
   else if(action==='rate'){state(doc,['resolved']);const v=Number(input);if(!Number.isInteger(v)||v<1||v>5)fail(422,'Rating must be 1–5');x.satisfaction=v;}else fail(422,'Invalid ticket action');
  }else if(m==='marketing_item'){
-  if(action==='approve'||action==='reject'){hardRole(req,'compliance');different(req,doc);state(doc,['submitted']);
+  if(action==='approve'||action==='reject'){
+   const authority=marketingReviewAuthority(role(req),x.socialPublication);
+   if(!authority)fail(403,'This workflow step belongs to a different department');
+   if(authority!=='admin_override')different(req,doc);
+   state(doc,['submitted']);
+   if(x.socialPublication)x.reviewAuthority=authority;
    if(action==='approve'){
     const scope=await checkMarketingProperty(x,session);
     const evidence=marketingReviewEvidence(scope,input);

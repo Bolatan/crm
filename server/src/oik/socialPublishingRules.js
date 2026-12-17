@@ -3,6 +3,15 @@ import {facebookPageChoices} from '../services/facebookPublishing.js';
 
 export const SOCIAL_CHANNELS=['facebook','instagram','linkedin','tiktok','whatsapp'];
 export const PUBLISH_ROLES=['sales_head','telesales','telesales_supervisor','field_sales'];
+// Administrator override is deliberately limited to integrated social publishing.
+export const SOCIAL_PUBLISH_ROLES=['admin',...PUBLISH_ROLES];
+export const SOCIAL_REVIEW_ROLES=['admin','compliance'];
+export function marketingReviewAuthority(role,socialPublication){
+ if(role==='admin'&&socialPublication)return 'admin_override';
+ if(role==='compliance')return 'compliance';
+ return null;
+}
+export function socialPublisherAuthority(role){return role==='admin'?'admin_override':PUBLISH_ROLES.includes(role)?'sales':null;}
 const digest=value=>createHash('sha256').update(value).digest('hex');
 export function destinations(connectors,env=process.env){
  const out=[];
