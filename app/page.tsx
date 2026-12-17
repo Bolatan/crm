@@ -371,6 +371,7 @@ export default function Dashboard() {
     { href: '/accounting', label: 'Accounting', Icon: DollarSign },
     { href: '/marketing', label: 'Marketing', Icon: Megaphone },
     { href: '/connectors', label: 'Connectors', Icon: Plug },
+    { href: '/conversations', label: 'Conversations', Icon: MessageCircle },
   ];
   const toolsNavigation = [
     { href: '/user-management', label: 'Team access', Icon: Users },

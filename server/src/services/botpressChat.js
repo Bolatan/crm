@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { ChatThread,ChatMessage } from '../models/BotpressChat.js';
+import { DomainError } from './domainError.js';
+import { hash, visitorId, messageText,bridgeAuthorized } from './botpressChatUtils.js';
+export { bridgeAuthorized } from './botpressChatUtils.js';
+
+export const fail=(status,message)=>{ throw new DomainError(status,message); };
+export const bridgeConfigured=()=>Boolean(process.env.BOTPRESS_CHAT_WEBHOOK_ID&&process.env.BOTPRESS_CHAT_ENCRYPTION_KEY?.length>=32&&process.env.BOTPRESS_BRIDGE_SECRET?.length>=32&&process.env.BOTPRESS_BOT_ID);
+export const historyConfigured=()=>Boolean(process.env.BOTPRESS_API_TOKEN&&process.env.BOTPRESS_BOT_ID);
+export async function request(url,headers,body,method=body===undefined?'GET':'POST'){
+  let response;
+  try { response=await fetch(url,{method,headers:{...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(8000),redirect:'error'}); }
+  catch { fail(502,'Botpress did not respond'); }
+  if(!response.ok)fail(502,'Botpress returned HTTP '+response.status);
+  return response.json();
+}
+function chatRequest(thread,path,body){
+  if(!bridgeConfigured())fail(503,'Botpress Chat API is not configured');
+  const webhook=process.env.BOTPRESS_CHAT_WEBHOOK_ID;
+  const key=jwt.sign({id:thread._id},process.env.BOTPRESS_CHAT_ENCRYPTION_KEY,{algorithm:'HS256'});
+  return request('https://chat.botpress.cloud/'+encodeURIComponent(webhook)+path,{'x-user-key':key},body);
+}
+function runtime(path,params){
+  if(!historyConfigured())fail(503,'Botpress history API is not configured');
+  return request('https://api.botpress.cloud/v1/chat/'+path+'?'+new URLSearchParams(params),{Authorization:'Bearer '+process.env.BOTPRESS_API_TOKEN,'x-bot-id':process.env.BOTPRESS_BOT_ID});
+}
+export async function record(thread,externalId,sender,payload,sentAt,extra={}){
+  const text=messageText(payload);
+  const timestamp=new Date(sentAt);
+  const date=Number.isNaN(+timestamp)?new Date():timestamp;
+  // A provider message may be received repeatedly; its identity is stable.
+  await ChatMessage.updateOne({threadId:thread._id,externalId},{$setOnInsert:{threadId:thread._id,externalId,sender,text,payload,sentAt:date,...extra}},{upsert:true});
+  if(!extra.hidden)await ChatThread.updateOne({_id:thread._id,$or:[{lastMessageAt:{$lte:date}},{lastMessageAt:{$exists:false}}]},{$set:{lastMessageAt:date,lastMessage:text}});
+}
+export async function withLease(id,fn){
+  const lease=randomUUID(), now=new Date();
+  const thread=await ChatThread.findOneAndUpdate({_id:id,$or:[{leaseUntil:{$lt:now}},{leaseUntil:null}]},{$set:{lease,leaseUntil:new Date(+now+45000)}},{new:true});
+  if(!thread)fail(409,'Conversation busy; try again');
+  try{return await fn(thread);}
+  finally{await ChatThread.updateOne({_id:id,lease},{$unset:{lease:1,leaseUntil:1}});}
+}
+export async function getVisitor(token,create=false){
+  const id=visitorId(token);
+  let thread=await ChatThread.findOne({_id:id,source:'bridge'});
+  if(!thread&&create){
+    if(!bridgeConfigured())fail(503,'Botpress Chat API is not configured');
+    thread=await ChatThread.findOneAndUpdate({_id:id},{$setOnInsert:{source:'bridge',status:'ai',botId:process.env.BOTPRESS_BOT_ID,lastMessageAt:new Date()}},{upsert:true,new:true});
+  }
+  if(thread&&thread.botId!==process.env.BOTPRESS_BOT_ID)fail(409,'Chat configuration changed; start a new chat');
+  return thread;
+}
+async function initialise(thread){
+  if(thread.providerConversationId)return;
+  const u=await chatRequest(thread,'/users/get-or-create',{});
+  if(!u.user?.id)fail(502,'Botpress user unavailable');
+  const c=await chatRequest(thread,'/conversations/get-or-create',{id:thread._id});
+  if(!c.conversation?.id)fail(502,'Botpress conversation unavailable');
+  await ChatThread.updateOne({_id:thread._id},{$set:{providerUserId:u.user.id,providerConversationId:c.conversation.id}});
+  thread.providerUserId=u.user.id;thread.providerConversationId=c.conversation.id;
+}
+export async function refreshBridge(thread){
+  if(!thread.providerConversationId)return;
+  // Start at newest messages; process a bounded number of pages per poll.
+  let cursor;
+  for(let page=0;page<3;page++){
+    const suffix=cursor?'?'+new URLSearchParams({nextToken:cursor}):'';
+    const data=await chatRequest(thread,'/conversations/'+encodeURIComponent(thread.providerConversationId)+'/messages'+suffix);
+    for(const m of data.messages??[]){
+      if(!m.id||!m.userId)continue;
+      const sender=m.userId===thread.providerUserId?'visitor':'ai';
+      const pending=sender==='visitor'?await ChatMessage.exists({threadId:thread._id,externalId:'provider:'+m.id}):null;
+      if(!pending)await record(thread,'provider:'+m.id,sender,m.payload,m.createdAt,{hidden:sender==='ai'&&thread.status!=='ai'});
+    }
+    cursor=data.meta?.nextToken;if(!cursor)break;
+  }
+}
+export async function visitorSend(thread,text,id){
+  return withLease(thread._id,async locked=>{
+    const existing=await ChatMessage.findOne({threadId:locked._id,clientRequestId:id});
+    if(existing)return;
+    if(locked.status==='closed')fail(409,'Conversation is closed. Start a new chat.');
+    if(locked.lastSendAt&&Date.now()-+locked.lastSendAt<1200)fail(429,'Please wait before sending again');
+    await ChatThread.updateOne({_id:locked._id},{$set:{lastSendAt:new Date()}});
+    if(locked.status==='human'){
+      await record(locked,'visitor:'+id,'visitor',{type:'text',text},new Date(),{clientRequestId:id});return;
+    }
+    await initialise(locked);
+    const entry=await ChatMessage.create({threadId:locked._id,externalId:'visitor:'+id,clientRequestId:id,sender:'visitor',text,payload:{type:'text',text},sentAt:new Date(),status:'pending'});
+    try{
+      const result=await chatRequest(locked,'/messages',{conversationId:locked.providerConversationId,payload:{type:'text',text}});
+      if(!result.message?.id)fail(502,'Botpress did not return a message ID');
+      await ChatMessage.updateOne({_id:entry._id},{$set:{externalId:'provider:'+result.message.id,status:'sent',sentAt:new Date(result.message.createdAt||Date.now())}});
+      await ChatThread.updateOne({_id:locked._id},{$set:{lastMessage:text,lastMessageAt:new Date()}});
+    }catch(error){
+      await ChatMessage.updateOne({_id:entry._id},{$set:{status:'unknown'}});
+      throw error;
+    }
+  });
+}
+export async function readMessages(threadId,{visitor=false,before}={}){
+  const filter={threadId,...(visitor?{hidden:{$ne:true}}:{})};
+  if(before)filter.sentAt={$lt:new Date(before)};
+  const docs=await ChatMessage.find(filter).sort({sentAt:-1,_id:-1}).limit(100).lean();
+  return docs.reverse().map(m=>({id:String(m._id),sender:m.sender,text:m.text,sentAt:m.sentAt,status:m.status,hidden:m.hidden,actorId:visitor?undefined:m.actorId}));
+}
+export async function importHistoryPage(cursor){
+  const data=await runtime('conversations',{integrationName:process.env.BOTPRESS_HISTORY_INTEGRATION||'webchat',...(cursor?{nextToken:cursor}:{})});
+  let imported=0; const ids=[];
+  for(const item of data.conversations??[]){
+    if(!item.id)continue;
+    const id='legacy:'+hash(process.env.BOTPRESS_BOT_ID+':'+item.id);
+    const existing=await ChatThread.exists({botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,source:'bridge'});
+    if(existing)continue;
+    await ChatThread.updateOne({_id:id},{$setOnInsert:{source:'legacy',status:'closed',botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,lastMessageAt:new Date(item.createdAt||0)}},{upsert:true});
+    imported++;ids.push(id);
+  }
+  return {imported,ids,nextToken:data.meta?.nextToken||null};
+}
+export async function importMessagePage(thread,cursor){
+  const data=await runtime('messages',{conversationId:thread.providerConversationId,...(cursor?{nextToken:cursor}:{})});
+  for(const m of data.messages??[]){
+    if(!m.id)continue;
+    await record(thread,'provider:'+m.id,m.direction==='incoming'?'visitor':'ai',m.payload,m.createdAt);
+  }
+  const nextToken=data.meta?.nextToken||null;
+  await ChatThread.updateOne({_id:thread._id},{$set:{historicalCursor:nextToken,historicalComplete:!nextToken}});
+  return {nextToken};
+}
+
+export async function reconcileRecentChats(){
+  if(!bridgeConfigured())return {enabled:false};
+  const threads=await ChatThread.find({source:'bridge',botId:process.env.BOTPRESS_BOT_ID,status:'ai',providerConversationId:{$exists:true},lastMessageAt:{$gte:new Date(Date.now()-7*86400000)}}).sort({lastMessageAt:-1}).limit(5);
+  let synced=0,failed=0;
+  for(const t of threads){try{await withLease(t._id,refreshBridge);synced++;}catch{failed++;}}
+  return {synced,failed};
+}

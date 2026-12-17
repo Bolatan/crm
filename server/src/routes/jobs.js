@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { reconcileRecentChats } from '../services/botpressChat.js';
 import { connectDB } from '../db.js';
 import { requireCronSecret } from '../middleware/auth.js';
 import WebhookEvent from '../models/WebhookEvent.js';
@@ -202,7 +203,7 @@ router.get('/daily-erp-operations', requireCronSecret, async (_req,res)=>{
  const reminders=await runPaymentReminders();
  const queued=await queueFullPropertySync();
  const propertySync=await processPropertySyncEvents({limit:500});
- res.json({reminders,queued,propertySync});
+ res.json({reminders,queued,propertySync,botpress:await reconcileRecentChats()});
 });
 
 // Run inactivity-triggered workflows from the deployment scheduler (recommended every minute).

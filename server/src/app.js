@@ -15,6 +15,8 @@ import connectorsRouter from './routes/connectors.js';
 import marketingRouter from './routes/marketing.js';
 import mappingsRouter from './routes/mappings.js';
 import ingestionRouter from './routes/ingestion.js';
+import { reconcileRecentChats } from './services/botpressChat.js';
+import botpressChatRouter, { visitorRouter as botpressVisitorRouter } from './routes/botpressChat.js';
 import conversationsRouter from './routes/conversations.js';
 import embedRouter from './routes/embed.js';
 import jobsRouter from './routes/jobs.js';
@@ -53,11 +55,13 @@ const publicCors = cors({ origin: '*' });
 app.get(at('/jobs/daily-erp-operations'), (req,res,next)=>{
  if(!enabled())return next('route');return requireCronSecret(req,res,next);
 },async(req,res,next)=>{
- if(!enabled())return next('route');await connectDB();res.json(await runBlueprintJobs());
+ if(!enabled())return next('route');await connectDB();const result=await runBlueprintJobs();res.json({...result,botpress:await reconcileRecentChats()});
 });
 app.get(at('/jobs/oik-email'), (req,res,next)=>{
  if(!enabled())return res.status(404).json({error:'Not enabled'});return requireCronSecret(req,res,next);
 },async(req,res)=>{await connectDB();res.json(await drainMail());});
+app.use(at('/v1/oik/chat/visitor'),botpressVisitorRouter);
+app.use(at('/v1/oik/chat'),botpressChatRouter);
 app.use((req,res,next)=>{
  if(!enabled())return next();
  const path=req.path.replace(/^\/backend(?=\/)/,'');
