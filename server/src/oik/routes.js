@@ -23,6 +23,7 @@ import {smtpConfigured,deliverAccountMail} from './mailer.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
 import {queueCredential} from './credentialMail.js';
+import {queueInspection} from './transactionNotices.js';
 import {RESET_TTL_MS} from './onboarding.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
 
@@ -106,6 +107,7 @@ router.patch('/records/:module/:id',async(req,res)=>{
   const doc=await load(req,m,id,session,'edit');
   const before=serialize(req,m,doc);
   const input=req.body?.details||{};
+  let notifyInspection=false;
   if(m==='lead'){
    const permit=['interest','nextAction','nextActionDate','value','consentBasis','consentDate','consentEvidence'];
    if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'Lead identity and source cannot be modified here');
@@ -127,10 +129,11 @@ router.patch('/records/:module/:id',async(req,res)=>{
    if(m==='property_unit'&&doc.details.estateId)await touchEstate(doc.details.estateId,session);
    if(m==='estate'){await touchEstate(id,session);if((d.netArea??doc.details.netArea)>(d.grossArea??doc.details.grossArea))fail(422,'Net area exceeds gross area');if(d.lifecycle)doc.status=d.lifecycle;}
    if(m==='inspection'&&doc.status!=='booked')fail(409,'Completed inspection is locked');
+   if(m==='inspection'&&((d.scheduledAt!==undefined&&+new Date(d.scheduledAt)!==+new Date(doc.details.scheduledAt))||(d.inspectionType!==undefined&&d.inspectionType!==doc.details.inspectionType))){doc.details.notificationRevision=(doc.details.notificationRevision||0)+1;notifyInspection=true;}
    if(m==='client'&&(d.consentBasis||d.consentDate||d.consentEvidence)&&(!d.consentBasis||!d.consentDate||!d.consentEvidence))fail(422,'Record the complete lawful basis and evidence');
    Object.assign(doc.details,d);doc.markModified('details');doc.updatedBy=req.user.id;
   }
-  if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'edit',m,id,{before,after:serialize(req,m,doc)},session);return doc;
+  if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});if(notifyInspection)await queueInspection(doc,session,true);await audit(req,'edit',m,id,{before,after:serialize(req,m,doc)},session);return doc;
  });
  res.json({record:serialize(req,m,doc)});
 });

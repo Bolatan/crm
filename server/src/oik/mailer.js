@@ -4,6 +4,8 @@ import {roleFor} from './policy.js';
 import {normaliseEmail} from '../services/normalize.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import User from '../models/User.js';
+import Lead from '../models/Lead.js';
+import {transactionStillRelevant,hasRecordedBasis} from './transactionNoticeRules.js';
 import {documentFor} from './documentMail.js';
 import {unpaidSchedule} from './artifacts.js';
 import {internal} from './access.js';
@@ -40,7 +42,13 @@ async function recipient(job){
   if(job.reminder?.type==='signature'&&roleFor(user.role)!=='legal'&&user.role!=='super_admin')return null;
   return normaliseEmail(user.email);
  }
- const client=await EnterpriseRecord.findOne({_id:job.recipientId,kind:'client',deletedAt:null}).select('details.email details.consentBasis').lean();
+ if(job.recipientType==='lead'){
+  if(job.kind!=='inspection_notice'||job.module!=='inspection')return null;
+  const lead=await Lead.findOne({_id:job.recipientId,deletedAt:null}).select('email consent_basis consent_date consent_text').lean();
+  return lead&&hasRecordedBasis(lead.consent_basis,lead.consent_date,lead.consent_text)?normaliseEmail(lead.email):null;
+ }
+ const client=await EnterpriseRecord.findOne({_id:job.recipientId,kind:'client',deletedAt:null}).select('details.email details.consentBasis details.consentDate details.consentEvidence').lean();
+ if(job.kind==='transaction_notice'&&!hasRecordedBasis(client?.details?.consentBasis,client?.details?.consentDate,client?.details?.consentEvidence))return null;
  return client?.details?.consentBasis?normaliseEmail(client.details.email):null;
 }
 async function reminderStillDue(job,now){
@@ -48,6 +56,7 @@ async function reminderStillDue(job,now){
  if(job.reminder.type==='signature')return Boolean(await OikSignature.exists({_id:job.reminder.signatureId,status:job.reminder.status,expiresAt:{$gt:now}}));
  let source;try{source=await internal(job.module,job.recordId);}catch(e){if([404,422].includes(e?.status))return false;throw e;}
  const r=job.reminder,x=source.details;
+ if(['inspection','transaction'].includes(r.type))return transactionStillRelevant(job,source,now);
  if(r.type==='lease_renewal')return ['active','renewal_due','arrears'].includes(source.status)&&String(x.leaseEnd)===r.leaseEnd;
  if(r.type==='complaint')return !['resolved','closed'].includes(source.status);
  if(r.type==='payment'){
