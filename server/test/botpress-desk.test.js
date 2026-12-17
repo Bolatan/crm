@@ -62,3 +62,29 @@ test('unknown Desk ticket response shape rejected',async()=>{
  const fetcher=async()=>json({result:{data:{unexpected:{id:ticketId}}}});
  await assert.rejects(getDeskTicket(ticketId,env,fetcher),/expected ticket identity/);
 });
+
+ // Illustrative schema fixture: actual enum values must be verified at runtime.
+const mixedTool={name:'ticketActivities_send',description:'Send a message or note on a ticket',inputSchema:{type:'object',properties:{ticketId:{type:'string'},body:{type:'string',maxLength:4000},activityType:{type:'string',enum:['message','note']},bodyFormat:{type:'string',enum:['markdown','html']},attachments:{type:'array'},parentActivityId:{type:'string'}},required:['ticketId','body','activityType','bodyFormat']}};
+test('mixed activity tool requires explicitly advertised customer-message type and format',()=>{
+ assert.deepEqual(buildDeskReply(mixedTool,ticketId,'hi'),{ticketId,body:'hi',activityType:'message',bodyFormat:'markdown'});
+ const change=(key,value)=>({...mixedTool,inputSchema:{...mixedTool.inputSchema,properties:{...mixedTool.inputSchema.properties,[key]:value}}});
+ for(const invalid of [change('activityType',{type:'string'}),change('activityType',{type:'string',enum:['note']}),change('bodyFormat',{type:'string',enum:['html']}),{...mixedTool,inputSchema:{...mixedTool.inputSchema,required:[...mixedTool.inputSchema.required,'attachments']}},{...mixedTool,annotations:{readOnlyHint:true}}]){
+   assert.equal(replyShape(invalid),null);assert.throws(()=>buildDeskReply(invalid,ticketId,'hi'),/not a supported/);
+ }
+ assert.throws(()=>buildDeskReply(mixedTool,ticketId,'x'.repeat(4001)),/length/);
+});
+test('mixed tool discovery previews schemas without calling the provider mutation',async()=>{
+ const assign={name:'tickets_assign',description:'Assign a ticket to an admin or bot',inputSchema:{type:'object',properties:{ticketId:{type:'string'},assigneeType:{type:'string',enum:['admin','bot']}}}};
+ const {fetcher,calls}=mock({tools:[mixedTool,assign]});
+ const d=await inspectDesk(env,fetcher);
+ assert.equal(d.tools[0].candidate,true);assert.equal(d.tools[1].candidate,false);
+ assert.deepEqual(JSON.parse(d.tools[0].schemaPreview),mixedTool.inputSchema);
+ assert.deepEqual(JSON.parse(d.tools[1].schemaPreview),assign.inputSchema);
+ assert.ok(!calls.some(c=>c.method==='tools/call'));
+});
+test('mixed tool sends exactly one explicit customer message, not a note',async()=>{
+ const {fetcher,calls}=mock({tools:[mixedTool]});
+ const prepared=await prepareDeskSend(ticketId,'hi',{...env,BOTPRESS_DESK_REPLY_TOOL:mixedTool.name},fetcher);
+ assert.equal((await invokeDeskSend(prepared)).status,'accepted');
+ assert.deepEqual(calls.filter(c=>c.method==='tools/call').map(c=>c.body.params),[{name:mixedTool.name,arguments:{ticketId,body:'hi',activityType:'message',bodyFormat:'markdown'}}]);
+});
