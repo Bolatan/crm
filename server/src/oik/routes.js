@@ -15,6 +15,7 @@ import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDoc
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
 import {smtpConfigured} from './mailer.js';
+import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
 
 const router=Router();
@@ -87,6 +88,7 @@ router.patch('/records/:module/:id',async(req,res)=>{
    }[m];
    if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'One or more fields are controlled by workflow');
    const d=await validateFields(req,m,input,session,true);
+   if(m==='block'&&d.unitCount!==undefined){await touchEstate(doc.details.estateId,session);if(!Number.isSafeInteger(d.unitCount)||d.unitCount<1)fail(422,'Registered unit count must be positive');const recorded=await EnterpriseRecord.countDocuments({kind:'property_unit',deletedAt:null,'details.blockId':id}).session(session);if(d.unitCount<recorded)fail(409,'Cannot reduce registered count below existing inventory');}
    if(m==='property_unit'&&doc.status!=='available')fail(409,'Non-available units are locked');
    if(m==='property_unit'&&doc.details.estateId)await touchEstate(doc.details.estateId,session);
    if(m==='estate'){await touchEstate(id,session);if((d.netArea??doc.details.netArea)>(d.grossArea??doc.details.grossArea))fail(422,'Net area exceeds gross area');if(d.lifecycle)doc.status=d.lifecycle;}
@@ -149,6 +151,56 @@ router.get('/dashboard',async(req,res)=>{
  const audience=[{userId:req.user.id},{roles:role(req)}];if(role(req)==='buyer'&&req.user.clientId)audience.push({clientId:String(req.user.clientId)});const notices=await OikNotice.find({$or:audience}).sort({createdAt:-1}).limit(50).select('title message module recordId createdAt').lean();
  res.json({metrics:result,notices});
 });
+async function reportData(req,days){
+ await allowed(req,'reports');let window;try{window=reportWindow(days);}catch(e){fail(422,e.message);}
+ const p=await permissions(req),sections={};
+ const labels={};if(p.estate.scope!=='none'){const estates=await EnterpriseRecord.find(await scoped(req,'estate')).select('title').lean();for(const e of estates)labels[String(e._id)]=e.title;}
+ for(const [m,spec] of Object.entries(REPORT_SOURCES)){
+  if(p[m]?.scope==='none')continue;
+  const filter=await scoped(req,m),model=m==='lead'?Lead:EnterpriseRecord;
+  // Date and status filters apply before the bounded read; never present a partial total as complete.
+  filter[spec.date]={$gte:spec.date.startsWith('details.')?window.from.toISOString():window.from,$lte:spec.date.startsWith('details.')?window.to.toISOString():window.to};
+  // Mixed details may contain Date or ISO strings from older workflows.
+  if(spec.date.startsWith('details.')){delete filter[spec.date];filter.$and=[{$or:[{[spec.date]:{$gte:window.from,$lte:window.to}},{[spec.date]:{$gte:window.from.toISOString(),$lte:window.to.toISOString()}}]}];}
+  if(spec.status)filter.status={$in:spec.status};
+  const docs=await model.find(filter).select(`status ${spec.date} ${spec.group} ${spec.amount?'amountMinor':''}`).limit(10001).lean();
+  if(docs.length>10000)fail(422,'Report exceeds 10000 records; choose a shorter date range');
+  const summary=summarizeReport(docs,spec,window,labels);
+  // Do not leak estate identifiers or labels beyond a user's estate scope.
+  if(spec.group==='details.estateId'){
+   const visible=summary.groups.filter(g=>Object.hasOwn(labels,g.key));const outside=summary.groups.filter(g=>!Object.hasOwn(labels,g.key));
+   if(outside.length)visible.push({key:'outside-scope',label:'Unclassified / estate outside scope',count:outside.reduce((n,g)=>n+g.count,0),amountMinor:outside.reduce((n,g)=>n+g.amountMinor,0)});summary.groups=visible;
+  }
+  sections[m]=summary;
+ }
+ let rent=null;
+ if(p.tenancy?.scope!=='none'&&p.tenancy){const leases=await EnterpriseRecord.find({...await scoped(req,'tenancy'),status:{$in:['active','renewal_due','arrears']}}).select('title status paidMinor details.rentSchedule details.annualRentMinor details.depositMinor details.leaseEnd').limit(10001).lean();if(leases.length>10000)fail(422,'Rent roll exceeds the report limit');rent=rentRoll(leases,window.to);}
+ return {periodDays:days,from:window.from,to:window.to,sections,rentRoll:rent};
+}
+router.get('/reports',async(req,res)=>res.json(await reportData(req,Number(req.query.days||7))));
+router.get('/reports/export',async(req,res)=>{
+ await allowed(req,'reports','export');const data=await reportData(req,Number(req.query.days||7));
+ // Export is an independent permission for every underlying record module as well.
+ const p=await permissions(req);for(const m of Object.keys(data.sections))if(!p[m]?.export)delete data.sections[m];if(!p.tenancy?.export)data.rentRoll=null;
+ await audit(req,'export','reports',null,{after:{periodDays:data.periodDays,modules:Object.keys(data.sections)}});
+ res.set('Content-Disposition','attachment; filename="oik-report.json"').json(data);
+});
+router.get('/governance',async(req,res)=>{
+ await allowed(req,'governance');
+ const config=await OikConfig.findOne({key:'governance_readiness'}).lean();
+ res.json({items:Object.entries(GOVERNANCE_ITEMS).map(([key,label])=>({key,label,status:'pending',owner:'',evidence:'',...config?.value?.[key]}))});
+});
+router.put('/governance/:key',async(req,res)=>{
+ await allowed(req,'governance','edit');hardRole(req,'admin','legal','compliance');
+ const key=req.params.key;if(!Object.hasOwn(GOVERNANCE_ITEMS,key))fail(404,'Unknown readiness item');
+ let entry;try{entry=validateGovernance(req.body);}catch(e){fail(422,e.message);}
+ await atomic(async session=>{
+  const config=await OikConfig.findOne({key:'governance_readiness'}).session(session).lean();
+  const updated={...entry,updatedAt:new Date().toISOString(),updatedBy:req.user.id};
+  await OikConfig.updateOne({key:'governance_readiness'},{$set:{['value.'+key]:updated}},{upsert:true,session});
+  await audit(req,'readiness_updated','governance',key,{before:config?.value?.[key],after:updated},session);
+ });res.json({ok:true});
+});
 router.get('/permissions',async(req,res)=>{
  hardRole(req,'admin');const config=await OikConfig.findOne({key:'permissions'}).lean();
  res.json({matrix:Object.fromEntries(Object.keys(ROLES).map(r=>[r,Object.fromEntries(Object.keys(MODULES).map(m=>[m,effective(r,m,config?.value?.[r]?.[m])]))])),ceilings:Object.fromEntries(Object.keys(ROLES).map(r=>[r,Object.fromEntries(Object.keys(MODULES).map(m=>[m,ceiling(r,m)]))]))});
@@ -193,12 +245,18 @@ router.patch('/users/:id',async(req,res)=>{
 });
 router.get('/migration',async(req,res)=>{
  hardRole(req,'admin');
- const [estates,units,missingConsent,legacySales,legacyReceipts,legacyRentals]=await Promise.all([
+ const [estates,units,missingConsent,legacySales,legacyReceipts,legacyRentals,blocks,clientConsent,unverifiedClients]=await Promise.all([
  EnterpriseRecord.find({kind:'estate',deletedAt:null}).select('title details.code details.lifecycle').lean(),
- EnterpriseRecord.find({kind:'property_unit',deletedAt:null}).select('title status details.estateName details.estateId details.unitNumber').lean(),
+ EnterpriseRecord.find({kind:'property_unit',deletedAt:null}).select('title status details.estateName details.estateId details.unitNumber details.blockId').lean(),
  Lead.countDocuments({deletedAt:null,$or:[{consent_basis:{$exists:false}},{consent_date:{$exists:false}}]}),
- (await import('../models/Sale.js')).default.countDocuments(),EnterpriseRecord.countDocuments({kind:'receipt'}),EnterpriseRecord.countDocuments({kind:'rental'})]);
- res.json({estates:estates.map(x=>({id:String(x._id),title:x.title,code:x.details?.code,lifecycle:x.details?.lifecycle})),unlinkedUnits:units.filter(x=>!x.details?.estateId).map(x=>({id:String(x._id),title:x.title,estateName:x.details?.estateName,status:x.status,reference:x.details?.unitNumber})),missingConsent,legacySales,legacyReceipts,legacyRentals,totalUnits:units.length});
+ (await import('../models/Sale.js')).default.countDocuments(),EnterpriseRecord.countDocuments({kind:'receipt'}),EnterpriseRecord.countDocuments({kind:'rental'}),
+ EnterpriseRecord.find({kind:'block',deletedAt:null}).select('title details.estateId details.blockCode details.unitCount').lean(),
+ EnterpriseRecord.countDocuments({kind:'client',deletedAt:null,$or:[{'details.consentBasis':{$exists:false}},{'details.consentDate':{$exists:false}},{'details.consentEvidence':{$exists:false}},{'details.consentBasis':null},{'details.consentDate':null},{'details.consentEvidence':null}]}),
+ EnterpriseRecord.countDocuments({kind:'client',deletedAt:null,'details.kycStatus':{$ne:'complete'}})]);
+ const blockReconciliation=blocks.map(b=>{const registered=Number.isSafeInteger(b.details.unitCount)?b.details.unitCount:null;const recorded=units.filter(u=>u.details?.blockId===String(b._id)&&u.details?.estateId===b.details.estateId).length;return {id:String(b._id),title:b.title,estateId:b.details.estateId,registered,recorded,difference:registered===null?null:recorded-registered};});
+ const estateIds=new Set(estates.map(e=>String(e._id))),blockIds=new Set(blocks.map(b=>String(b._id)));
+ const invalidLinks=units.filter(u=>u.details?.estateId&&!estateIds.has(u.details.estateId)||u.details?.blockId&&!blockIds.has(u.details.blockId)).length;
+ res.json({blockReconciliation,clientConsent,unverifiedClients,invalidLinks,estates:estates.map(x=>({id:String(x._id),title:x.title,code:x.details?.code,lifecycle:x.details?.lifecycle})),unlinkedUnits:units.filter(x=>!x.details?.estateId).map(x=>({id:String(x._id),title:x.title,estateName:x.details?.estateName,status:x.status,reference:x.details?.unitNumber})),missingConsent,legacySales,legacyReceipts,legacyRentals,totalUnits:units.length});
 });
 router.post('/migration/link-unit',async(req,res)=>{
  hardRole(req,'admin');const {unitId,estateId}=req.body||{};
