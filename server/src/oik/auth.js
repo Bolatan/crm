@@ -22,7 +22,7 @@ export async function loginOik(req,res){
  if(typeof email!=='string'||typeof password!=='string'||password.length>200)throw new DomainError(400,'Email and password required');
  const user=await User.findOne({email:email.trim().toLowerCase(),active:true}).select(hidden);
  const correct=await bcrypt.compare(password,user?.passwordHash||dummy);
- if(!user||!correct||user.mustSetPassword||user.loginLockedUntil>new Date()){await failure(user,req);throw new DomainError(401,'Invalid credentials or authentication code');}
+ if(!user||!correct||user.mustSetPassword||user.passwordResetRequired||user.loginLockedUntil>new Date()){await failure(user,req);throw new DomainError(401,'Invalid credentials or authentication code');}
  if(!user.mfaSecret){
    if(!user.mfaPending){
      const encrypted=encryptSecret(newSecret());
@@ -48,11 +48,11 @@ export async function loginOik(req,res){
 export async function acceptInvite(req,res){
  const {token,password}=req.body||{};
  if(typeof token!=='string'||token.length!==43||!passwordValid(password))throw new DomainError(400,'A valid invitation and strong password (12+ characters, upper/lowercase, digit, symbol) are required');
- const user=await User.findOne({inviteHash:hashToken(token),inviteExpiresAt:{$gt:new Date()},active:true}).select(hidden);
+ const user=await User.findOne({inviteHash:hashToken(token),inviteExpiresAt:{$gt:new Date()},active:true,mustSetPassword:true}).select(hidden);
  if(!user)throw new DomainError(400,'Invitation is invalid or expired');
  for(const hash of [user.passwordHash,...(user.passwordHistory||[])])if(await bcrypt.compare(password,hash))throw new DomainError(400,'Choose a password you have not used before');
  const hash=await bcrypt.hash(password,12);
- const result=await User.updateOne({_id:user._id,inviteHash:hashToken(token)},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mustSetPassword:false,superAdminBootstrapPending:false,loginFailures:0,loginLockedUntil:null,mfaLastStep:-1},$unset:{inviteHash:1,inviteExpiresAt:1,mfaSecret:1,mfaPending:1},$inc:{sessionVersion:1}});
+ const result=await User.updateOne({_id:user._id,active:true,mustSetPassword:true,inviteHash:hashToken(token),inviteExpiresAt:{$gt:new Date()}},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mustSetPassword:false,passwordResetRequired:false,superAdminBootstrapPending:false,loginFailures:0,loginLockedUntil:null},$unset:{inviteHash:1,inviteExpiresAt:1,resetHash:1,resetExpiresAt:1},$inc:{sessionVersion:1}});
  if(!result.modifiedCount)throw new DomainError(409,'Invitation has already been used');
  await OikSession.deleteMany({user:user._id});
  await audit({ip:req.ip,user:{id:user.id,role:accountRoleFor(user.role)}},'password_set','users',user.id);
@@ -68,7 +68,7 @@ export async function changePassword(req,res){
  if(step==null){await failure(user,req);throw new DomainError(401,'Current credentials or code invalid');}
  for(const hash of [user.passwordHash,...(user.passwordHistory||[])])if(await bcrypt.compare(password,hash))throw new DomainError(400,'Choose a password you have not used before');
  const hash=await bcrypt.hash(password,12);
- const changed=await User.updateOne({_id:user._id,passwordHash:user.passwordHash,mfaLastStep:{$lt:step},active:true},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mfaLastStep:step,loginFailures:0,loginLockedUntil:null},$unset:{inviteHash:1,inviteExpiresAt:1},$inc:{sessionVersion:1}});
+ const changed=await User.updateOne({_id:user._id,passwordHash:user.passwordHash,mfaLastStep:{$lt:step},active:true},{$set:{passwordHash:hash,passwordHistory:[user.passwordHash,...(user.passwordHistory||[])].slice(0,5),mfaLastStep:step,loginFailures:0,loginLockedUntil:null},$unset:{inviteHash:1,inviteExpiresAt:1,resetHash:1,resetExpiresAt:1},$inc:{sessionVersion:1}});
  if(!changed.modifiedCount)throw new DomainError(409,'Account changed; try again');
  await OikSession.deleteMany({user:user._id});
  await audit(req,'password_changed','users',user.id);

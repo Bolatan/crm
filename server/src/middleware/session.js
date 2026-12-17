@@ -85,8 +85,8 @@ export async function requireAuth(req, res, next) {
   if(!payload.sid)return res.status(401).json({error:'MFA sign-in required'});
   try {
     await connectDB();
-    const user=await User.findOne({_id:payload.sub,active:true}).select('role team clientId sessionVersion mustSetPassword');
-    if(!user||user.mustSetPassword||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
+    const user=await User.findOne({_id:payload.sub,active:true}).select('role team clientId sessionVersion mustSetPassword passwordResetRequired');
+    if(!user||user.mustSetPassword||user.passwordResetRequired||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
     if(enabled()){
       const idle=['admin','finance'].includes(roleFor(user.role))?15:60;
       const now=new Date();

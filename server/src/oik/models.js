@@ -16,3 +16,7 @@ export const audit=(req,action,module,recordId,extra={},session=null)=>OikAudit.
 const noticeSchema=new Schema({key:{type:String,unique:true,required:true},roles:[String],clientId:{type:String,default:null},userId:{type:String,default:null},title:{type:String,required:true},message:{type:String,required:true},module:String,recordId:String},{timestamps:true});
 export const OikNotice=mongoose.models.OikNotice||mongoose.model('OikNotice',noticeSchema);
 export const notice=(session,key,data)=>OikNotice.updateOne({key},{$setOnInsert:{key,...data}},{upsert:true,session});
+
+const recoveryRateSchema=new Schema({key:{type:String,required:true,unique:true},count:{type:Number,default:0},expiresAt:{type:Date,required:true}});
+recoveryRateSchema.index({expiresAt:1},{expireAfterSeconds:0});
+export const OikRecoveryRate=mongoose.models.OikRecoveryRate||mongoose.model('OikRecoveryRate',recoveryRateSchema);

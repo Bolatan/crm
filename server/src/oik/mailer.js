@@ -7,17 +7,32 @@ import User from '../models/User.js';
 import {documentFor} from './documentMail.js';
 import {unpaidSchedule} from './artifacts.js';
 import {internal} from './access.js';
+import {decryptSecret} from '../services/crypto.js';
+import {accountOrigin,credentialLink} from './onboarding.js';
+import {tokenDigest} from './credentialMail.js';
 
 export function smtpConfigured(){
  return process.env.OIK_SMTP_ENABLED==='true'&&Boolean(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS&&(process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER));
 }
-async function transport(){
+async function transport(fast=false){
  const port=Number(process.env.SMTP_PORT||587);
  if(![465,587,2525,25].includes(port))throw Error('Invalid SMTP port');
  const {default:nodemailer}=await import('nodemailer');
- return nodemailer.createTransport({host:process.env.SMTP_HOST,port,secure:port===465,requireTLS:port!==465,auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS},connectionTimeout:7000,greetingTimeout:7000,socketTimeout:10000,tls:{rejectUnauthorized:true},disableFileAccess:true,disableUrlAccess:true});
+ return nodemailer.createTransport({host:process.env.SMTP_HOST,port,secure:port===465,requireTLS:port!==465,auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS},connectionTimeout:fast?2000:7000,greetingTimeout:fast?2000:7000,socketTimeout:fast?3000:10000,tls:{rejectUnauthorized:true},disableFileAccess:true,disableUrlAccess:true});
 }
 async function recipient(job){
+ if(job.credential?.kind){
+  const user=await User.findOne({_id:job.recipientId,active:true}).select('email mustSetPassword +inviteHash +inviteExpiresAt +resetHash +resetExpiresAt').lean();
+  if(!user||!job.credentialToken||new Date(job.credential.expiresAt)<=new Date())return null;
+  const invite=job.credential.kind==='invite';
+  const hash=invite?user.inviteHash:user.resetHash,expires=invite?user.inviteExpiresAt:user.resetExpiresAt;
+  if((invite&&!user.mustSetPassword)||hash!==job.credential.tokenHash||!expires||new Date(expires)<=new Date())return null;
+  return normaliseEmail(user.email);
+ }
+ if(job.kind==='password_changed_notice'){
+  const user=await User.findOne({_id:job.recipientId,active:true}).select('email').lean();
+  return user?normaliseEmail(user.email):null;
+ }
  if(job.recipientType==='user'){
   const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role').lean();
   if(!user||['agent','buyer'].includes(roleFor(user.role)))return null;
@@ -47,16 +62,16 @@ async function reminderStillDue(job,now){
  return true;
 }
 const messageId=job=>'<oik-'+createHash('sha256').update(job.key).digest('hex')+'@'+(process.env.OIK_MAIL_MESSAGE_DOMAIN||'oik-crm.local')+'>';
-export async function drainMail(now=new Date(),limit=8){
+export async function drainMail(now=new Date(),limit=8,key=null){
  if(!smtpConfigured())return {configured:false,sent:0,failed:0,skipped:0};
- const smtp=await transport();let sent=0,failed=0,skipped=0;
+ const smtp=await transport(Boolean(key));let sent=0,failed=0,skipped=0;
  const start=Date.now();
  try{
   for(let i=0;i<limit&&Date.now()-start<25000;i++){
    const at=new Date(),lockId=randomUUID();
-   const job=await OikMail.findOneAndUpdate({$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}});
+   const job=await OikMail.findOneAndUpdate({...(key?{key}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
    if(!job)break;
-   const patch=async update=>OikMail.updateOne({_id:job._id,status:'sending',lockId},{$set:update,$unset:{lockedUntil:1,lockId:1}});
+   const patch=async update=>OikMail.updateOne({_id:job._id,status:'sending',lockId},{$set:update,$unset:{lockedUntil:1,lockId:1,...(['sent','skipped'].includes(update.status)?{credentialToken:1}:{})}});
    try{
     const to=await recipient(job);
     if(!to||!await reminderStillDue(job,now)){await patch({status:'skipped',lastError:!to?'No eligible registered email address':'Reminder no longer applicable'});skipped++;continue;}
@@ -66,7 +81,10 @@ export async function drainMail(now=new Date(),limit=8){
      if(String(doc.clientId)!==job.recipientId)throw Error('Document owner mismatch');
      attachments.push({filename:doc.name,content:doc.bytes,contentType:doc.mime});
     }
-    const info=await smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text:job.text,attachments,messageId:messageId(job)});
+    let text=job.text;
+    if(job.credential?.kind){const token=decryptSecret(job.credentialToken);if(!token||tokenDigest(token)!==job.credential.tokenHash)throw Error('Credential integrity check failed');text+='\n\n'+credentialLink(accountOrigin(),job.credential.kind,token);}
+    const delivery=smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text,attachments,messageId:messageId(job)});
+    let timer;const info=key?await Promise.race([delivery,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('SMTP deadline'),{code:'SMTP_TIMEOUT'})),4500);})]).finally(()=>clearTimeout(timer)):await delivery;
     if(!info.accepted?.length)throw Error('SMTP recipient not accepted');
     await patch({status:'sent',sentAt:new Date(),messageId:info.messageId||messageId(job),lastError:null});sent++;
    }catch(e){
@@ -75,8 +93,16 @@ export async function drainMail(now=new Date(),limit=8){
     await patch({status:job.attempts>=6?'failed':'retry',lastError:code,nextAt:new Date(Date.now()+Math.min(24*3600000,Math.pow(2,job.attempts)*60000))});failed++;
    }
   }
+  await OikMail.updateMany({'credential.expiresAt':{$lte:new Date()},credentialToken:{$exists:true}},{$unset:{credentialToken:1}});
   // A final attempt interrupted after acquiring a lease must become visible for review.
   await OikMail.updateMany({status:'sending',attempts:{$gte:6},lockedUntil:{$lte:new Date()}},{$set:{status:'failed',lastError:'DELIVERY_UNCERTAIN'},$unset:{lockedUntil:1,lockId:1}});
  }finally{smtp.close();}
  return {configured:true,sent,failed,skipped};
+}
+
+// Only attempt the particular account message, not unrelated queued client mail.
+export async function deliverAccountMail(key){
+ if(!key)return 'not_requested';
+ if(!smtpConfigured())return 'queued';
+ try{const result=await drainMail(new Date(),1,key);return result.sent===1?'sent':'queued';}catch{return 'queued';}
 }

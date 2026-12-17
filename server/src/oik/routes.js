@@ -19,9 +19,11 @@ import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from 
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
-import {smtpConfigured} from './mailer.js';
+import {smtpConfigured,deliverAccountMail} from './mailer.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
+import {queueCredential} from './credentialMail.js';
+import {RESET_TTL_MS} from './onboarding.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
 
 const router=Router();
@@ -31,7 +33,7 @@ router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/social-publishing',socialPublishingRouter);
 router.use('/social-connections',socialConnectionsRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
-const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false,bootstrapPending:u.superAdminBootstrapPending===true});
+const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false,resetRequired:u.passwordResetRequired===true,bootstrapPending:u.superAdminBootstrapPending===true});
 const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];
 async function rows(req,m,limit=500){
  if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
@@ -252,7 +254,7 @@ router.put('/permissions/:role/:module',async(req,res)=>{
 // transaction. The unique config key prevents two simultaneous bootstrap grants.
 async function lockUserAdministration(req,session){
  await OikConfig.updateOne({key:'user-administration-lock'},{$inc:{value:1}},{upsert:true,session});
- const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true}}).select('role sessionVersion').session(session);
+ const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true},passwordResetRequired:{$ne:true}}).select('role sessionVersion').session(session);
  if(!actor||!['admin','super_admin'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'Administrator access changed; sign in again');
  return actor.role;
 }
@@ -267,14 +269,17 @@ router.post('/users',async(req,res)=>{
  if(typeof name!=='string'||!name.trim()||name.length>200||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||!Object.hasOwn(ROLES,r))fail(422,'Enter a named user, valid email and role');
  if(r==='buyer'){await internal('client',clientId);}
  const token=invitation(),passwordHash=await bcrypt.hash(invitation(),12);
+ let mailKey;
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
   if(!canInviteRole(actor,r,superCount))fail(403,'Only a Super Administrator can invite another privileged administrator');
   const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:typeof team==='string'?team.slice(0,100):'',clientId:r==='buyer'?clientId:null,passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
+  mailKey=await queueCredential(u,'invite',token,new Date(u.inviteExpiresAt),session);
   await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
  });
- res.status(201).json({user:safeUser(user),inviteToken:token});
+ const emailDelivery=await deliverAccountMail(mailKey);
+ res.status(201).json({user:safeUser(user),emailDelivery,...(emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
 router.patch('/users/:id',async(req,res)=>{
  hardRole(req,'admin');const {id}=req.params;if(!idValid(id)||id===req.user.id)fail(422,'You cannot change your own account here');
@@ -282,9 +287,11 @@ router.patch('/users/:id',async(req,res)=>{
  if(p.role!==undefined&&!Object.hasOwn(ROLES,p.role))fail(422,'Invalid role');
  if(p.active!==undefined&&typeof p.active!=='boolean')fail(422,'Invalid active state');
  const token=p.resetPassword===true?invitation():null;
+ if(token&&Object.keys(p).length!==1)fail(422,'Reset password separately from other account changes');
+ let mailKey,inviteReset=false;
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
-  const u=await User.findById(id).session(session);if(!u)fail(404,'User not found');
+  const u=await User.findById(id).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);if(!u)fail(404,'User not found');
   const nextRole=p.role??u.role,nextActive=p.active??u.active;
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
   if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token&&Object.keys(p).length===1}))fail(403,'Only a Super Administrator can manage privileged accounts');
@@ -292,9 +299,14 @@ router.patch('/users/:id',async(req,res)=>{
   if(removesLastSuper({role:u.role,active:u.active,nextRole,nextActive,activeSuperCount}))fail(409,'The last active Super Administrator cannot be suspended or demoted');
   const before=safeUser(u);if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
   if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
-  if(token){u.mustSetPassword=true;u.inviteHash=hashToken(token);u.inviteExpiresAt=new Date(Date.now()+DAY);}
-  u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,'user_changed','users',id,{before,after:safeUser(u)},session);return u;
- });res.json({user:safeUser(user),...(token?{inviteToken:token}:{})});
+  if(token){
+   if(!u.active)fail(409,'Restore this suspended account before resetting its password');
+   inviteReset=u.mustSetPassword===true;
+   if(inviteReset){u.inviteHash=hashToken(token);u.inviteExpiresAt=new Date(Date.now()+DAY);mailKey=await queueCredential(u,'invite',token,u.inviteExpiresAt,session);}
+   else{if(!smtpConfigured())fail(503,'Enable SMTP before resetting an existing user password');u.passwordResetRequired=true;u.resetHash=hashToken(token);u.resetExpiresAt=new Date(Date.now()+RESET_TTL_MS);u.inviteHash=undefined;u.inviteExpiresAt=undefined;mailKey=await queueCredential(u,'reset',token,u.resetExpiresAt,session);}
+  }else if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
+  u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,token?'password_reset_requested':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
+ });const emailDelivery=await deliverAccountMail(mailKey);res.json({user:safeUser(user),emailDelivery,...(token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
 router.get('/migration',async(req,res)=>{
  hardRole(req,'admin');
@@ -347,8 +359,20 @@ router.get('/mail',async(req,res)=>{
 });
 router.post('/mail/:id/retry',async(req,res)=>{
  hardRole(req,'admin');if(!idValid(req.params.id))fail(400,'Invalid notification ID');
- await atomic(async session=>{const job=await OikMail.findOneAndUpdate({_id:req.params.id,status:{$in:['failed','skipped']}},{$set:{status:'pending',attempts:0,nextAt:new Date(),lastError:null}},{session,new:true});if(!job)fail(409,'Only failed or skipped notifications may be retried');await audit(req,'notification_retry','mail',job.id,{},session);});
- res.json({ok:true});
+ let key=null;
+ await atomic(async session=>{
+  const job=await OikMail.findOne({_id:req.params.id}).select('+credentialToken').session(session);
+  if(!job)fail(404,'Notification not found');
+  const accountMessage=['user_onboarding','password_reset','password_changed_notice'].includes(job.kind);
+  if(!['failed','skipped'].includes(job.status)&&!(accountMessage&&['retry','pending'].includes(job.status)))fail(409,'This notification cannot be retried');
+  if(job.credential?.kind&&(!job.credentialToken||new Date(job.credential.expiresAt)<=new Date()))fail(409,'Credential link expired or consumed. Generate a new invitation or password reset.');
+  const changed=await OikMail.updateOne({_id:job._id,status:job.status},{$set:{status:'pending',attempts:0,nextAt:new Date(),lastError:null}},{session});
+  if(!changed.matchedCount)fail(409,'Notification status changed');
+  if(accountMessage)key=job.key;
+  await audit(req,'notification_retry','mail',job.id,{},session);
+ });
+ const emailDelivery=await deliverAccountMail(key);
+ res.json({ok:true,emailDelivery});
 });
 // Audit rejected actions, including read/URL authorization failures. Unexpected faults remain faults.
 router.use(async(err,req,res,next)=>{

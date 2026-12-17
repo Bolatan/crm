@@ -22,6 +22,9 @@ const schema = new Schema({
   loginLockedUntil: {type:Date,select:false},
   inviteHash: {type:String,select:false},
   inviteExpiresAt: {type:Date,select:false},
+  resetHash: {type:String,select:false},
+  resetExpiresAt: {type:Date,select:false},
+  passwordResetRequired: {type:Boolean,default:false},
   mustSetPassword: {type:Boolean,default:false},
   superAdminBootstrapPending: {type:Boolean,default:false},
   passwordHistory: {type:[String],select:false,default:[]},
@@ -35,12 +38,14 @@ const schema = new Schema({
   workingHours: { type: Schema.Types.Mixed, default: null },
   savedLeadViews: { type: [savedViewSchema], default: [] },
 }, { timestamps: true });
+schema.index({resetHash:1},{sparse:true});
+schema.index({inviteHash:1},{sparse:true});
 schema.set('toJSON', {
   transform: (_doc, ret) => {
     ret.id = ret._id.toString();
     delete ret._id;
     delete ret.__v;
-    for(const key of ['passwordHash','mfaSecret','mfaPending','mfaLastStep','loginFailures','loginLockedUntil','inviteHash','inviteExpiresAt','passwordHistory'])delete ret[key];
+    for(const key of ['passwordHash','mfaSecret','mfaPending','mfaLastStep','loginFailures','loginLockedUntil','inviteHash','inviteExpiresAt','resetHash','resetExpiresAt','passwordHistory'])delete ret[key];
     return ret;
   },
 });
