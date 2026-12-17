@@ -40,11 +40,11 @@ export default function Conversations(){
    for(let page=0;page<10;page++){
     const d=await request('/history/discover',{cursor:state.nextToken});
     if(d.status==='error')throw new Error((d.upstreamStatus?'HTTP '+d.upstreamStatus+' · ':'')+d.message);
-    const map=new Map(state.integrations.map(i=>[i.name,i]));
+    const map=new Map<string,Integration>(state.integrations.map(i=>[i.name,i]));
     for(const i of d.integrations as Integration[]){
-      const prior=map.get(i.name);map.set(i.name,{name:i.name,count:(prior?.count||0)+i.count,channels:[...new Set([...(prior?.channels||[]),...i.channels])].sort()});
+      const prior=map.get(i.name);map.set(i.name,{name:i.name,count:(prior?.count||0)+i.count,channels:Array.from(new Set([...(prior?.channels||[]),...i.channels])).sort()});
     }
-    state={integrations:[...map.values()].sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name)),conversationCount:state.conversationCount+d.conversationCount,unknownCount:state.unknownCount+d.unknownCount,pages:state.pages+1,nextToken:d.nextToken};
+    state={integrations:Array.from(map.values()).sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name)),conversationCount:state.conversationCount+d.conversationCount,unknownCount:state.unknownCount+d.unknownCount,pages:state.pages+1,nextToken:d.nextToken};
     setDiscovery(state);
     if(!state.nextToken)break;
     if(seen.has(state.nextToken))throw new Error('Botpress repeated a discovery cursor. Restart discovery to try again.');
