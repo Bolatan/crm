@@ -1,0 +1,160 @@
+import {Router} from 'express';
+import {randomBytes} from 'node:crypto';
+import {z} from 'zod';
+import Connector from '../models/Connector.js';
+import {getConnectorAdapter} from '../connectors/registry.js';
+import {encryptSecret,decryptSecret} from '../services/crypto.js';
+import {runInTransaction} from '../services/tx.js';
+import {OikConfig,audit} from './models.js';
+import {hardRole,fail,idValid} from './access.js';
+import {PROVIDERS,REDIRECT_ENV,CALLBACK_PAGE,stateKey,oauthStateFilter,validCallback,publicConnector,mergeDiscoveredPages,SOCIAL_PLATFORMS,channelSettings} from './socialConnectionRules.js';
+
+const router=Router();
+const atomic=async fn=>{let value;await runInTransaction(async session=>{value=await fn(session);});return value;};
+const adapterFor=provider=>getConnectorAdapter(provider);
+const configReady=provider=>provider==='tiktok-content'?!!(process.env.TIKTOK_CONTENT_CLIENT_KEY&&process.env.TIKTOK_CONTENT_CLIENT_SECRET&&process.env.TIKTOK_CONTENT_REDIRECT_URI):!!adapterFor(provider)?.oauthConfigured();
+const encrypt=value=>{
+ if((process.env.CONNECTOR_ENCRYPTION_KEY||process.env.JWT_SECRET||'').length<16)fail(503,'Server connector encryption key is not configured');
+ const encrypted=encryptSecret(value);if(value&&!encrypted?.startsWith('enc:'))fail(503,'Server connector encryption unavailable');return encrypted;
+};
+const callbackUri=provider=>process.env[REDIRECT_ENV[provider]];
+const admin=req=>{hardRole(req,'admin');if(!req.user.sid)fail(403,'MFA session required');};
+const statusLink=(res,status,provider)=>res.redirect(CALLBACK_PAGE+'?'+new URLSearchParams({status,provider}).toString());
+const getConnector=async id=>{
+ if(!idValid(id))fail(400,'Invalid connector reference');
+ const c=await Connector.findOne({_id:id,provider:{$in:PROVIDERS}});
+ if(!c)fail(404,'Social connector not found');
+ return c;
+};
+const lockProvider=async(provider,session)=>OikConfig.updateOne({key:'social-connector-lock:'+provider},{$inc:{'value.revision':1}},{upsert:true,session});
+async function tikTokToken(params){
+ const response=await fetch('https://open.tiktokapis.com/v2/oauth/token/',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_key:process.env.TIKTOK_CONTENT_CLIENT_KEY,client_secret:process.env.TIKTOK_CONTENT_CLIENT_SECRET,...params}),signal:AbortSignal.timeout(10000)});
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok||!data.access_token||!data.open_id||!Number.isFinite(Number(data.expires_in))||Number(data.expires_in)<=0)fail(502,'TikTok token request failed');
+ const scopes=String(data.scope||'').split(',').map(x=>x.trim()).filter(Boolean);
+ if(!scopes.includes('video.publish'))fail(422,'TikTok did not grant video.publish permission');
+ return {accountId:String(data.open_id),accountName:'TikTok Content account '+String(data.open_id).slice(-8),accessToken:data.access_token,refreshToken:data.refresh_token||null,expiresAt:new Date(Date.now()+Number(data.expires_in)*1000),scopes,config:{refreshExpiresAt:data.refresh_expires_in?new Date(Date.now()+Number(data.refresh_expires_in)*1000).toISOString():null}};
+}
+function authUrl(provider,state,redirectUri){
+ if(provider!=='tiktok-content')return adapterFor(provider).getOAuthUrl({state,redirectUri});
+ const url=new URL('https://www.tiktok.com/v2/auth/authorize/');
+ url.search=new URLSearchParams({client_key:process.env.TIKTOK_CONTENT_CLIENT_KEY,response_type:'code',scope:'user.info.basic,video.publish',state,redirect_uri:redirectUri}).toString();return url.toString();
+}
+router.use((req,_res,next)=>{admin(req);next();});
+export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
+router.get('/',async(req,res)=>{
+ const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
+ res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>publicConnector(c)),providers:PROVIDERS.map(provider=>({
+  provider,configured:configReady(provider),callbackValid:validCallback(callbackUri(provider),provider,req.get('host')),redirectUri:validCallback(callbackUri(provider),provider,req.get('host'))?callbackUri(provider):null,redirectEnv:REDIRECT_ENV[provider]
+ })),environment:{tiktokContentToken:!!process.env.TIKTOK_CONTENT_ACCESS_TOKEN,whatsappToken:!!process.env.WHATSAPP_ACCESS_TOKEN,whatsappPhone:process.env.WHATSAPP_PHONE_NUMBER_ID||null,linkedinAuthor:process.env.LINKEDIN_AUTHOR_URN||null}});
+});
+router.patch('/channels/:channel',async(req,res)=>{
+ const channel=req.params.channel;if(!SOCIAL_PLATFORMS.includes(channel))fail(400,'Unknown social publishing channel');
+ const {enabled}=z.object({enabled:z.boolean()}).strict().parse(req.body);
+ const channels=await atomic(async session=>{
+  await lockProvider('channel-settings',session);
+  const before=await getSocialChannelSettings(session);
+  const after={...before,[channel]:enabled};
+  await OikConfig.updateOne({key:'social-channel-settings'},{$set:{value:after}},{upsert:true,session});
+  await audit(req,'social_channel_settings','social_connections',null,{before:{channel,enabled:before[channel]},after:{channel,enabled}},session);
+  return after;
+ });
+ res.json({channels});
+});
+router.post('/:provider/oauth/start',async(req,res)=>{
+ const provider=req.params.provider;
+ if(!PROVIDERS.includes(provider)||!configReady(provider))fail(422,'Provider OAuth app settings are not configured');
+ const redirectUri=callbackUri(provider);
+ if(!validCallback(redirectUri,provider,req.get('host')))fail(422,'Configure an HTTPS callback on this CRM host, using the supported callback path');
+ const {connectorId}=z.object({connectorId:z.string().optional()}).strict().parse(req.body||{});
+ if(connectorId){const c=await getConnector(connectorId);if(c.provider!==provider)fail(422,'Connector provider mismatch');}
+ encrypt('encryption-check');
+ const state=randomBytes(32).toString('base64url'),expiresAt=new Date(Date.now()+10*60*1000).toISOString();
+ const url=authUrl(provider,state,redirectUri);
+ await OikConfig.deleteMany({key:/^social-oauth:/,'value.expiresAt':{$lt:new Date().toISOString()}});
+ await atomic(async session=>{
+  await OikConfig.create([{key:stateKey(state),value:{provider,userId:req.user.id,sid:req.user.sid,connectorId:connectorId||null,redirectUri,expiresAt}}],{session});
+  await audit(req,'social_oauth_start','social_connections',connectorId||null,{after:{provider}},session);
+ });
+ res.json({url});
+});
+export async function controlledOAuthCallback(req,res){
+ admin(req);res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+ const provider=req.params.provider,state=req.query.state;
+ if(!PROVIDERS.includes(provider)||typeof state!=='string'||! /^[A-Za-z0-9_-]{43}$/.test(state))fail(401,'Invalid OAuth state; restart from Social Connections');
+ // One-time state belongs to the same provider, live MFA session and administrator.
+ const ticket=await OikConfig.findOneAndDelete(oauthStateFilter(state,provider,req.user));
+ if(!ticket)fail(401,'Expired, used or mismatched OAuth state; restart from Social Connections');
+ const v=ticket.value;
+ const code=req.query.code||(provider==='tiktok'?req.query.auth_code:undefined);
+ if(req.query.error||typeof code!=='string'||!code){await audit(req,'social_oauth_denied','social_connections',v.connectorId,{result:'blocked',reason:'Provider authorization cancelled or denied'});return statusLink(res,'denied',provider);}
+ try{
+  if(v.redirectUri!==callbackUri(provider)||!validCallback(v.redirectUri,provider,req.get('host')))fail(409,'OAuth callback configuration changed');
+  const exchange=provider==='tiktok-content'?await tikTokToken({grant_type:'authorization_code',code,redirect_uri:v.redirectUri}):await adapterFor(provider).exchangeOAuthCode({code,redirectUri:v.redirectUri});
+  if(!exchange.accountId||!exchange.accessToken)fail(422,'Provider did not return an identifiable account');
+  const token=encrypt(exchange.accessToken);
+  let pages=null;
+  if(provider!=='tiktok-content'){
+   try{pages=await adapterFor(provider).discoverAssets({accessToken:token,strictPageToken:true,connector:{accountId:exchange.accountId,config:exchange.config}});}catch{if(provider!=='linkedin')fail(502,'Unable to discover authorized assets');}
+  }
+  await atomic(async session=>{
+   await lockProvider(provider,session);
+   let old=v.connectorId?await Connector.findOne({_id:v.connectorId,provider}).session(session):await Connector.findOne({provider,accountId:exchange.accountId}).sort({updatedAt:-1}).session(session);
+   if(v.connectorId&&(!old||String(old.accountId)!==String(exchange.accountId)))fail(409,'Reconnect must authorize the same account; use Connect for a different account');
+   // LinkedIn adapter identifies an ads connection generically; require overlapping
+   // verified sponsored accounts when reconnecting an existing account with assets.
+   if(provider==='linkedin'&&old?.pages?.length&&(!pages||!pages.some(p=>old.pages.some(prior=>prior.pageId===p.pageId))))fail(409,'Could not confirm the existing LinkedIn advertiser account');
+   if(!old)old=new Connector({provider,createdBy:req.user.id});
+   old.name=exchange.accountName||provider;old.accountName=exchange.accountName||provider;old.accountId=exchange.accountId;
+   old.accessToken=token;old.refreshToken=exchange.refreshToken?encrypt(exchange.refreshToken):null;old.tokenExpiresAt=exchange.expiresAt||null;
+   old.scopes=exchange.scopes||[];old.status='connected';
+   old.config={...(old.config||{}),...(exchange.config||{})};old.markModified('config');
+   if(pages)old.pages=mergeDiscoveredPages((old.pages||[]).map(p=>p.toObject()),pages,encrypt);
+   if(old.isNew)old.webhookStatus='pending';
+   await old.save({session});
+   await audit(req,'social_oauth_connected','social_connections',old.id,{after:{provider,accountId:old.accountId,assets:old.pages.length}},session);
+  });
+  return statusLink(res,'connected',provider);
+ }catch(e){
+  await audit(req,'social_oauth_failed','social_connections',v.connectorId,{result:'blocked',reason:e.status&&e.status<500?'Account or configuration verification failed':'Provider exchange or asset discovery failed'});
+  return statusLink(res,'failed',provider);
+ }
+}
+router.get('/:provider/oauth/callback',controlledOAuthCallback);
+router.patch('/:id/settings',async(req,res)=>{
+ const p=z.object({authorUrn:z.string().regex(/^urn:li:(person|organization):[A-Za-z0-9_-]+$/).or(z.literal('')).optional(),phoneNumberId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),pageId:z.string().optional(),enabled:z.boolean().optional()}).strict().parse(req.body);
+ const row=await getConnector(req.params.id);
+ const updated=await atomic(async session=>{
+  await lockProvider(row.provider,session);
+  const c=await Connector.findById(row.id).session(session);if(!c)fail(404,'Connector not found');
+  if(p.authorUrn!==undefined){if(c.provider!=='linkedin')fail(422,'LinkedIn settings only');c.config={...(c.config||{}),marketing:{...(c.config?.marketing||{}),authorUrn:p.authorUrn}};}
+  if(p.phoneNumberId!==undefined){if(c.provider!=='meta')fail(422,'Meta settings only');c.config={...(c.config||{}),phoneNumberId:p.phoneNumberId};}
+  if(p.pageId!==undefined||p.enabled!==undefined){if(c.provider!=='meta'||p.pageId===undefined||p.enabled===undefined)fail(422,'Select a discovered Meta Page');const page=c.pages.find(x=>x.pageId===p.pageId);if(!page)fail(404,'Page was not discovered');page.enabled=p.enabled;}
+  c.markModified('config');await c.save({session});await audit(req,'social_connector_settings','social_connections',c.id,{after:{provider:c.provider,...p}},session);return c;
+ });
+ res.json({connector:publicConnector(updated)});
+});
+router.post('/:id/disconnect',async(req,res)=>{
+ const row=await getConnector(req.params.id);
+ await atomic(async session=>{
+  await lockProvider(row.provider,session);
+  const c=await Connector.findById(row.id).session(session);if(!c)fail(404,'Connector not found');c.status='disconnected';c.accessToken=null;c.refreshToken=null;c.tokenExpiresAt=null;for(const p of c.pages)p.pageAccessToken=null;await c.save({session});
+  await audit(req,'social_connector_disconnect','social_connections',c.id,{after:{provider:c.provider,status:'disconnected'}},session);
+ });
+ res.json({ok:true});
+});
+router.post('/:id/refresh',async(req,res)=>{
+ const c=await getConnector(req.params.id);
+ if(c.provider!=='tiktok-content'||!c.refreshToken||c.status==='disconnected'||!configReady(c.provider))fail(422,'Reconnect this account using OAuth');
+ const updated=await tikTokToken({grant_type:'refresh_token',refresh_token:decryptSecret(c.refreshToken)});
+ if(updated.accountId!==c.accountId)fail(409,'Refreshed account does not match');
+ const next=await atomic(async session=>{
+  await lockProvider(c.provider,session);
+  const row=await Connector.findOne({_id:c.id,refreshToken:c.refreshToken,status:{$ne:'disconnected'}}).session(session);
+  if(!row)fail(409,'Connector changed during refresh; reconnect if necessary');
+  row.accessToken=encrypt(updated.accessToken);row.refreshToken=updated.refreshToken?encrypt(updated.refreshToken):c.refreshToken;row.tokenExpiresAt=updated.expiresAt;row.scopes=updated.scopes;row.status='connected';row.config={...row.config,...updated.config};row.markModified('config');await row.save({session});
+  await audit(req,'social_token_refresh','social_connections',row.id,{after:{provider:row.provider}},session);return row;
+ });
+ res.json({connector:publicConnector(next)});
+});
+export default router;
