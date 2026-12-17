@@ -1,0 +1,26 @@
+import mongoose from 'mongoose';
+const { Schema } = mongoose;
+const thread = new Schema({
+  _id: String,
+  source: { type: String, enum: ['bridge', 'legacy'], required: true },
+  botId: String, providerConversationId: String, providerUserId: String,
+  status: { type: String, enum: ['ai', 'human', 'closed'], default: 'ai' },
+  assignedTo: String, lastMessageAt: Date, lastMessage: String,
+  lease: String, leaseUntil: Date, lastSendAt: Date, syncError: String,
+  historicalCursor: String, historicalComplete: Boolean
+}, { timestamps: true });
+thread.index({ lastMessageAt: -1, _id: 1 });
+thread.index({ botId: 1, providerConversationId: 1 });
+const message = new Schema({
+  threadId: {type:String, required:true}, externalId: {type:String, required:true},
+  clientRequestId: String,
+  sender: {type:String, enum:['visitor','ai','agent'], required:true},
+  text: String, payload: Schema.Types.Mixed, sentAt: Date, actorId: String,
+  status: {type:String, enum:['pending','sent','unknown'], default:'sent'},
+  hidden: {type:Boolean, default:false}
+}, { timestamps:true });
+message.index({threadId:1,externalId:1},{unique:true});
+message.index({threadId:1,clientRequestId:1},{unique:true,partialFilterExpression:{clientRequestId:{$type:'string'}}});
+message.index({threadId:1,sentAt:-1,_id:-1});
+export const ChatThread=mongoose.models.BotpressChatThread??mongoose.model('BotpressChatThread',thread);
+export const ChatMessage=mongoose.models.BotpressChatMessage??mongoose.model('BotpressChatMessage',message);
