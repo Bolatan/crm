@@ -10,7 +10,8 @@ type HistorySource={integration:string;origin:'crm'|'environment';verifiedAt?:st
 type Integration={name:string;count:number;channels:string[]};
 type Diagnostic={integration:string;status:'ok'|'empty'|'unverified'|'error';stage:string;message:string;conversations?:number;sampleMessageCount?:number;messagesEndpointVerified:boolean;upstreamStatus?:number|null};
 type Discovery={integrations:Integration[];conversationCount:number;unknownCount:number;pages:number;nextToken:string|null;error?:string};
-type Inbox={edgeReplyMode:'disabled'|'test'|'live';historySource:HistorySource;threads:Thread[];bridgeConfigured:boolean;historyConfigured:boolean;canImport:boolean;me:string;oikMode:boolean;provider:"viber"|"chat-api";nativeSync:{enabled:boolean;lastSuccessAt?:string;lastError?:string}};
+type DeskDiscovery={authenticated:boolean;protocol:string;partial:boolean;configuredTool:string|null;tools:{name:string;description:string;candidate:boolean;fields:string[]}[]};
+type Inbox={deskConfigured:boolean;deskReplyMode:'disabled'|'test'|'live';edgeReplyMode:'disabled'|'test'|'live';historySource:HistorySource;threads:Thread[];bridgeConfigured:boolean;historyConfigured:boolean;canImport:boolean;me:string;oikMode:boolean;provider:"viber"|"chat-api";nativeSync:{enabled:boolean;lastSuccessAt?:string;lastError?:string}};
 async function request(path='',body?:object){
  const r=await apiFetch('/backend/v1/oik/chat'+path,{cache:'no-store',...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
  const d=await r.json();if(!r.ok)throw new Error(d.error||'Request failed');return d;
@@ -21,12 +22,13 @@ export default function Conversations(){
  const [draft,setDraft]=useState(''),[search,setSearch]=useState(''),[err,setErr]=useState(''),[warning,setWarning]=useState(''),[busy,setBusy]=useState(false),[historyProgress,setHistoryProgress]=useState('');
  const [discovery,setDiscovery]=useState<Discovery|null>(null),[candidate,setCandidate]=useState(''),[diagnostic,setDiagnostic]=useState<Diagnostic|null>(null);
  const [edgeConfirmed,setEdgeConfirmed]=useState(false),[edgeFeedback,setEdgeFeedback]=useState(''),[handoff,setHandoff]=useState<{ticketId:string|null;aiState:string}|null>(null);
- const edgeRequest=useRef<{thread:string;text:string;id:string}|null>(null);
+ const edgeRequest=useRef<{thread:string;text:string;id:string;channel:string}|null>(null);
+ const [deskDiscovery,setDeskDiscovery]=useState<DeskDiscovery|null>(null),[deskTicket,setDeskTicket]=useState<string|null>(null),[replyChannel,setReplyChannel]=useState<'edge'|'desk'>('edge');
  const selection=useRef(''),inFlight=useRef(false),listFlight=useRef(false);
  const reload=useCallback(async()=>{if(listFlight.current)return;listFlight.current=true;try{setInbox(await request());}catch(e){setErr((e as Error).message);}finally{listFlight.current=false;}},[]);
  const read=useCallback(async(id:string)=>{if(!id||inFlight.current)return;inFlight.current=true;try{const d=await request('/'+encodeURIComponent(id));if(selection.current===id){setDetail(d.thread);setMessages(old=>{const incoming=d.messages as Message[];const ids=new Set(incoming.map(m=>m.id));return [...old.filter(m=>!ids.has(m.id)&&incoming.length&&new Date(m.sentAt)<new Date(incoming[0].sentAt)),...incoming];});setWarning(d.warning||'');}}catch(e){if(selection.current===id)setErr((e as Error).message);}finally{inFlight.current=false;}},[]);
  useEffect(()=>{void reload();const t=setInterval(()=>{if(document.visibilityState==='visible')void reload();},10000);return()=>clearInterval(t);},[reload]);
- useEffect(()=>{selection.current=selected;setMessages([]);setDetail(null);setDraft('');setEdgeConfirmed(false);setEdgeFeedback('');setHandoff(null);edgeRequest.current=null;setWarning('');setErr('');void read(selected);const t=setInterval(()=>{if(document.visibilityState==='visible')void read(selected);},3000);return()=>clearInterval(t);},[selected,read]);
+ useEffect(()=>{selection.current=selected;setMessages([]);setDetail(null);setDraft('');setEdgeConfirmed(false);setEdgeFeedback('');setHandoff(null);setDeskTicket(null);setReplyChannel('edge');edgeRequest.current=null;setWarning('');setErr('');void read(selected);const t=setInterval(()=>{if(document.visibilityState==='visible')void read(selected);},3000);return()=>clearInterval(t);},[selected,read]);
  useEffect(()=>{if(!inbox?.canImport||!inbox.nativeSync?.enabled||busy)return;const t=setInterval(()=>{if(document.visibilityState==='visible')void request('/history/sync',{}).then(()=>reload()).catch(()=>{});},60000);return()=>clearInterval(t);},[inbox?.canImport,inbox?.nativeSync?.enabled,busy,reload]);
  useEffect(()=>{
   if(!selected||!detail?.edgeEligible||detail.id!==selected||!inbox?.historyConfigured||detail.assignedTo!==inbox.me||busy)return;
@@ -79,10 +81,11 @@ export default function Conversations(){
   if(!thread||!text||!edgeConfirmed)return;
   setBusy(true);setErr('');setEdgeFeedback('');
   const prior=edgeRequest.current;
-  const id=prior?.thread===thread&&prior.text===text?prior.id:crypto.randomUUID();
-  edgeRequest.current={thread,text,id};
+  const channel=useDeskChannel?'desk':'edge';
+  const id=prior?.thread===thread&&prior.text===text&&prior.channel===channel?prior.id:crypto.randomUUID();
+  edgeRequest.current={thread,text,id,channel};
   try{
-    const result=await request('/'+encodeURIComponent(thread)+'/edge-reply',{id,text,confirmed:edgeConfirmed});
+    const result=await request('/'+encodeURIComponent(thread)+(channel==='desk'?'/desk-reply':'/edge-reply'),{id,text,confirmed:edgeConfirmed});
     if(selection.current===thread){
       setEdgeFeedback(result.message+' ('+result.status+')');
       // Accepted, rejected and uncertain outcomes are terminal for this request ID.
@@ -92,6 +95,16 @@ export default function Conversations(){
     }
   }catch(e){if(selection.current===thread)setErr((e as Error).message+' — check the transcript before retrying.');}
   finally{setBusy(false);}
+ }
+ async function discoverDesk(){
+  setBusy(true);setErr('');setDeskDiscovery(null);
+  try{setDeskDiscovery(await request('/desk/discover',{}));}
+  catch(e){setErr((e as Error).message);}finally{setBusy(false);}
+ }
+ async function verifyDeskTicket(){
+  const thread=selected;setBusy(true);setErr('');setDeskTicket(null);
+  try{const d=await request('/'+encodeURIComponent(thread)+'/desk-ticket');if(selection.current===thread)setDeskTicket(d.ticketId);}
+  catch(e){setErr((e as Error).message);}finally{setBusy(false);}
  }
  async function checkUncertain(messageId:string){
   const thread=selected;setBusy(true);setErr('');setEdgeFeedback('');
@@ -107,7 +120,11 @@ export default function Conversations(){
  const threads=allThreads.filter(t=>[t.id,t.lastMessage,t.status,t.source,t.historyIntegration].join(' ').toLowerCase().includes(search.toLowerCase()))||[];
  const edgeMode=inbox?.edgeReplyMode||'disabled';
  const canUseEdge=Boolean(detail?.edgeEligible)&&edgeMode!=='disabled'&&(edgeMode==='live'||Boolean(inbox?.canImport));
- const canSendEdge=canUseEdge&&detail?.assignedTo===inbox?.me;
+ const deskMode=inbox?.deskReplyMode||'disabled';
+ const canUseDesk=Boolean(detail?.edgeEligible)&&deskMode!=='disabled'&&(deskMode==='live'||Boolean(inbox?.canImport));
+ const useDeskChannel=canUseDesk&&(replyChannel==='desk'||!canUseEdge);
+ const canSendEdge=(useDeskChannel?canUseDesk&&Boolean(deskTicket):canUseEdge)&&detail?.assignedTo===inbox?.me;
+ const activeReplyMode=useDeskChannel?deskMode:edgeMode;
  const canReply=Boolean(inbox?.bridgeConfigured)&&detail?.source==='bridge'&&detail.status==='human'&&detail.assignedTo===inbox?.me;
  return <main className="mx-auto min-h-screen max-w-7xl bg-slate-50 p-4 sm:p-8">
  <header className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><Link href={inbox?.oikMode?'/oik':'/'} className="text-sm text-slate-600 underline">Back to CRM</Link><h1 className="mt-2 text-2xl font-semibold">Conversations</h1><p className="text-sm text-slate-600">Botpress conversation inbox</p></div><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={()=>{void reload();void read(selected);}}>Refresh</Button>{inbox?.canImport&&inbox.historyConfigured&&<Button variant="outline" disabled={busy} onClick={()=>probe()}>Test Runtime API</Button>}{inbox?.canImport&&inbox.historyConfigured&&<Button disabled={busy} onClick={syncHistory}>Sync from Botpress</Button>}</div></header>
@@ -132,6 +149,7 @@ export default function Conversations(){
   </div>}
   {diagnostic&&<div role="status" className={'mt-3 rounded-lg border p-3 text-sm '+(diagnostic.status==='ok'?'bg-emerald-50':'bg-amber-50')}><p className="font-medium">{diagnostic.integration} · {diagnostic.status==='ok'?'Runtime access verified':diagnostic.status==='error'?'API request failed':diagnostic.status==='empty'?'No matching conversations':'Access not verified'} {diagnostic.upstreamStatus?'(HTTP '+diagnostic.upstreamStatus+')':''}</p><p className="mt-1">{diagnostic.message}</p>{diagnostic.conversations!==undefined&&<p className="mt-1">Conversation records on first page: {diagnostic.conversations}. {diagnostic.sampleMessageCount!==undefined?'Messages on sample first page: '+diagnostic.sampleMessageCount+'.':''}</p>}</div>}
  </section>}
+ {inbox?.provider==='viber'&&inbox.canImport&&<section className="mb-3 rounded-xl border bg-white p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold">Botpress Desk connector</h2><p className="text-slate-600">{inbox.deskConfigured?'Desk credentials configured. Discover the tools your workspace actually advertises.':'Set BOTPRESS_DESK_ID and a server-side personal access token to connect.'} Reply mode: {deskMode}.</p></div><Button variant="outline" disabled={busy||!inbox.deskConfigured} onClick={discoverDesk}>Discover Desk tools</Button></div>{deskDiscovery&&<div className="mt-3 space-y-2"><p>Authentication verified · MCP {deskDiscovery.protocol} · {deskDiscovery.tools.length} tools observed{deskDiscovery.partial?' (partial scan)':''}.</p><p>Configured tool: {deskDiscovery.configuredTool||'None'}</p><div className="max-h-60 overflow-auto"><table className="w-full text-left"><thead><tr className="border-b"><th className="p-2">Tool</th><th className="p-2">Description and fields</th><th className="p-2">Reply schema</th></tr></thead><tbody>{deskDiscovery.tools.map((t,i)=><tr key={t.name+':'+i} className="border-b"><td className="p-2 font-medium">{t.name}</td><td className="p-2">{t.description}<p className="text-xs text-slate-500">{t.fields.join(', ')}</p></td><td className="p-2">{t.candidate?'Compatible candidate':'Not enabled'}</td></tr>)}</tbody></table></div><p className="text-slate-600">{deskDiscovery.tools.some(t=>t.candidate)?'Review the provider description. Set BOTPRESS_DESK_REPLY_TOOL to the exact customer-facing reply tool name and BOTPRESS_DESK_REPLY_MODE=test, then redeploy.':'No compatible customer-facing reply tool was advertised in this scan. CRM Desk sends remain unavailable; use the Desk inbox.'}</p></div>}</section>}
  {inbox?.provider==='viber'&&edgeMode!=='disabled'&&<p className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm">Native edge replies: {edgeMode==='test'?'administrator test mode — send only to your own test visitor session':'enabled for staff'}. Botpress API acceptance is not proof of visitor delivery. CRM ownership does not suspend AI; use Desk for actual handoff.</p>}
  {historyProgress&&<p className="mb-3 text-sm text-slate-600">{historyProgress}</p>}{err&&<p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">{err}</p>}
  <div className="grid min-h-[70vh] gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
@@ -142,20 +160,24 @@ export default function Conversations(){
  {detail.edgeEligible&&<div className="space-y-2 border-b p-4 text-sm">
   <p className="text-slate-600">Edge transcript · AI status not verified. CRM ownership is local only.</p>
   <div className="flex flex-wrap gap-2">
-   {canUseEdge&&(!detail.assignedTo?<Button size="sm" disabled={busy} onClick={()=>act('/edge-claim',{release:false})}>Claim in CRM</Button>:(detail.assignedTo===inbox?.me||inbox?.canImport)&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>act('/edge-claim',{release:true})}>Release CRM claim</Button>)}
+   {(canUseEdge||canUseDesk)&&(!detail.assignedTo?<Button size="sm" disabled={busy} onClick={()=>act('/edge-claim',{release:false})}>Claim in CRM</Button>:(detail.assignedTo===inbox?.me||inbox?.canImport)&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>act('/edge-claim',{release:true})}>Release CRM claim</Button>)}
    <Button size="sm" variant="outline" disabled={busy||!inbox?.historyConfigured} onClick={()=>act('/edge-refresh',{})}>Refresh recent messages</Button>
    <Button size="sm" variant="outline" disabled={busy} onClick={checkHandoff}>Check Desk handoff</Button>
+   {inbox?.deskConfigured&&<Button size="sm" variant="outline" disabled={busy} onClick={verifyDeskTicket}>Verify Desk ticket</Button>}
    <a href="https://desk.botpress.cloud/" target="_blank" rel="noreferrer" className="self-center text-emerald-800 underline">Open Botpress Desk</a>
   </div>
+  {deskTicket&&<p role="status">Desk ticket verified: {deskTicket}. Manage AI assignment in Desk.</p>}
   {handoff&&<p role="status">{handoff.ticketId?'Botpress returned Desk ticket '+handoff.ticketId+'. Locate it in Desk to manage human/AI assignment.':'No Desk ticket ID exposed for this conversation. Use Viber escalation and check Desk.'} AI status is unknown.</p>}
  </div>}
  {edgeFeedback&&<p role="status" className="border-b bg-amber-50 p-3 text-sm">{edgeFeedback}</p>}
  {warning&&<p className="p-3 text-xs text-amber-700">{warning}</p>}
  <div className="flex max-h-[57vh] flex-1 flex-col gap-3 overflow-auto p-4">{messages.length>=100&&<button className="text-sm text-emerald-800 underline" onClick={async()=>{try{const d=await request('/'+encodeURIComponent(selected)+'?before='+encodeURIComponent(messages[0].sentAt));setMessages(old=>[...d.messages,...old]);}catch(e){setErr((e as Error).message);}}}>Load older messages</button>}{messages.map(m=><div key={m.id} className={'max-w-[85%] rounded-lg p-3 text-sm '+(m.sender==='visitor'?'self-start bg-slate-100':m.sender==='agent'?'self-end bg-emerald-100':'self-end bg-sky-100')}><div className="mb-1 text-xs text-slate-600">{m.sender==='visitor'?'Visitor':m.sender==='ai'?'Botpress outgoing':'CRM agent'} · {new Date(m.sentAt).toLocaleString()} {m.hidden?'· Not shown during handoff':''} {m.status==='unknown'?'· Delivery uncertain':m.status==='accepted'?'· Botpress accepted (delivery not verified)':m.status==='rejected'?'· Rejected by Botpress':m.status==='pending'?'· Pending / outcome not yet known':''}</div><p className="whitespace-pre-wrap break-words">{m.text}</p>{m.deliveryDiagnostic&&<p className="mt-1 text-xs text-amber-800">{m.deliveryDiagnostic}</p>}{detail.edgeEligible&&m.sender==='agent'&&['unknown','pending'].includes(m.status)&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>checkUncertain(m.id)}>Check reply outcome</Button>}</div>)}{!messages.length&&<p className="text-sm text-slate-500">No messages to display.</p>}</div>
- {detail.edgeEligible&&canUseEdge?<form className="space-y-2 border-t p-4" onSubmit={async e=>{e.preventDefault();await sendNative();}}>
+ {detail.edgeEligible&&(canUseEdge||canUseDesk)?<form className="space-y-2 border-t p-4" onSubmit={async e=>{e.preventDefault();await sendNative();}}>
+ {canUseEdge&&canUseDesk&&<label className="flex flex-col gap-1 text-sm">Reply channel<select className="rounded border p-2" value={replyChannel} disabled={busy} onChange={e=>{setReplyChannel(e.target.value==='desk'?'desk':'edge');setEdgeConfirmed(false);}}><option value="edge">Runtime Edge</option><option value="desk">Botpress Desk</option></select></label>}
+ {useDeskChannel&&!deskTicket&&<p className="text-sm text-amber-800">Verify the escalated Desk ticket before sending.</p>}
  <Textarea aria-label="Native edge reply" rows={3} maxLength={4000} disabled={!canSendEdge||busy} placeholder={canSendEdge?'Write an outbound message…':'Claim in CRM before sending'} value={draft} onChange={e=>{setDraft(e.target.value);setEdgeConfirmed(false);}}/>
- <label className="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" checked={edgeConfirmed} disabled={!canSendEdge||busy} onChange={e=>setEdgeConfirmed(e.target.checked)}/>{edgeMode==='test'?'I own this test visitor session and understand AI may still respond.':'I confirm the intended conversation and understand AI may still respond.'}</label>
- <Button type="submit" disabled={!canSendEdge||busy||!draft.trim()||!edgeConfirmed}>{edgeMode==='test'?'Send test reply':'Send via Botpress'}</Button>
+ <label className="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" checked={edgeConfirmed} disabled={!canSendEdge||busy} onChange={e=>setEdgeConfirmed(e.target.checked)}/>{activeReplyMode==='test'?'I own this test visitor session and understand AI may still respond.':'I confirm the intended conversation and understand AI may still respond.'}</label>
+ <Button type="submit" disabled={!canSendEdge||busy||!draft.trim()||!edgeConfirmed}>{activeReplyMode==='test'?'Send test reply':useDeskChannel?'Send via Desk':'Send via Botpress'}</Button>
  
  </form>:<form className="space-y-2 border-t p-4" onSubmit={async e=>{e.preventDefault();if(draft.trim()&&await act('/reply',{text:draft,id:crypto.randomUUID()}))setDraft('');}}><Textarea aria-label="Reply" rows={3} maxLength={4000} disabled={!canReply||busy} placeholder={detail.source==='legacy'?'Reply in Botpress Desk after escalation':canReply?'Write a reply…':'Take over a supported live conversation to reply'} value={draft} onChange={e=>setDraft(e.target.value)}/><Button type="submit" disabled={!canReply||busy||!draft.trim()}>Send reply</Button></form>}
  </>}

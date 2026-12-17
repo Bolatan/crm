@@ -66,3 +66,22 @@ A claimed transcript refreshes the newest Runtime message page every 20 seconds 
 ### Diagnosing uncertain sends
 
 A successful POST with incomplete acknowledgment now triggers a read-only GET /v1/chat/messages/{id} for the returned provider ID. Exact identity, conversation, outgoing direction and text must still match; there is never a second POST. The CRM stores sanitized mismatch/HTTP/timeout diagnostic text and returned provider ID for future checks. For older uncertain replies without an ID, **Check reply outcome** searches one Runtime message page in a bounded send-time window and reports potential exact matches without claiming correlation. No message is resent and a matched message does not prove display on the visitor's widget. Keep test mode until end-to-end delivery is verified.
+
+## Botpress Desk connector (separate from the working Runtime Edge reply path)
+
+Desk is the supported Viber escalation and human-assignment interface. Enable Viber Build > Escalation, publish and verify a Desk ticket appears for your own test session. The CRM uses documented Desk authentication (`x-botpress-token` and `x-desk-id`), GET /v1/me, GET /trpc/tickets.get and the official authenticated Desk MCP server at https://api.desk.botpress.cloud/mcp. No undocumented Desk mutation endpoint is used.
+
+Set server-only `BOTPRESS_DESK_ID=dk_...` (from your Desk inbox URL) and optionally `BOTPRESS_DESK_API_TOKEN` (defaults to your existing `BOTPRESS_API_TOKEN`; use a token with appropriate Desk workspace access). On the Conversations page click **Discover Desk tools** as an administrator. It performs MCP initialization and tools/list, returning only tool names, descriptions, field names and conservative reply-schema compatibility. It scans up to three pages, marking partial results. No tool is called during discovery.
+
+If the authenticated MCP server advertises an explicit customer-facing reply tool with a simple two-required-string ticket ID and message schema, review its description and set `BOTPRESS_DESK_REPLY_TOOL` to that exact advertised name; set `BOTPRESS_DESK_REPLY_MODE=test` and redeploy. The connector re-discovers and validates that exact tool for every send. No tool name is guessed, and other operations (notes, deletion, assignment, arbitrary tool invocation) are not enabled. If the schema or capability differs or no compatible tool appears, do not configure a guessed tool; keep Desk replies disabled and use Desk directly. Desk API authentication alone does not establish a reply capability.
+
+In CRM import your escalated edge transcript, claim local ownership, click **Verify Desk ticket**, and select the Desk reply channel. Send a test message only to your own visitor session, then confirm delivery in the original widget and Desk ticket. Only after success consider `BOTPRESS_DESK_REPLY_MODE=live`. Runtime edge replies remain separately configured by BOTPRESS_EDGE_REPLY_MODE and are unchanged. The connector resolves the ticket ID from the exact Runtime conversation's documented ticketId property and verifies the exact returned Desk ticket identity; arbitrary ticket IDs are not accepted from the browser. Older tickets may not expose a ticket ID. Unknown ticket response schemas fail closed.
+
+Desk calls use the configured PAT account's provider permissions and identity, with staff ownership and author recorded in CRM. An accepted MCP tool result is not delivery proof. One request ID is recorded before the tool call; uncertain sends are not retried. Desk tool results currently do not provide a verified Runtime message-ID mapping, so the local agent log may also appear as a separate provider transcript record on sync. AI takeover/assignment stays in Desk until a supported mutation is actually verified. No new cron, dependency, or Property widget change.
+
+Official references:
+- https://botpress.botpress.support/desk/articles/developers/desk-api-authentication
+- https://botpress.com/docs/viber/build/behavior/
+- https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+- https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle
+- https://modelcontextprotocol.io/specification/2025-11-25/server/tools
