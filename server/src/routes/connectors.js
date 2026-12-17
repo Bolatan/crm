@@ -42,15 +42,36 @@ router.get('/:provider/oauth/callback', async (req, res) => {
     await connectDB();
     const exchanged = await adapter.exchangeOAuthCode({ code: String(code) });
     let pages = [];
+    let discoveryError = null;
+    let previousLinkedIn = null;
+    if (provider === 'linkedin') {
+      previousLinkedIn = statePayload.connectorId
+        ? await Connector.findOne({ _id: statePayload.connectorId, provider })
+        : await Connector.findOne({ provider, accountId: exchanged.accountId });
+    }
     try {
       pages = await adapter.discoverAssets({
         accessToken: encryptSecret(exchanged.accessToken),
         connector: { accountId: exchanged.accountId, config: exchanged.config },
       });
     } catch (err) {
-      console.error(`Asset discovery warning for ${provider}:`, err?.message ?? err);
+      discoveryError = String(err?.message ?? err);
+      console.error(`Asset discovery warning for ${provider}:`, discoveryError);
+      if (provider === 'linkedin' && previousLinkedIn) pages = previousLinkedIn.pages.map(p => p.toObject());
     }
 
+    if (provider === 'linkedin' && previousLinkedIn && !discoveryError) {
+      const previousPages = new Map(previousLinkedIn.pages.map(p => [p.pageId, p]));
+      pages = pages.map(p => {
+        const old = previousPages.get(p.pageId);
+        const oldForms = new Map((old?.forms ?? []).map(f => [f.formId, f]));
+        return { ...p, enabled: old?.enabled ?? p.enabled, forms: p.forms.map(f => {
+          const prior = oldForms.get(f.formId);
+          return { ...f, enabled: prior?.enabled ?? f.enabled, mappingId: prior?.mappingId ?? null,
+            lastSyncedAt: prior?.lastSyncedAt ?? null, lastBackfillAt: prior?.lastBackfillAt ?? null };
+        }) };
+      });
+    }
     const encryptedPages = [];
     let anySubscribed = false;
     for (const p of pages) {
@@ -69,18 +90,28 @@ router.get('/:provider/oauth/callback', async (req, res) => {
       });
     }
 
+    const encryptedAccessToken = encryptSecret(exchanged.accessToken);
+    let linkedInSummary = null;
+    if (provider === 'linkedin') {
+      if (discoveryError) {
+        encryptedPages.forEach(p => { p.subscribedWebhook = false; p.webhookError = discoveryError.slice(0, 500); });
+        linkedInSummary = { webhookStatus: 'error', healthError: discoveryError.slice(0, 1000) };
+      } else {
+        linkedInSummary = await adapter.syncSubscriptions({ accessToken: encryptedAccessToken, pages: encryptedPages });
+      }
+    }
     const connectorData = {
       provider,
       name: exchanged.accountName || adapter.displayName,
       status: 'connected',
       accountId: exchanged.accountId,
       accountName: exchanged.accountName,
-      accessToken: encryptSecret(exchanged.accessToken),
+      accessToken: encryptedAccessToken,
       refreshToken: exchanged.refreshToken ? encryptSecret(exchanged.refreshToken) : null,
       tokenExpiresAt: exchanged.expiresAt ?? null,
       scopes: exchanged.scopes ?? [],
-      webhookStatus: anySubscribed ? 'active' : 'pending',
-      healthError: null,
+      webhookStatus: linkedInSummary?.webhookStatus ?? (anySubscribed ? 'active' : 'pending'),
+      healthError: linkedInSummary?.healthError ?? null,
       lastHealthCheckAt: new Date(),
       pages: encryptedPages,
       config: exchanged.config ?? {},
@@ -89,8 +120,8 @@ router.get('/:provider/oauth/callback', async (req, res) => {
 
     let connector;
     if (statePayload.connectorId) {
-      connector = await Connector.findByIdAndUpdate(
-        statePayload.connectorId,
+      connector = await Connector.findOneAndUpdate(
+        { _id: statePayload.connectorId, provider },
         { $set: connectorData },
         { new: true },
       );
@@ -182,6 +213,7 @@ router.post('/', requireRole('admin', 'manager'), async (req, res) => {
       : null;
 
   let pages = parsed.data.pages ?? [];
+  let discoveryError = null;
   if (accessToken && !pages.length && adapter.discoverAssets) {
     try {
       const discovered = await adapter.discoverAssets({ accessToken, connector: { config: {} } });
@@ -189,11 +221,16 @@ router.post('/', requireRole('admin', 'manager'), async (req, res) => {
         ...p,
         pageAccessToken: p.pageAccessToken ? encryptSecret(p.pageAccessToken) : null,
       }));
-    } catch {
+    } catch (err) {
+      discoveryError = String(err?.message ?? err);
       /* Allow manual connector creation even if remote token discovery fails */
     }
   }
 
+  const linkedInSummary = provider === 'linkedin' && accessToken
+    ? discoveryError ? { webhookStatus: 'error', healthError: discoveryError.slice(0, 1000) }
+      : await adapter.syncSubscriptions({ accessToken, pages })
+    : null;
   const connector = await Connector.create({
     provider,
     name: parsed.data.name,
@@ -202,7 +239,8 @@ router.post('/', requireRole('admin', 'manager'), async (req, res) => {
     tokenExpiresAt: parsed.data.tokenExpiresAt ? new Date(parsed.data.tokenExpiresAt) : null,
     webhookKey,
     webhookSecret,
-    webhookStatus: provider === 'generic' || accessToken ? 'active' : 'inactive',
+    webhookStatus: linkedInSummary?.webhookStatus ?? (provider === 'generic' || accessToken ? 'active' : 'inactive'),
+    healthError: linkedInSummary?.healthError ?? null,
     pollIntervalMinutes: parsed.data.pollIntervalMinutes,
     pages,
     createdBy: req.user.id,
@@ -235,6 +273,8 @@ router.patch('/:id', validId, requireRole('admin', 'manager'), async (req, res) 
 
     for (const incoming of pages) {
       const existing = existingById.get(String(incoming.pageId));
+      if (connector.provider === 'linkedin' && !existing) continue;
+      const oldForms = new Map((existing?.forms ?? []).map(f => [f.formId, f]));
       const pageAccessToken = existing?.pageAccessToken ?? null;
       let subscribedWebhook = existing?.subscribedWebhook ?? false;
 
@@ -259,15 +299,18 @@ router.patch('/:id', validId, requireRole('admin', 'manager'), async (req, res) 
         instagramUsername: incoming.instagramUsername ?? existing?.instagramUsername ?? null,
         enabled: Boolean(incoming.enabled),
         subscribedWebhook,
+        webhookSubscriptionId: existing?.webhookSubscriptionId ?? null,
+        webhookError: existing?.webhookError ?? null,
         forms: Array.isArray(incoming.forms)
-          ? incoming.forms.map((f) => ({
+          ? incoming.forms.filter(f => connector.provider !== 'linkedin' || oldForms.has(String(f.formId))).map((f) => ({
               formId: String(f.formId),
               formName: f.formName ?? '',
               status: f.status ?? 'ACTIVE',
               placement: f.placement ?? 'both',
               enabled: Boolean(f.enabled),
               mappingId: f.mappingId || null,
-              questions: Array.isArray(f.questions) ? f.questions : [],
+              questions: connector.provider === 'linkedin' ? oldForms.get(String(f.formId))?.questions ?? [] : Array.isArray(f.questions) ? f.questions : [],
+              linkedinVersionId: oldForms.get(String(f.formId))?.linkedinVersionId ?? null,
               lastSyncedAt: f.lastSyncedAt ? new Date(f.lastSyncedAt) : null,
               lastBackfillAt: f.lastBackfillAt ? new Date(f.lastBackfillAt) : null,
             }))
@@ -275,6 +318,9 @@ router.patch('/:id', validId, requireRole('admin', 'manager'), async (req, res) 
       });
     }
     connector.pages = updatedPages;
+    if (connector.provider === 'linkedin' && connector.accessToken) {
+      Object.assign(connector, await adapter.syncSubscriptions({ accessToken: connector.accessToken, pages: connector.pages }));
+    }
   }
 
   await connector.save();
@@ -315,11 +361,28 @@ router.post('/:id/discover', validId, requireRole('admin', 'manager'), async (re
         }),
       };
     });
+    if (connector.provider === 'linkedin') {
+      Object.assign(connector, await adapter.syncSubscriptions({ accessToken: connector.accessToken, pages: connector.pages }));
+    }
     await connector.save();
     res.json({ connector });
   } catch (err) {
     res.status(502).json({ error: String(err?.message ?? err) });
   }
+});
+
+// Retry account-level registration without OAuth reconnection or changing mappings.
+router.post('/:id/register-webhooks', validId, requireRole('admin', 'manager'), async (req, res) => {
+  await connectDB();
+  const connector = await Connector.findById(req.params.id);
+  if (!connector || connector.provider !== 'linkedin') return res.status(404).json({ error: 'LinkedIn connector not found' });
+  if (!connector.accessToken || ['expired', 'revoked', 'disconnected'].includes(connector.status)) {
+    return res.status(400).json({ error: 'Reconnect LinkedIn via OAuth before registering webhooks' });
+  }
+  const adapter = getConnectorAdapter('linkedin');
+  Object.assign(connector, await adapter.syncSubscriptions({ accessToken: connector.accessToken, pages: connector.pages }));
+  await connector.save();
+  res.json({ connector });
 });
 
 router.post('/:id/poll', validId, requireRole('admin', 'manager'), async (req, res) => {

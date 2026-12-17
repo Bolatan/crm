@@ -251,7 +251,7 @@ test('embed form.js serves cross-origin script capturing UTM and click IDs', asy
 test('LinkedIn connector verifies HMAC signature and maps lead with attribution', () => {
   const li = new LinkedInConnector();
   const payload = JSON.stringify({ leadGenFormResponse: 'resp-1', formId: 'lf-1' });
-  const sig = 'hmacsha256=' + crypto.createHmac('sha256', 'li-secret').update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', 'li-secret').update('hmacsha256=').update(payload).digest('hex');
   const fakeReq = { rawBody: Buffer.from(payload), get: (h) => (h.toLowerCase() === 'x-li-signature' ? sig : undefined) };
   assert.equal(li.verifyWebhook(fakeReq), true);
 

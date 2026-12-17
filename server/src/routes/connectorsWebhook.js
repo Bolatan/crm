@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { connectDB } from '../db.js';
 import Connector from '../models/Connector.js';
 import { getConnectorAdapter } from '../connectors/registry.js';
+import { linkedinChallenge } from '../connectors/linkedin.js';
 import { processWebhookEvent, recordWebhookEvent } from '../services/ingestion.js';
 
 const router = Router();
@@ -49,6 +50,45 @@ async function handleGenericWebhook(req, res) {
 
 router.post('/generic', handleGenericWebhook);
 router.post('/generic/:webhookKey', handleGenericWebhook);
+
+// LinkedIn challenges the public URL on registration and periodically thereafter.
+router.get('/linkedin', (req, res) => {
+  const { challengeCode, applicationId } = req.query;
+  const response = linkedinChallenge(challengeCode, applicationId);
+  if (!response) return res.status(400).json({ error: 'Invalid LinkedIn challenge or application' });
+  return res.json(response);
+});
+
+// Select the actual connected advertising account, not the most recent provider connector.
+async function handleLinkedInWebhook(req, res) {
+  const adapter = getConnectorAdapter('linkedin');
+  if (!adapter.verifyWebhook(req)) return res.sendStatus(401);
+  const events = adapter.parseWebhookEvents(req.body);
+  if (!events.length) return res.sendStatus(200);
+  await connectDB();
+  const results = [];
+  for (const item of events) {
+    const connector = await Connector.findOne({
+      provider: 'linkedin', status: { $ne: 'disconnected' },
+      pages: { $elemMatch: { pageId: item.pageId, enabled: true } },
+    }).sort({ updatedAt: -1 });
+    if (!connector) continue;
+    const page = connector.pages.find(p => p.pageId === item.pageId && p.enabled);
+    if (!page || page.forms.some(f => f.formId === item.formId && !f.enabled)) continue;
+    const event = await recordWebhookEvent({
+      provider: 'linkedin', externalId: item.externalId, payload: item.payload,
+      eventType: 'lead', connectorId: connector._id, formId: item.formId,
+    });
+    if (event.status !== 'processed') {
+      const { lead } = await processWebhookEvent(event);
+      results.push({ externalId: item.externalId, status: event.status, leadId: lead?.id ?? null });
+    } else {
+      results.push({ externalId: item.externalId, status: 'processed', idempotent: true, leadId: event.leadId });
+    }
+  }
+  return res.status(200).json({ ok: true, processed: results.length, results });
+}
+router.post('/linkedin', handleLinkedInWebhook);
 
 // Unified webhook endpoint for any connector adapter registered in the framework (LinkedIn, TikTok, X, etc.)
 router.post('/:provider', async (req, res) => {
