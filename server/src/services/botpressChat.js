@@ -4,6 +4,8 @@ import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource } from '../
 import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
 import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
+import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
+export { edgeReplyMode,isEdgeThread } from './botpressEdgeReply.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
 
 export const fail=(status,message)=>{ throw new DomainError(status,message); };
@@ -22,9 +24,9 @@ function chatRequest(thread,path,body){
   const key=jwt.sign({id:thread._id},process.env.BOTPRESS_CHAT_ENCRYPTION_KEY,{algorithm:'HS256'});
   return request('https://chat.botpress.cloud/'+encodeURIComponent(webhook)+path,{'x-user-key':key},body);
 }
-function runtime(path,params){
+function runtime(path,params={},body){
   if(!historyConfigured())fail(503,'Botpress history API is not configured');
-  return request('https://api.botpress.cloud/v1/chat/'+path+'?'+new URLSearchParams(params),{Authorization:'Bearer '+process.env.BOTPRESS_API_TOKEN,'x-bot-id':process.env.BOTPRESS_BOT_ID});
+  return request('https://api.botpress.cloud/v1/chat/'+path+'?'+new URLSearchParams(params),{Authorization:'Bearer '+process.env.BOTPRESS_API_TOKEN,'x-bot-id':process.env.BOTPRESS_BOT_ID},body);
 }
 export async function record(thread,externalId,sender,payload,sentAt,extra={}){
   const text=messageText(payload);
@@ -201,4 +203,67 @@ export async function reconcileRecentChats(){
   let synced=0,failed=0;
   for(const t of threads){try{await withLease(t._id,refreshBridge);synced++;}catch{failed++;}}
   return {synced,failed};
+}
+
+export async function edgeHandoffInfo(thread){
+  assertEdgeThread(thread);
+  const conversation=await edgeConversation(runtime,thread);
+  return {ticketId:deskTicketId(conversation),aiState:'unknown'};
+}
+export async function claimEdgeThread(threadId,actor,role,release=false){
+  return withLease(threadId,async thread=>{
+    assertEdgeThread(thread);
+    if(edgeReplyMode()==='disabled')fail(503,'Native edge replies are disabled');
+    if(edgeReplyMode()==='test'&&!['admin','manager'].includes(role))fail(403,'Test mode requires administrator access');
+    if(thread.assignedTo&&thread.assignedTo!==actor&&(!release||!['admin','manager'].includes(role)))fail(409,'Another agent owns this conversation');
+    await ChatThread.updateOne({_id:thread._id},{$set:{assignedTo:release?null:actor}});
+  });
+}
+export async function sendEdgeReply(threadId,actor,role,id,text,confirmed){
+  replyPermission(edgeReplyMode(),role,confirmed);
+  return withLease(threadId,async thread=>{
+    assertEdgeThread(thread);
+    if(thread.assignedTo!==actor)fail(403,'Claim this transcript in CRM before sending');
+    const existing=await ChatMessage.findOne({threadId:thread._id,clientRequestId:id});
+    if(existing){
+      if(existing.actorId!==actor||existing.text!==text||existing.sender!=='agent')fail(409,'Message request ID already used');
+      return {status:existing.status,duplicate:true,message:'Existing request; not sent again'};
+    }
+    if(thread.lastSendAt&&Date.now()-+thread.lastSendAt<1200)fail(429,'Please wait before sending again');
+    const body=await prepareEdgeReply(runtime,thread,text);
+    // Write the idempotency record before any provider mutation. Uncertain requests are never replayed.
+    const entry=await ChatMessage.create({threadId:thread._id,externalId:'edge-agent:'+id,clientRequestId:id,sender:'agent',actorId:actor,text,payload:{type:'text',text},sentAt:new Date(),status:'pending'});
+    await ChatThread.updateOne({_id:thread._id},{$set:{lastSendAt:new Date()}});
+    let result;
+    try{
+      const raw=await runtime('messages',{},body);
+      const message=verifyAcceptedMessage(raw,body);
+      const date=new Date(message.createdAt||Date.now());
+      await ChatMessage.updateOne({_id:entry._id},{$set:{externalId:'provider:'+message.id,status:'accepted',sentAt:Number.isNaN(+date)?new Date():date}});
+      await ChatThread.updateOne({_id:thread._id,$or:[{lastMessageAt:{$lte:Number.isNaN(+date)?new Date():date}},{lastMessageAt:{$exists:false}}]},{$set:{lastMessage:text,lastMessageAt:Number.isNaN(+date)?new Date():date}});
+      result={status:'accepted',message:'Botpress accepted the outgoing message; verify it appeared in the visitor widget'};
+    }catch(error){
+      const status=rejectedReply(error)?'rejected':'unknown';
+      await ChatMessage.updateOne({_id:entry._id},{$set:{status}});
+      result={status,message:status==='rejected'?'Botpress rejected the request; no automatic retry':'Delivery uncertain. Check the original widget and transcript before sending again'};
+    }
+    return result;
+  });
+}
+
+export async function refreshEdgeRecent(threadId){
+  return withLease(threadId,async thread=>{
+    assertEdgeThread(thread);
+    if(thread.edgeRecentAt&&Date.now()-+thread.edgeRecentAt<15000)return {throttled:true};
+    await ChatThread.updateOne({_id:thread._id},{$set:{edgeRecentAt:new Date()}});
+    const data=await runtime('messages',{conversationId:thread.providerConversationId});
+    if(!Array.isArray(data?.messages))fail(502,'Unexpected Runtime API message response');
+    let count=0;
+    for(const m of data.messages){
+      if(!m?.id||m.conversationId!==thread.providerConversationId||!['incoming','outgoing'].includes(m.direction))continue;
+      await record(thread,'provider:'+m.id,m.direction==='incoming'?'visitor':'ai',m.payload,m.createdAt);count++;
+    }
+    // Do not modify the historical import cursor.
+    return {count,hasMore:Boolean(data.meta?.nextToken)};
+  });
 }
