@@ -8,7 +8,7 @@ const thread = new Schema({
   assignedTo: String, lastMessageAt: Date, lastMessage: String,
   lease: String, leaseUntil: Date, lastSendAt: Date, syncError: String,
   historicalCursor: String, historicalComplete: Boolean,
-  nativeSyncPending: Boolean, nativeSyncAttemptAt: Date, nativeSyncedAt: Date, providerUpdatedAt: Date, historyIntegration: String
+  nativeSyncPending: Boolean, nativeSyncAttemptAt: Date, nativeSyncedAt: Date, providerUpdatedAt: Date, historyIntegration: String, edgeRecentAt: Date
 }, { timestamps: true });
 thread.index({ lastMessageAt: -1, _id: 1 });
 thread.index({ botId: 1, providerConversationId: 1 });
@@ -18,7 +18,7 @@ const message = new Schema({
   clientRequestId: String,
   sender: {type:String, enum:['visitor','ai','agent'], required:true},
   text: String, payload: Schema.Types.Mixed, sentAt: Date, actorId: String,
-  status: {type:String, enum:['pending','sent','unknown'], default:'sent'},
+  status: {type:String, enum:['pending','sent','unknown','accepted','rejected'], default:'sent'},
   hidden: {type:Boolean, default:false}
 }, { timestamps:true });
 message.index({threadId:1,externalId:1},{unique:true});

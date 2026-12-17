@@ -5,7 +5,7 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent } from '../services/botpressChat.js';
 
 import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
@@ -56,13 +56,13 @@ router.use(async(req,res,next)=>{
   }else if(!['admin','manager','rep'].includes(req.user.role))fail(403,'Staff access required');
   next();
 });
-const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor,nativeSyncedAt:t.nativeSyncedAt,historyIntegration:t.historyIntegration});
+const safeThread=t=>({id:t._id,source:t.source,status:t.status,assignedTo:t.assignedTo,lastMessage:t.lastMessage,lastMessageAt:t.lastMessageAt,historicalComplete:t.historicalComplete,historicalCursor:t.historicalCursor,nativeSyncedAt:t.nativeSyncedAt,historyIntegration:t.historyIntegration,edgeEligible:isEdgeThread(t)});
 router.get('/',async(req,res)=>{
   const before=req.query.before;
   const filter=before&&typeof before==='string'&&!Number.isNaN(+new Date(before))?{lastMessageAt:{$lt:new Date(before)}}:{};
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
   const source=await historySource();
-  res.json({historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+  res.json({edgeReplyMode:edgeReplyMode(),historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
 });
 router.post('/history/sync',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
@@ -110,6 +110,27 @@ router.post('/:id/history',async(req,res)=>{
   if(!t||t.source!=='legacy')fail(404,'Historical conversation not found');
   if(t.botId!==process.env.BOTPRESS_BOT_ID)fail(409,'Bot configuration differs from this conversation');
   res.json(await withLease(t._id,locked=>importMessagePage(locked,req.body?.restart===true?undefined:locked.historicalCursor)));
+});
+router.post('/:id/edge-refresh',async(req,res)=>{
+  res.json(await refreshEdgeRecent(req.params.id));
+});
+router.get('/:id/edge-handoff',async(req,res)=>{
+  const thread=await ChatThread.findById(req.params.id);
+  if(!thread)fail(404,'Conversation not found');
+  res.json(await edgeHandoffInfo(thread));
+});
+router.post('/:id/edge-claim',async(req,res)=>{
+  if(typeof req.body?.release!=='boolean')fail(400,'Expected claim or release');
+  await claimEdgeThread(req.params.id,req.user.id,req.user.role,req.body.release);
+  if(enabled())await audit(req,'edge_crm_claim','ticket',req.params.id,{after:{released:req.body.release}});
+  res.json({thread:safeThread(await ChatThread.findById(req.params.id))});
+});
+router.post('/:id/edge-reply',async(req,res)=>{
+  const text=validMessage(req.body),id=req.body?.id;
+  if(typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))fail(400,'Invalid message request ID');
+  const result=await sendEdgeReply(req.params.id,req.user.id,req.user.role,id,text,req.body?.confirmed);
+  if(enabled()&&!result.duplicate)await audit(req,'edge_reply','ticket',req.params.id,{after:{messageId:id,status:result.status}});
+  res.json(result);
 });
 router.post('/:id/status',async(req,res)=>{
   const t=await ChatThread.findById(req.params.id);
