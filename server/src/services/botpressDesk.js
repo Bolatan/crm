@@ -117,8 +117,37 @@ export async function connectDeskMcp(env=process.env,fetcher=fetch){
 }
 // Deliberately narrow: only a provider-advertised, explicit customer-facing reply
 // tool with two required string parameters. No guessed RPC mutations or generic tool execution.
+// The workspace explicitly advertises this mixed message/note tool. Never rely on
+// a default activity type: choose a customer message only from its live schema.
+function activityReplyShape(tool){
+  if(tool.name!=='ticketActivities_send'||!/send a message or note on a ticket/i.test(tool.description||''))return null;
+  const schema=tool.inputSchema, props=schema?.properties;
+  if(schema?.type!=='object'||!props||!Array.isArray(schema.required)||
+    !Object.keys(schema).every(k=>['type','properties','required','additionalProperties','title','description','$schema'].includes(k)))return null;
+  const simple=k=>props[k]?.type==='string'&&Object.keys(props[k]).every(x=>['type','title','description','minLength','maxLength'].includes(x));
+  if(!simple('ticketId')||!simple('body'))return null;
+  function advertised(k,choices){
+    const spec=props[k];
+    if(spec?.type!=='string'||!Object.keys(spec).every(x=>['type','title','description','enum','const','default','minLength','maxLength'].includes(x)))return undefined;
+    const values=Array.isArray(spec.enum)?spec.enum:(typeof spec.const==='string'?[spec.const]:[]);
+    if(!values.every(v=>typeof v==='string'))return undefined;
+    for(const choice of choices){
+      const matches=values.filter(v=>v.toLowerCase()===choice&&(!Object.hasOwn(spec,'const')||v===spec.const));
+      if(matches.length===1)return matches[0];
+    }
+  }
+  const activityType=advertised('activityType',['message','reply']);
+  if(!activityType)return null;
+  const fixed={activityType};
+  const format=advertised('bodyFormat',['plain','text','plaintext','plain_text','plain-text','markdown']);
+  if(format)fixed.bodyFormat=format;
+  const supported=['ticketId','body',...Object.keys(fixed)];
+  if(schema.required.some(k=>!supported.includes(k)))return null;
+  return {ticket:'ticketId',text:'body',fixed};
+}
 export function replyShape(tool){
   if(!validToolName(tool?.name)||tool.annotations?.readOnlyHint===true)return null;
+  if(tool.name==='ticketActivities_send')return activityReplyShape(tool);
   const desc=typeof tool.description==='string'?tool.description:'';
   if(!/\b(reply|respond|send a message|send message)\b/i.test(desc)||!/(customer|visitor|end.user|requester|public|contact)/i.test(desc))return null;
   if(/(internal.note|delete|assign|close.ticket)/i.test(tool.name+' '+desc))return null;
@@ -135,7 +164,7 @@ export function replyShape(tool){
 export function buildDeskReply(tool,ticketId,text){
   const shape=replyShape(tool);
   if(!shape||!validTicketId(ticketId)||typeof text!=='string'||!text.trim())fail('Desk tool is not a supported customer-reply schema',409);
-  const args={[shape.ticket]:ticketId,[shape.text]:text};
+  const args={[shape.ticket]:ticketId,[shape.text]:text,...shape.fixed};
   for(const [key,value] of Object.entries(args)){
     const spec=tool.inputSchema.properties[key];
     if((Number.isInteger(spec.minLength)&&value.length<spec.minLength)||(Number.isInteger(spec.maxLength)&&value.length>spec.maxLength))fail('Reply does not satisfy the advertised tool length constraints',400);
@@ -147,7 +176,7 @@ export async function inspectDesk(env=process.env,fetcher=fetch){
   const client=await connectDeskMcp(env,fetcher);
   try{
     const {tools,partial}=await client.list();
-    return {authenticated:true,protocol:client.version,partial,configuredTool:env.BOTPRESS_DESK_REPLY_TOOL||null,tools:tools.filter(t=>validToolName(t?.name)).map(t=>({name:t.name,description:typeof t.description==='string'?t.description.slice(0,500):'',candidate:Boolean(replyShape(t)),fields:Object.keys(t.inputSchema?.properties||{}).slice(0,20)}))};
+    return {authenticated:true,protocol:client.version,partial,configuredTool:env.BOTPRESS_DESK_REPLY_TOOL||null,tools:tools.filter(t=>validToolName(t?.name)).map(t=>({name:t.name,description:typeof t.description==='string'?t.description.slice(0,500):'',candidate:Boolean(replyShape(t)),fields:Object.keys(t.inputSchema?.properties||{}).slice(0,20),...(['ticketActivities_send','tickets_assign'].includes(t.name)?{schemaPreview:JSON.stringify(t.inputSchema??null,null,2).slice(0,12000)}:{})}))};
   }finally{await client.close();}
 }
 export async function prepareDeskSend(ticketId,text,env=process.env,fetcher=fetch){
