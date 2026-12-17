@@ -5,7 +5,7 @@ import {apiFetch} from '@/lib/api';
 import {Button} from '@/components/ui/button';
 import {Textarea} from '@/components/ui/textarea';
 type Thread={id:string;source:'bridge'|'legacy';status:'ai'|'human'|'closed';assignedTo?:string;lastMessage?:string;lastMessageAt?:string;historicalComplete?:boolean;nativeSyncedAt?:string;historyIntegration?:string;edgeEligible?:boolean};
-type Message={id:string;sender:'visitor'|'ai'|'agent';text:string;sentAt:string;status:string;hidden?:boolean;actorId?:string};
+type Message={id:string;sender:'visitor'|'ai'|'agent';text:string;sentAt:string;status:string;hidden?:boolean;actorId?:string;deliveryDiagnostic?:string};
 type HistorySource={integration:string;origin:'crm'|'environment';verifiedAt?:string|null};
 type Integration={name:string;count:number;channels:string[]};
 type Diagnostic={integration:string;status:'ok'|'empty'|'unverified'|'error';stage:string;message:string;conversations?:number;sampleMessageCount?:number;messagesEndpointVerified:boolean;upstreamStatus?:number|null};
@@ -93,6 +93,11 @@ export default function Conversations(){
   }catch(e){if(selection.current===thread)setErr((e as Error).message+' — check the transcript before retrying.');}
   finally{setBusy(false);}
  }
+ async function checkUncertain(messageId:string){
+  const thread=selected;setBusy(true);setErr('');setEdgeFeedback('');
+  try{const d=await request('/'+encodeURIComponent(thread)+'/edge-check/'+encodeURIComponent(messageId));if(selection.current===thread)setEdgeFeedback(d.message);}
+  catch(e){setErr((e as Error).message);}finally{setBusy(false);}
+ }
  async function checkHandoff(){
   const thread=selected;setBusy(true);setErr('');setHandoff(null);
   try{const d=await request('/'+encodeURIComponent(thread)+'/edge-handoff');if(selection.current===thread)setHandoff(d);}
@@ -144,13 +149,14 @@ export default function Conversations(){
   </div>
   {handoff&&<p role="status">{handoff.ticketId?'Botpress returned Desk ticket '+handoff.ticketId+'. Locate it in Desk to manage human/AI assignment.':'No Desk ticket ID exposed for this conversation. Use Viber escalation and check Desk.'} AI status is unknown.</p>}
  </div>}
+ {edgeFeedback&&<p role="status" className="border-b bg-amber-50 p-3 text-sm">{edgeFeedback}</p>}
  {warning&&<p className="p-3 text-xs text-amber-700">{warning}</p>}
- <div className="flex max-h-[57vh] flex-1 flex-col gap-3 overflow-auto p-4">{messages.length>=100&&<button className="text-sm text-emerald-800 underline" onClick={async()=>{try{const d=await request('/'+encodeURIComponent(selected)+'?before='+encodeURIComponent(messages[0].sentAt));setMessages(old=>[...d.messages,...old]);}catch(e){setErr((e as Error).message);}}}>Load older messages</button>}{messages.map(m=><div key={m.id} className={'max-w-[85%] rounded-lg p-3 text-sm '+(m.sender==='visitor'?'self-start bg-slate-100':m.sender==='agent'?'self-end bg-emerald-100':'self-end bg-sky-100')}><div className="mb-1 text-xs text-slate-600">{m.sender==='visitor'?'Visitor':m.sender==='ai'?'Botpress outgoing':'CRM agent'} · {new Date(m.sentAt).toLocaleString()} {m.hidden?'· Not shown during handoff':''} {m.status==='unknown'?'· Delivery uncertain':m.status==='accepted'?'· Botpress accepted (delivery not verified)':m.status==='rejected'?'· Rejected by Botpress':m.status==='pending'?'· Pending / outcome not yet known':''}</div><p className="whitespace-pre-wrap break-words">{m.text}</p></div>)}{!messages.length&&<p className="text-sm text-slate-500">No messages to display.</p>}</div>
+ <div className="flex max-h-[57vh] flex-1 flex-col gap-3 overflow-auto p-4">{messages.length>=100&&<button className="text-sm text-emerald-800 underline" onClick={async()=>{try{const d=await request('/'+encodeURIComponent(selected)+'?before='+encodeURIComponent(messages[0].sentAt));setMessages(old=>[...d.messages,...old]);}catch(e){setErr((e as Error).message);}}}>Load older messages</button>}{messages.map(m=><div key={m.id} className={'max-w-[85%] rounded-lg p-3 text-sm '+(m.sender==='visitor'?'self-start bg-slate-100':m.sender==='agent'?'self-end bg-emerald-100':'self-end bg-sky-100')}><div className="mb-1 text-xs text-slate-600">{m.sender==='visitor'?'Visitor':m.sender==='ai'?'Botpress outgoing':'CRM agent'} · {new Date(m.sentAt).toLocaleString()} {m.hidden?'· Not shown during handoff':''} {m.status==='unknown'?'· Delivery uncertain':m.status==='accepted'?'· Botpress accepted (delivery not verified)':m.status==='rejected'?'· Rejected by Botpress':m.status==='pending'?'· Pending / outcome not yet known':''}</div><p className="whitespace-pre-wrap break-words">{m.text}</p>{m.deliveryDiagnostic&&<p className="mt-1 text-xs text-amber-800">{m.deliveryDiagnostic}</p>}{detail.edgeEligible&&m.sender==='agent'&&['unknown','pending'].includes(m.status)&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>checkUncertain(m.id)}>Check reply outcome</Button>}</div>)}{!messages.length&&<p className="text-sm text-slate-500">No messages to display.</p>}</div>
  {detail.edgeEligible&&canUseEdge?<form className="space-y-2 border-t p-4" onSubmit={async e=>{e.preventDefault();await sendNative();}}>
  <Textarea aria-label="Native edge reply" rows={3} maxLength={4000} disabled={!canSendEdge||busy} placeholder={canSendEdge?'Write an outbound message…':'Claim in CRM before sending'} value={draft} onChange={e=>{setDraft(e.target.value);setEdgeConfirmed(false);}}/>
  <label className="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" checked={edgeConfirmed} disabled={!canSendEdge||busy} onChange={e=>setEdgeConfirmed(e.target.checked)}/>{edgeMode==='test'?'I own this test visitor session and understand AI may still respond.':'I confirm the intended conversation and understand AI may still respond.'}</label>
  <Button type="submit" disabled={!canSendEdge||busy||!draft.trim()||!edgeConfirmed}>{edgeMode==='test'?'Send test reply':'Send via Botpress'}</Button>
- {edgeFeedback&&<p role="status" className="text-sm">{edgeFeedback}</p>}
+ 
  </form>:<form className="space-y-2 border-t p-4" onSubmit={async e=>{e.preventDefault();if(draft.trim()&&await act('/reply',{text:draft,id:crypto.randomUUID()}))setDraft('');}}><Textarea aria-label="Reply" rows={3} maxLength={4000} disabled={!canReply||busy} placeholder={detail.source==='legacy'?'Reply in Botpress Desk after escalation':canReply?'Write a reply…':'Take over a supported live conversation to reply'} value={draft} onChange={e=>setDraft(e.target.value)}/><Button type="submit" disabled={!canReply||busy||!draft.trim()}>Send reply</Button></form>}
  </>}
  </section></div></main>;

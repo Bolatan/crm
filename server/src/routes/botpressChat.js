@@ -5,7 +5,7 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply } from '../services/botpressChat.js';
 
 import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
@@ -110,6 +110,9 @@ router.post('/:id/history',async(req,res)=>{
   if(!t||t.source!=='legacy')fail(404,'Historical conversation not found');
   if(t.botId!==process.env.BOTPRESS_BOT_ID)fail(409,'Bot configuration differs from this conversation');
   res.json(await withLease(t._id,locked=>importMessagePage(locked,req.body?.restart===true?undefined:locked.historicalCursor)));
+});
+router.get('/:id/edge-check/:messageId',async(req,res)=>{
+  res.json(await checkEdgeReply(req.params.id,req.params.messageId));
 });
 router.post('/:id/edge-refresh',async(req,res)=>{
   res.json(await refreshEdgeRecent(req.params.id));

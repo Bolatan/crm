@@ -4,7 +4,7 @@ import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource } from '../
 import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
 import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
-import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
+import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,verifyOrLookup,replyDiagnostic,validProviderMessageId,matchingReplyCandidates,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
 export { edgeReplyMode,isEdgeThread } from './botpressEdgeReply.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
 
@@ -105,7 +105,7 @@ export async function readMessages(threadId,{visitor=false,before}={}){
   const filter={threadId,...(visitor?{hidden:{$ne:true}}:{})};
   if(before)filter.sentAt={$lt:new Date(before)};
   const docs=await ChatMessage.find(filter).sort({sentAt:-1,_id:-1}).limit(100).lean();
-  return docs.reverse().map(m=>({id:String(m._id),sender:m.sender,text:m.text,sentAt:m.sentAt,status:m.status,hidden:m.hidden,actorId:visitor?undefined:m.actorId}));
+  return docs.reverse().map(m=>({id:String(m._id),sender:m.sender,text:m.text,sentAt:m.sentAt,status:m.status,hidden:m.hidden,actorId:visitor?undefined:m.actorId,deliveryDiagnostic:visitor?undefined:m.deliveryDiagnostic}));
 }
 // Scope the administrative override to the configured bot. A different bot falls back to env.
 const historySourceId=()=>hash('botpress-history-source:'+process.env.BOTPRESS_BOT_ID);
@@ -227,25 +227,31 @@ export async function sendEdgeReply(threadId,actor,role,id,text,confirmed){
     const existing=await ChatMessage.findOne({threadId:thread._id,clientRequestId:id});
     if(existing){
       if(existing.actorId!==actor||existing.text!==text||existing.sender!=='agent')fail(409,'Message request ID already used');
-      return {status:existing.status,duplicate:true,message:'Existing request; not sent again'};
+      return {status:existing.status,duplicate:true,message:'Existing request; not sent again'+(existing.deliveryDiagnostic?' · '+existing.deliveryDiagnostic:'')};
     }
     if(thread.lastSendAt&&Date.now()-+thread.lastSendAt<1200)fail(429,'Please wait before sending again');
     const body=await prepareEdgeReply(runtime,thread,text);
     // Write the idempotency record before any provider mutation. Uncertain requests are never replayed.
     const entry=await ChatMessage.create({threadId:thread._id,externalId:'edge-agent:'+id,clientRequestId:id,sender:'agent',actorId:actor,text,payload:{type:'text',text},sentAt:new Date(),status:'pending'});
     await ChatThread.updateOne({_id:thread._id},{$set:{lastSendAt:new Date()}});
-    let result;
+    let result,providerMessageId;
     try{
       const raw=await runtime('messages',{},body);
-      const message=verifyAcceptedMessage(raw,body);
+      const checked=await verifyOrLookup(runtime,raw,body);
+      providerMessageId=checked.providerMessageId;
+      if(!checked.message){
+        await ChatMessage.updateOne({_id:entry._id},{$set:{status:'unknown',providerMessageId,deliveryDiagnostic:checked.diagnostic}});
+        return {status:'unknown',message:checked.diagnostic+'. Check the widget before sending again'};
+      }
+      const message=checked.message;
       const date=new Date(message.createdAt||Date.now());
-      await ChatMessage.updateOne({_id:entry._id},{$set:{externalId:'provider:'+message.id,status:'accepted',sentAt:Number.isNaN(+date)?new Date():date}});
+      await ChatMessage.updateOne({_id:entry._id},{$set:{externalId:'provider:'+message.id,providerMessageId:message.id,status:'accepted',sentAt:Number.isNaN(+date)?new Date():date}});
       await ChatThread.updateOne({_id:thread._id,$or:[{lastMessageAt:{$lte:Number.isNaN(+date)?new Date():date}},{lastMessageAt:{$exists:false}}]},{$set:{lastMessage:text,lastMessageAt:Number.isNaN(+date)?new Date():date}});
       result={status:'accepted',message:'Botpress accepted the outgoing message; verify it appeared in the visitor widget'};
     }catch(error){
-      const status=rejectedReply(error)?'rejected':'unknown';
-      await ChatMessage.updateOne({_id:entry._id},{$set:{status}});
-      result={status,message:status==='rejected'?'Botpress rejected the request (HTTP '+error.extra.providerStatus+'); no automatic retry':'Delivery uncertain. Check the original widget and transcript before sending again'};
+      const status=rejectedReply(error)?'rejected':'unknown',diagnostic=replyDiagnostic(error);
+      await ChatMessage.updateOne({_id:entry._id},{$set:{status,deliveryDiagnostic:diagnostic,...(providerMessageId?{providerMessageId}:{})}});
+      result={status,message:diagnostic+'. '+(status==='rejected'?'Request rejected; no automatic retry':'Check the original widget and transcript before sending again')};
     }
     return result;
   });
@@ -266,4 +272,27 @@ export async function refreshEdgeRecent(threadId){
     // Do not modify the historical import cursor.
     return {count,hasMore:Boolean(data.meta?.nextToken)};
   });
+}
+
+export async function checkEdgeReply(threadId,messageId){
+  const thread=await ChatThread.findById(threadId);
+  assertEdgeThread(thread);
+  if(!/^[a-f0-9]{24}$/i.test(messageId))fail(400,'Invalid message ID');
+  const entry=await ChatMessage.findOne({_id:messageId,threadId,sender:'agent',externalId:/^edge-agent:/,status:{$in:['unknown','pending']}});
+  if(!entry)fail(404,'Uncertain native agent reply not found');
+  const body={conversationId:thread.providerConversationId,userId:thread.botId,type:'text',payload:{text:entry.text}};
+  if(validProviderMessageId(entry.providerMessageId)){
+    try{
+      const data=await runtime('messages/'+encodeURIComponent(entry.providerMessageId),{});
+      verifyAcceptedMessage(data,body,entry.providerMessageId);
+      return {status:'accepted',message:'Exact provider message found and verified. Botpress acceptance confirmed; visitor delivery still requires checking the widget.'};
+    }catch(error){return {status:'unknown',message:'Read-only provider lookup: '+replyDiagnostic(error)+'. No message was resent.'};}
+  }
+  const time=+new Date(entry.sentAt);
+  if(!Number.isFinite(time))fail(409,'Message has no valid timestamp');
+  // List only within the original send window; never infer delivery from a matching text.
+  const data=await runtime('messages',{conversationId:thread.providerConversationId,afterDate:new Date(time-5000).toISOString(),beforeDate:new Date(time+120000).toISOString()});
+  if(!Array.isArray(data?.messages))fail(502,'Unexpected Runtime API message response');
+  const count=matchingReplyCandidates(data.messages,body,entry.sentAt);
+  return {status:'unknown',message:count?count+' matching outgoing candidate(s) in the send window. No original provider ID was saved, so this is not proof of delivery. Check the widget.':('No exact outgoing candidate found on the returned page. '+(data.meta?.nextToken?'More pages may exist. ':'')+'This does not prove failure; check the widget before considering a new reply.')};
 }
