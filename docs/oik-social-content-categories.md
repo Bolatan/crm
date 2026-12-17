@@ -1,0 +1,7 @@
+# Social publishing content categories
+
+Select a content category before submitting a social publishing approval. Property advertisements, including all specific property offers or property claims, must use the property category and a title-cleared estate. A linked unit is optional and must belong to that estate and pass maintenance checks. Older records without a category are treated as property advertising.
+
+The estate dropdown intentionally disables estates whose title is not verified. Under Property > Estates create an estate if none exists; a Legal user must complete all six title due-diligence checks under Property > Due Diligence, with CLEAR or evidence-supported N/A results, evidence, and verification dates. Estate permissions still apply. Refresh Social Media Publishing after verification.
+
+Corporate announcements, season's greetings, brand awareness, educational content and general marketing campaigns do not need an estate. Do not use these categories to promote particular properties. Compliance must explicitly attest that the content is not about a specific property before approving these records; a distinct authorized sales user still publishes. The category is immutable within the approval record; reject an incorrectly classified request and submit a new one. All existing channel, destination, consent, role, MFA, audit and scheduling controls remain. Property checks are re-run on approval and dispatch claim (including scheduled posts).

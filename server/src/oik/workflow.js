@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {marketingScope,marketingReviewEvidence} from './marketingContentRules.js';
 import {validateResaleOffer,verifiedResaleSettlement} from './resaleControls.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -15,13 +16,13 @@ const requiredText=(value,label,max=4000)=>{
  if(typeof value!=='string'||!value.trim()||value.length>max)fail(422,label+' is required');
  return value.trim();
 };
-export async function validateFields(req,m,input,session,partial=false){
+export async function validateFields(req,m,input,session,partial=false,allowMissingMarketingEstate=false){
  const fields=FIELDS[m];if(!fields||!input||typeof input!=='object'||Array.isArray(input))fail(400,'Invalid fields');
  for(const k of Object.keys(input))if(!(k in fields))fail(422,'Unknown or controlled field: '+k);
  const out={};
  for(const [k,f] of Object.entries(fields)){
   const v=input[k];
-  if(v===undefined||v===null||v===''){if(!partial&&f.required)fail(422,f.label+' is required');continue;}
+  if(v===undefined||v===null||v===''){if(!partial&&f.required&&!(allowMissingMarketingEstate&&m==='marketing_item'&&k==='estateId'))fail(422,f.label+' is required');continue;}
   if(f.type==='boolean'){if(typeof v!=='boolean')fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='number'){if(typeof v!=='number'||!Number.isFinite(v)||v<0||v>Number.MAX_SAFE_INTEGER||(f.integer&&!Number.isSafeInteger(v)))fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='select'){if(!f.options.includes(v))fail(422,f.label+' is invalid');out[k]=v;}
@@ -54,6 +55,14 @@ export async function requireClear(unit,session){
 async function noMaintenance(unit,session){
  if(await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':unit.id,'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}).session(session))fail(409,'High-priority maintenance is open');
 }
+export async function checkMarketingProperty(details,session){
+ const scope=marketingScope(details.socialPublication?.category,details.estateId,details.unitId);
+ if(scope.error)fail(422,scope.error);
+ if(!scope.requiresEstate)return scope;
+ if(!await checkEstate(details.estateId,session,true))fail(409,'Estate is locked by title due diligence');
+ if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}
+ return scope;
+}
 async function setUnit(unit,status,session,extra={}){
  const result=await EnterpriseRecord.updateOne({_id:unit._id,status:unit.status,deletedAt:null},{$set:{status,'details.availability':status,...extra}},{session});if(!result.matchedCount)fail(409,'Unit changed; retry the operation');
 }
@@ -66,7 +75,9 @@ const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(40
 export async function create(req,m,body,session,socialPublication=null){
  await allowed(req,m,'create');
  const title=requiredText(body.title,'Title',200);
- const details=await validateFields(req,m,body.details,session);
+ const scope=m==='marketing_item'?marketingScope(socialPublication?.category,body.details?.estateId,body.details?.unitId):null;
+ if(scope?.error)fail(422,scope.error);
+ const details=await validateFields(req,m,body.details,session,false,scope?.requiresEstate===false);
  let status='open',amount=0;
  details.ownerId=req.user.id;
  if(m==='lead'){
@@ -145,7 +156,7 @@ export async function create(req,m,body,session,socialPublication=null){
  }
  if(m==='maintenance'){const unit=await internal('property_unit',details.unitId,session);await touchEstate(unit.details.estateId,session);status='open';amount=details.costMinor;}
  if(m==='ticket'){status='open';details.slaDueAt=new Date(Date.now()+DAY).toISOString();}
- if(m==='marketing_item'){if(socialPublication)details.socialPublication=socialPublication;await touchEstate(details.estateId,session);if(!await checkEstate(details.estateId,session))fail(409,'Estate is locked by title due diligence');if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}status='submitted';}
+ if(m==='marketing_item'){if(socialPublication)details.socialPublication={...socialPublication,category:scope.id};await checkMarketingProperty(details,session);status='submitted';}
  const created=await createRecord(req,m,title,details,status,session,amount);
  if(m==='allocation')await queueClient('allocation:'+created.id,details.clientId,'allocation',m,created.id,'Your allocation letter','Your approved allocation letter is attached. You can also download it in the client portal.',session);
  return created;
@@ -268,7 +279,16 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='resolve'){state(doc,['responded']);x.resolution=proof();doc.status='resolved';}
   else if(action==='rate'){state(doc,['resolved']);const v=Number(input);if(!Number.isInteger(v)||v<1||v>5)fail(422,'Rating must be 1–5');x.satisfaction=v;}else fail(422,'Invalid ticket action');
  }else if(m==='marketing_item'){
-  if(action==='approve'||action==='reject'){hardRole(req,'compliance');different(req,doc);state(doc,['submitted']);x.reviewNote=proof();x.reviewerId=req.user.id;doc.status=action==='approve'?'approved':'rejected';if(action==='approve')x.approvalReference='MKT-'+randomUUID();}
+  if(action==='approve'||action==='reject'){hardRole(req,'compliance');different(req,doc);state(doc,['submitted']);
+   if(action==='approve'){
+    const scope=await checkMarketingProperty(x,session);
+    const evidence=marketingReviewEvidence(scope,input);
+    if(!evidence)fail(422,scope.requiresEstate?'Compliance approval evidence is required':'Confirm that the content does not advertise or make claims about any specific property or estate');
+    x.reviewNote=requiredText(evidence,'Evidence / reference');x.approvalReference='MKT-'+randomUUID();
+    if(!scope.requiresEstate)x.nonPropertyConfirmed=true;
+   }else x.reviewNote=proof();
+   x.reviewerId=req.user.id;doc.status=action==='approve'?'approved':'rejected';
+  }
   else if(action==='publish'){if(x.socialPublication)fail(409,'Use Social Media Publishing to submit this approved post');hardRole(req,'sales_head','telesales','telesales_supervisor','field_sales');state(doc,['approved']);if(!x.approvalReference||!x.reviewerId)fail(409,'Compliance approval required');if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked');if(x.unitId)await noMaintenance(await internal('property_unit',x.unitId,session),session);doc.status='published';x.publicationDate=now;}
   else fail(422,'Invalid marketing action');
  }else if(m==='privacy_request'&&action==='resolve'){state(doc,['open']);x.resolution=proof();doc.status='resolved';}
