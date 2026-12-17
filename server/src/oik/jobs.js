@@ -5,6 +5,7 @@ import {runInTransaction} from '../services/tx.js';
 import {audit,OikConfig,notice} from './models.js';
 import {unpaidSchedule} from './artifacts.js';
 import {queueClient,queueMail} from './queue.js';
+import {queueTransaction} from './transactionNotices.js';
 import {drainMail} from './mailer.js';
 import {DAY,arrearsBand} from './policy.js';
 import {touchEstate} from './workflow.js';
@@ -20,7 +21,7 @@ export async function runBlueprintJobs(now=new Date()){
    const unit=await EnterpriseRecord.findOne({_id:sub.details.unitId,kind:'property_unit',status:'reserved','details.reservation.subscriptionId':sub.id}).session(session);
    if(!unit)return;await touchEstate(unit.details.estateId,session);
    unit.status='available';unit.details.availability='available';unit.details.reservation=null;unit.markModified('details');await unit.save({session});
-   sub.status='expired';sub.details.expiredAt=now;sub.markModified('details');await sub.save({session});await audit(system,'reservation_expired','subscription',sub.id,{after:{status:'expired'}},session);await notice(session,'expired:'+sub.id,{userId:sub.details.ownerId,title:'Reservation expired',message:'The unpaid reservation has been released.',module:'subscription',recordId:sub.id});expired++;
+   sub.status='expired';sub.details.expiredAt=now;sub.markModified('details');await sub.save({session});await audit(system,'reservation_expired','subscription',sub.id,{after:{status:'expired'}},session);await notice(session,'expired:'+sub.id,{userId:sub.details.ownerId,title:'Reservation expired',message:'The unpaid reservation has been released.',module:'subscription',recordId:sub.id});await queueTransaction('subscription',sub,'expired',session);expired++;
   });
  }
  const tenancies=await EnterpriseRecord.find({kind:'tenancy',status:{$in:['active','renewal_due','arrears']},deletedAt:null});

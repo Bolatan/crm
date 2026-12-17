@@ -28,7 +28,7 @@ signSchema.index({clientId:1,createdAt:-1});
 export const OikSignature=mongoose.models.OikSignature||mongoose.model('OikSignature',signSchema);
 const mailSchema=new Schema({
  key:{type:String,required:true,unique:true},kind:{type:String,required:true},
- recipientType:{type:String,enum:['client','user'],required:true},recipientId:{type:String,required:true},
+ recipientType:{type:String,enum:['client','user','lead'],required:true},recipientId:{type:String,required:true},
  module:String,recordId:String,subject:{type:String,required:true},text:{type:String,required:true},
  reminder:Schema.Types.Mixed,
  credential:{kind:String,expiresAt:Date,tokenHash:String},

@@ -13,6 +13,7 @@ import {audit} from './models.js';
 import {FIELDS} from './fields.js';
 import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts} from './access.js';
 import {queueClient} from './queue.js';
+import {queueInspection,queueTransaction} from './transactionNotices.js';
 import {completedAgreement} from './signatures.js';
 import {requireEvidence} from './files.js';
 import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin} from './policy.js';
@@ -199,6 +200,8 @@ export async function create(req,m,body,session,socialPublication=null){
  if(m==='marketing_item'){if(socialPublication)details.socialPublication={...socialPublication,category:scope.id};await checkMarketingProperty(details,session);status='submitted';}
  const created=await createRecord(req,m,title,details,status,session,amount);
  if(m==='allocation')await queueClient('allocation:'+created.id,details.clientId,'allocation',m,created.id,'Your allocation letter','Your approved allocation letter is attached. You can also download it in the client portal.',session);
+ if(m==='inspection')await queueInspection(created,session);
+ if(['payment_plan','purchase_receipt','tenancy','ticket'].includes(m))await queueTransaction(m,created,status,session);
  return created;
 }
 export async function transition(req,m,id,action,input,session){
@@ -260,6 +263,7 @@ export async function transition(req,m,id,action,input,session){
      await touchEstate(unit.details.estateId,session);await setUnit(unit,'available',session,{'details.reservation':null});parent.status='expired';parent.details.expiredAt=now;
     }else{parent.status='reserved';parent.details.step=4;}
     parent.markModified('details');await parent.save({session});
+    if(parent.status==='expired')await queueTransaction('subscription',parent,'expired',session);
    }
   }
  }else if(m==='title_document'&&action==='verify'){hardRole(req,'legal');different(req,doc);state(doc,['pending']);doc.status='verified';x.verifiedAt=now;x.verifiedBy=req.user.id;x.verificationEvidence=await requireEvidence(proof(),'title_document',id,['title','survey_plan'],session);
@@ -351,5 +355,10 @@ export async function transition(req,m,id,action,input,session){
  else fail(422,'Invalid workflow action');
  doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
  if(m==='purchase_receipt'&&action==='confirm')await queueClient('receipt:'+id,x.clientId,'receipt',m,id,'Your payment receipt','Your Finance-confirmed payment receipt is attached. You can also download it in the client portal.',session);
+ if(m==='subscription'&&['reserve','cancel'].includes(action))await queueTransaction(m,doc,doc.status,session);
+ if(m==='purchase_receipt'&&action==='reject')await queueTransaction(m,doc,'rejected',session);
+ if(m==='client_document'&&action==='issue')await queueTransaction(m,doc,'issued',session);
+ if(m==='tenancy'&&['activate','renew','vacate'].includes(action))await queueTransaction(m,doc,action==='renew'?'renewed':doc.status,session);
+ if(m==='ticket'&&['respond','resolve'].includes(action))await queueTransaction(m,doc,doc.status,session);
  await audit(req,action,m,id,{before,after:{status:doc.status,details:doc.details}},session);return doc;
 }
