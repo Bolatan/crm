@@ -36,3 +36,11 @@ test('website intake is not an unauthenticated bypass of controlled mode',async(
  assert.equal(unsupported.status,422);
  delete process.env.CRM_LEAD_WEBHOOK_SECRET;
 });
+
+test('media upload and preview require authentication, malformed public capability is refused',async()=>{
+ const basePath=base+'/backend/v1/oik';
+ const id='3c94cb09-28f9-42fc-84f4-79bfb1523ab1';
+ assert.equal((await fetch(basePath+'/social-publishing/media-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
+ assert.equal((await fetch(basePath+'/social-publishing/media/'+id+'/preview')).status,401);
+ assert.equal((await fetch(basePath+'/public/social-media/bad.mp4')).status,404);
+});

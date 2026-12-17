@@ -17,6 +17,7 @@ import PriceChange from '../models/PriceChange.js';
 
 import { OikAudit, OikConfig, OikSession, OikNotice } from '../oik/models.js';
 import { OikFile, OikSignature, OikMail } from '../oik/artifactModels.js';
+import { OikSocialMedia, OikSocialMediaChunk } from '../oik/socialMediaModels.js';
 await connectDB();
 await Lead.syncIndexes();
 await WebhookEvent.syncIndexes();
@@ -38,5 +39,7 @@ await OikNotice.syncIndexes();
 await OikFile.syncIndexes();
 await OikSignature.syncIndexes();
 await OikMail.syncIndexes();
+await OikSocialMedia.syncIndexes();
+await OikSocialMediaChunk.syncIndexes();
 console.log('Indexes are in sync');
 await mongoose.disconnect();

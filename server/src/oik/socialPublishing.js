@@ -9,8 +9,9 @@ import {decryptSecret} from '../services/crypto.js';
 import {resolveFacebookPage} from '../services/facebookPublishing.js';
 import {publishToPlatform} from '../routes/marketing.js';
 import {instagramVideo,instagramContinuation} from '../services/instagramVideoPublishing.js';
-import {audit,OikConfig} from './models.js';
-import {cloudinaryConfig,mediaTypes,mediaError,uploadSignature,lookupAsset} from './socialMediaUpload.js';
+import {audit} from './models.js';
+import {mediaTypes,mediaError,MAX_CHUNK_BASE64,mediaPreviewPath} from './socialMediaUpload.js';
+import {startMedia,appendMedia,finishMedia,readyMedia,bindMedia,approvedMedia,previewMedia} from './socialMediaStorage.js';
 import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
 import {create,checkMarketingProperty} from './workflow.js';
 import {dispatchPlan,scheduledSnapshotFilter} from './socialDispatchRules.js';
@@ -26,7 +27,7 @@ const schema=z.object({
  title:z.string().trim().min(1).max(200),category:z.enum(CONTENT_CATEGORIES.map(c=>c.id)).default(PROPERTY_CATEGORY),estateId:z.string().optional(),unitId:z.string().optional(),
  destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000),
  mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
- mediaAsset:z.object({assetId:z.string().regex(/^[a-f0-9]{32}$/i),version:z.number().int().positive()}).strict().optional(),
+ mediaAsset:z.object({assetId:z.string().uuid()}).strict().optional(),
  scheduledAt:z.string().datetime().optional(),
  recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
  templateName:z.string().regex(/^[a-z0-9_]{1,512}$/).optional(),
@@ -58,46 +59,42 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({mediaUploadEnabled:p.create&&Boolean(cloudinaryConfig()),contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
+ res.json({mediaUploadEnabled:p.create,contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
 });
 router.post('/media-upload',async(req,res)=>{
  await allowed(req,'marketing_item','create');
- const config=cloudinaryConfig();if(!config)fail(503,'Cloudinary media uploads are not configured; use a public HTTPS media URL instead');
- const v=z.object({destination:z.string().min(1).max(300),mediaType:z.enum(['image','video'])}).strict().parse(req.body);
+ const v=z.object({destination:z.string().min(1).max(300),mediaType:z.enum(['image','video']),mime:z.string().max(100),size:z.number().int().positive()}).strict().parse(req.body);
  const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d||!mediaTypes(d.platform).includes(v.mediaType))fail(422,'Choose an available destination that supports this media type');
- // Unique daily counter; the existing capture-key cleanup expires old counters.
- const key='capture:social-upload:'+req.user.id+':'+new Date().toISOString().slice(0,10);
- let counter;
- try{counter=await OikConfig.findOneAndUpdate({key},{$inc:{value:1}},{upsert:true,new:true});}catch(e){if(e?.code===11000)fail(429,'Retry the upload request');throw e;}
- if(Number(counter.value)>20)fail(429,'Daily media upload limit reached (20 requests per user)');
- const signed=uploadSignature(config,req.user.id,d.platform,v.mediaType);
- await audit(req,'social_media_upload_authorized','marketing_item',null,{after:{platform:d.platform,mediaType:v.mediaType,publicId:signed.params.public_id}});
- res.set('Cache-Control','no-store').json(signed);
+ res.status(201).json(await startMedia(req,d,v));
 });
+router.post('/media/:id/chunk',async(req,res)=>{
+ const v=z.object({index:z.number().int().nonnegative(),data:z.string().min(1).max(MAX_CHUNK_BASE64)}).strict().parse(req.body);
+ res.json(await appendMedia(req,req.params.id,v.index,v.data));
+});
+router.post('/media/:id/finish',async(req,res)=>res.json(await finishMedia(req,req.params.id)));
+router.get('/media/:id/preview',previewMedia);
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
  const v=schema.parse(req.body);
  const scope=marketingScope(v.category,v.estateId,v.unitId);if(scope.error)fail(422,scope.error);
  const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d)fail(422,'Choose an available connected destination');
- const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.content);if(error)fail(422,error);
- let asset=null;
- if(v.mediaAsset){
-  if(v.mediaType==='none'||!v.mediaUrl)fail(422,'Select the uploaded image or video');
-  try{asset=await lookupAsset(cloudinaryConfig(),{...v.mediaAsset,type:v.mediaType,url:v.mediaUrl,platform:d.platform},req.user.id);}catch{fail(503,'Uploaded media could not be verified; try again');}
-  if(!asset)fail(422,'The uploaded file is invalid, too large, changed, or belongs to another user');
- }
+ const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId,v.content);if(error)fail(422,error);
  const recipients=Array.from(new Set(v.recipients||[]));
  if(d.platform==='whatsapp'&&(!recipients.length||!v.templateName))fail(422,'Select an approved WhatsApp template and recipients');
  if(v.scheduledAt&&new Date(v.scheduledAt)<=new Date())fail(422,'Choose a future scheduled time');
  await bound(d);
  const row=await atomic(async session=>{
   if(d.platform==='whatsapp')await consent(req,recipients,session);
-  return create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(v.mediaUrl?{mediaReference:v.mediaUrl}:{})}},session,{
+  const asset=v.mediaAsset?await readyMedia(req,v.mediaAsset.assetId,d,v.mediaType,session):null;
+  const mediaReference=asset?mediaPreviewPath(asset.assetId):v.mediaUrl;
+  const created=await create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(mediaReference?{mediaReference}:{})}},session,{
    category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,...(asset?{mediaAsset:asset}:{}),
    ...(d.platform==='whatsapp'?{whatsapp:{recipients,templateName:v.templateName,language:'en_US'}}:{})
   });
+  if(asset)await bindMedia(req,asset.assetId,created.id,session);
+  return created;
  });
  res.status(201).json({record:serialize(req,'marketing_item',row)});
 });
@@ -116,6 +113,7 @@ async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
  const scope=await checkMarketingProperty(x,session);
  if(!scope.requiresEstate&&x.nonPropertyConfirmed!==true)fail(409,'Compliance must confirm the non-property classification');
  if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients,session);
+ if(['image','video'].includes(s.mediaType))await approvedMedia(doc,session);
  return {doc,plan};
 }
 // Claim and audit BEFORE network IO. Never replay an ambiguous attempt automatically.
@@ -136,11 +134,11 @@ async function deliver(req,doc,continueInstagram=false){
  let status,result=null,message=null;
  try{
   const binding=await bound(s.destination);
-  if(s.mediaAsset){const asset=await lookupAsset(cloudinaryConfig(),{...s.mediaAsset,type:s.mediaType,url:x.mediaReference,platform:x.channel},s.mediaAsset.owner);if(!asset)fail(409,'Approved uploaded media is no longer available or unchanged');}
+  const mediaUrl=['image','video'].includes(s.mediaType)?await approvedMedia(doc):(x.mediaReference||null);
   // Consent was checked in the claim transaction and is checked again immediately before sending.
   if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients);
   try{
-   const post={content:x.content,mediaUrl:x.mediaReference||null,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
+   const post={content:x.content,mediaUrl,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
    if(x.channel==='instagram'&&s.mediaType==='video'){
     const connector=binding.connector,page=connector.pages?.find(p=>p.instagramAccountId===s.destination.target);
     const token=decryptSecret(page?.pageAccessToken)||decryptSecret(connector.accessToken);
