@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ConversationRecord, Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
 import { apiFetch, signOut } from '@/lib/api';
+import { resolveDashboardAccess, type DashboardAccess } from '@/lib/dashboard-access.mjs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -349,7 +350,49 @@ function LeadDetailDialog({ lead, onClose }: { lead: Lead | null; onClose: () =>
 }
 
 export default function Dashboard() {
-  useEffect(()=>{fetch('/backend/v1/auth/me',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(d=>{if(d?.oikMode)window.location.replace('/oik');}).catch(()=>{});},[]);
+  const [access, setAccess] = useState<DashboardAccess | 'loading'>('loading');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    resolveDashboardAccess().then(result => {
+      if (!active) return;
+      setAccess(result);
+      if (result === 'login') window.location.replace('/login?next=%2F');
+      if (result === 'oik') window.location.replace('/oik');
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
+  if (access === 'legacy') return <LegacyDashboard />;
+
+  return (
+    <main className="min-h-screen flex items-center justify-center p-6">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle>{access === 'error' ? 'Unable to verify your session' : 'Opening your CRM workspace'}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4" aria-live="polite">
+          {access === 'error' ? (
+            <>
+              <p className="text-sm text-muted-foreground">Your session or workspace could not be verified. No dashboard data has been requested.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => { setAccess('loading'); setAttempt(n => n + 1); }}>Retry</Button>
+                <Button variant="outline" asChild><Link href="/login?next=%2F">Sign in</Link></Button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {access === 'login' ? 'Redirecting to sign in…' : access === 'oik' ? 'Redirecting to the controlled OiK workspace…' : 'Checking your session…'}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
+
+function LegacyDashboard() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

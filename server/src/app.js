@@ -67,7 +67,7 @@ app.use((req,res,next)=>{
  const path=req.path.replace(/^\/backend(?=\/)/,'');
  if(/^\/v1\/(auth|oik)(\/|$)/.test(path))return next();
  if(/^\/jobs\//.test(path))return res.json({disabled:true,reason:'Legacy job disabled in OiK controlled mode'});
- return res.status(403).json({error:'Use the controlled OiK workspace at /oik'});
+ return res.status(403).json({code:'OIK_WORKSPACE_REQUIRED',error:'Use the controlled OiK workspace at /oik'});
 });
 app.use(at('/v1/oik/public'),oikPublic);
 app.use(at('/v1/oik'),oikRouter);
