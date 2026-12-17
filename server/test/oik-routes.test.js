@@ -22,3 +22,17 @@ test('invalid and old sessions do not bypass mode authentication',async()=>{
  const response=await fetch(base+'/v1/oik/meta',{headers:{cookie:'crm_session='+token}});
  assert.equal(response.status,401);
 });
+
+test('website intake is not an unauthenticated bypass of controlled mode',async()=>{
+ const payload={source:'website',form_id:'site-contact',platform_lead_id:'test',name:'Test User',email:'test@example.com',phone:'+2348000000000',message:'Test inquiry'};
+ process.env.CRM_LEAD_WEBHOOK_SECRET='test-secret';
+ for(const path of ['/backend/v1/oik/public/website-leads','/backend/v1/leads/capture','/backend/webhooks/generic']){
+  const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  assert.equal(response.status,401,path);
+ }
+ const wrong=await fetch(base+'/backend/v1/oik/public/website-leads',{method:'POST',headers:{'Content-Type':'application/json','X-Webhook-Secret':'wrong'},body:JSON.stringify(payload)});
+ assert.equal(wrong.status,401);
+ const unsupported=await fetch(base+'/backend/v1/leads/capture',{method:'POST',headers:{'Content-Type':'application/json','X-Webhook-Secret':'test-secret'},body:JSON.stringify({...payload,form_id:'unknown'})});
+ assert.equal(unsupported.status,422);
+ delete process.env.CRM_LEAD_WEBHOOK_SECRET;
+});
