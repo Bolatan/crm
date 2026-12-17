@@ -11,6 +11,7 @@ import {publishToPlatform} from '../routes/marketing.js';
 import {audit} from './models.js';
 import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
 import {create,checkMarketingProperty} from './workflow.js';
+import {dispatchPlan,scheduledSnapshotFilter} from './socialDispatchRules.js';
 import {CONTENT_CATEGORIES,PROPERTY_CATEGORY,marketingScope} from './marketingContentRules.js';
 import {getSocialChannelSettings} from './socialConnections.js';
 import {enabledDestinations} from './socialConnectionRules.js';
@@ -54,7 +55,7 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
+ res.json({contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
 });
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
@@ -81,27 +82,28 @@ router.post('/',async(req,res)=>{
  });
  res.status(201).json({record:serialize(req,'marketing_item',row)});
 });
-async function checkReady(req,id,session,scheduled=false){
+async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
  hardRole(req,...PUBLISH_ROLES);
  const doc=await load(req,'marketing_item',id,session,'edit');
  const x=doc.details,s=x.socialPublication;
- if(!s||doc.status!==(scheduled?'scheduled':'approved')||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
+ if(!s||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
+ if(mode==='due'&&(!snapshot||String(s.publisherId)!==String(snapshot.details.socialPublication.publisherId)||s.scheduledAt!==snapshot.details.socialPublication.scheduledAt||+doc.updatedAt!==+snapshot.updatedAt))fail(409,'Scheduled post changed; the next due batch will recheck it');
+ const plan=dispatchPlan(doc.status,s.scheduledAt,mode,scheduleAt);if(plan.error)fail(409,plan.error);
  if(!(await getSocialChannelSettings(session))[x.channel])fail(409,'This publishing channel is disabled by the administrator');
- if(scheduled&&(!s.scheduledAt||new Date(s.scheduledAt)>new Date()))fail(409,'Post is not due yet');
  const scope=await checkMarketingProperty(x,session);
  if(!scope.requiresEstate&&x.nonPropertyConfirmed!==true)fail(409,'Compliance must confirm the non-property classification');
  if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients,session);
- return doc;
+ return {doc,plan};
 }
 // Claim and audit BEFORE network IO. Never replay an ambiguous attempt automatically.
-async function claim(req,id,scheduled=false){
+async function claim(req,id,mode='legacy',scheduleAt=null,snapshot=null){
  return atomic(async session=>{
-  const doc=await checkReady(req,id,session,scheduled);
+  const {doc,plan}=await checkReady(req,id,session,mode,scheduleAt,snapshot);
   const s=doc.details.socialPublication;
-  const schedule=!scheduled&&s.scheduledAt&&new Date(s.scheduledAt)>new Date();
-  doc.status=schedule?'scheduled':'publishing';s.publisherId=req.user.id;s.requestedAt=new Date().toISOString();
+  const before={status:doc.status,scheduledAt:s.scheduledAt||null};
+  doc.status=plan.status;s.scheduledAt=plan.scheduledAt;s.publisherId=req.user.id;s.requestedAt=new Date().toISOString();
   doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
-  await audit(req,schedule?'social_schedule':'social_claim','marketing_item',id,{after:{status:doc.status,destination:s.destination.key}},session);
+  await audit(req,plan.action,'marketing_item',id,{before,after:{status:doc.status,scheduledAt:s.scheduledAt,destination:s.destination.key}},session);
   return doc;
  });
 }
@@ -131,7 +133,14 @@ async function deliver(req,doc){
  });
 }
 router.post('/:id/publish',async(req,res)=>{
- const row=await deliver(req,await claim(req,req.params.id));
+ const body=z.object({mode:z.enum(['now']).optional()}).strict().parse(req.body||{});
+ const row=await deliver(req,await claim(req,req.params.id,body.mode||'legacy'));
+ res.json({record:serialize(req,'marketing_item',row)});
+});
+router.post('/:id/schedule',async(req,res)=>{
+ const body=z.object({scheduledAt:z.string().datetime()}).strict().parse(req.body||{});
+ if(new Date(body.scheduledAt)<=new Date())fail(422,'Choose a future scheduled date and time');
+ const row=await claim(req,req.params.id,'schedule',body.scheduledAt);
  res.json({record:serialize(req,'marketing_item',row)});
 });
 router.post('/:id/cancel',async(req,res)=>{
@@ -146,18 +155,18 @@ router.post('/:id/cancel',async(req,res)=>{
  res.json({record:serialize(req,'marketing_item',row)});
 });
 export async function runScheduledSocialPosts(now=new Date()){
- const rows=await EnterpriseRecord.find({kind:'marketing_item',deletedAt:null,status:'scheduled','details.socialPublication.scheduledAt':{$lte:now.toISOString()}}).limit(5);
+ const rows=await EnterpriseRecord.find({kind:'marketing_item',deletedAt:null,status:'scheduled','details.socialPublication.scheduledAt':{$lte:now.toISOString()}}).sort({'details.socialPublication.scheduledAt':1,_id:1}).limit(5);
  let processed=0,blocked=0,errors=0;
  for(const row of rows){
   try{
    const staff=await User.findOne({_id:row.details.socialPublication.publisherId,active:true,mustSetPassword:{$ne:true}});
    if(!staff)fail(403,'Scheduling staff account is no longer active');
    const req={user:{id:staff.id,role:staff.role,team:staff.team,clientId:staff.clientId},ip:null};
-   await deliver(req,await claim(req,row.id,true));processed++;
+   await deliver(req,await claim(req,row.id,'due',null,row));processed++;
   }catch(e){
    if(e.status&&e.status<500){
     try{await atomic(async session=>{
-     const doc=await EnterpriseRecord.findOneAndUpdate({_id:row._id,status:'scheduled'},{$set:{status:'blocked','details.socialPublication.message':'Scheduled post no longer satisfies permission, consent or property controls'}},{session,new:true});
+     const doc=await EnterpriseRecord.findOneAndUpdate(scheduledSnapshotFilter(row),{$set:{status:'blocked','details.socialPublication.message':'Scheduled post no longer satisfies permission, consent or property controls'}},{session,new:true});
      if(doc){await audit({user:{role:'system'},ip:null},'social_schedule_blocked','marketing_item',doc.id,{after:{status:'blocked'}},session);blocked++;}
     });}catch{errors++;}
    }else errors++;

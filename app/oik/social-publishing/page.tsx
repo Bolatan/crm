@@ -7,9 +7,15 @@ import {apiFetch} from '@/lib/api';
 type Destination={key:string;platform:string;label:string};
 type ContentCategory={id:string;label:string;requiresEstate:boolean};
 type Entry={id:string;title:string;status:string;details:{channel:string;content:string;estateId?:string;unitId?:string;mediaReference?:string;approvalReference?:string;socialPublication:{category?:string;destination:Destination;mediaType:string;scheduledAt?:string;whatsapp?:{recipients:string[];templateName:string};result?:Record<string,unknown>;message?:string}}};
-type Data={contentCategories:ContentCategory[];channels?:Record<string,boolean>;records:Entry[];destinations:Destination[];canSubmit:boolean;canReview:boolean;canPublish:boolean;canManageConnections?:boolean};
+type Data={role?:string;contentCategories:ContentCategory[];channels?:Record<string,boolean>;records:Entry[];destinations:Destination[];canSubmit:boolean;canReview:boolean;canPublish:boolean;canManageConnections?:boolean};
 type Estate={id:string;title:string;details?:{estateId?:string;titleLocked?:boolean}};
 const base='/backend/v1/oik';
+function localInputValue(value?:string){
+ if(!value)return '';
+ const date=new Date(value);if(!Number.isFinite(+date)||+date<=Date.now())return '';
+ return new Date(+date-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
+const roleLabel=(value?:string)=>({admin:'System Administrator',compliance:'Compliance Officer',sales_head:'Head of Sales & Marketing',telesales:'Telesales Executive',telesales_supervisor:'Telesales Supervisor',field_sales:'Field Sales / Marketer'} as Record<string,string>)[value||'']||value||'Not available';
 const input='w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white';
 const button='rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50';
 const secondary='rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white disabled:opacity-50';
@@ -21,6 +27,7 @@ export default function SocialPublishing(){
  const [data,setData]=useState<Data|null>(null),[estates,setEstates]=useState<Estate[]>([]),[units,setUnits]=useState<Estate[]>([]);
  const [title,setTitle]=useState(''),[category,setCategory]=useState(''),[estate,setEstate]=useState(''),[unit,setUnit]=useState(''),[destination,setDestination]=useState(''),[content,setContent]=useState(''),[mediaType,setMediaType]=useState('none'),[mediaUrl,setMediaUrl]=useState(''),[schedule,setSchedule]=useState(''),[template,setTemplate]=useState(''),[recipients,setRecipients]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const [reviewNotes,setReviewNotes]=useState<Record<string,string>>({}),[nonPropertyConfirmed,setNonPropertyConfirmed]=useState<Record<string,boolean>>({}),[scheduleDates,setScheduleDates]=useState<Record<string,string>>({});
  const selected=data?.destinations.find(d=>d.key===destination);
  const contentCategory=data?.contentCategories.find(c=>c.id===category);
  const propertyPost=contentCategory?.requiresEstate===true;
@@ -45,9 +52,18 @@ export default function SocialPublishing(){
  },'Submitted for compliance approval. Nothing has been sent.');
  const review=(row:Entry,action:'approve'|'reject')=>{
   const general=action==='approve'&&!!row.details.socialPublication.category&&row.details.socialPublication.category!=='property_advertisement';
-  if(general&&!window.confirm('Confirm that this content does not promote or make claims about a specific estate, property or unit. Otherwise reject and request a property advertisement.'))return;
-  const value=window.prompt(action==='approve'?'Enter compliance approval evidence':'Enter rejection reason');
-  if(value?.trim())void run(()=>call('/records/marketing_item/'+row.id+'/actions/'+action,{value:general?{evidence:value,nonPropertyConfirmed:true}:value}),action==='approve'?'Approved. Authorized sales staff can now publish.':'Rejected.');
+  const evidence=(reviewNotes[row.id]||'').trim();
+  if(!evidence||(general&&!nonPropertyConfirmed[row.id]))return;
+  void run(async()=>{await call('/records/marketing_item/'+row.id+'/actions/'+action,{value:general?{evidence,nonPropertyConfirmed:true}:evidence});setReviewNotes(notes=>({...notes,[row.id]:''}));},action==='approve'?'Approved. Authorized sales staff can now post immediately or schedule.':'Rejected.');
+ };
+ const postNow=(r:Entry)=>{
+  if(window.confirm('Post this exact approved content now? Any existing schedule will be replaced.'))void run(()=>call('/social-publishing/'+r.id+'/publish',{mode:'now'}),'Publishing request completed. Review the provider status in the queue.');
+ };
+ const schedulePost=(r:Entry,value:string)=>{
+  const date=new Date(value);
+  if(!Number.isFinite(+date)||+date<=Date.now()){setError('Choose a future scheduled date and time.');return;}
+  if(!window.confirm('Schedule this exact approved post for '+date.toLocaleString()+'?'))return;
+  void run(async()=>{await call('/social-publishing/'+r.id+'/schedule',{scheduledAt:date.toISOString()});setScheduleDates(d=>({...d,[r.id]:value}));},'Post scheduled. It will be processed by the next background run after the selected time.');
  };
  return <main className="min-h-screen bg-slate-50 text-slate-900"><div className="mx-auto max-w-6xl p-4 sm:p-8 space-y-5">
   <Link href="/oik" className="text-sm text-emerald-800 underline">Back to OiK workspace</Link>
@@ -71,23 +87,23 @@ export default function SocialPublishing(){
    <label className="block text-sm">{selected?.platform==='whatsapp'?'Template content reference for review (provider sends the template, not this text)':'Exact post text'}<textarea required rows={4} maxLength={selected?.platform==='tiktok'?2200:3000} className={input} value={content} onChange={e=>setContent(e.target.value)}/></label>
    {selected&&['facebook','instagram','tiktok'].includes(selected.platform)&&<div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Media type<select value={mediaType} className={input} onChange={e=>setMediaType(e.target.value)}><option value="none">None / link</option><option value="image">Image</option><option value="video">Video</option></select></label><label className="text-sm">Public HTTPS media URL<input type="url" className={input} value={mediaUrl} onChange={e=>setMediaUrl(e.target.value)}/></label></div>}
    {selected?.platform==='whatsapp'&&<div className="space-y-3"><label className="block text-sm">Approved English (US) template name<input required className={input} value={template} onChange={e=>setTemplate(e.target.value)}/></label><label className="block text-sm">Opted-in recipients (E.164, maximum 50)<textarea required rows={3} className={input} value={recipients} onChange={e=>setRecipients(e.target.value)} placeholder="+2348012345678"/></label><p className="text-xs text-slate-500">Sends approved WhatsApp Business template messages, not WhatsApp Status posts.</p></div>}
-   <label className="block text-sm">Schedule (optional, local time)<input type="datetime-local" className={input} value={schedule} onChange={e=>setSchedule(e.target.value)}/></label><p className="text-xs text-slate-500">Scheduled posts must be approved and queued by authorized sales staff. The existing daily background job handles due posts; exact-time delivery is not guaranteed.</p>
+   <label className="block text-sm">Proposed schedule (optional, local time)<input type="datetime-local" className={input} value={schedule} onChange={e=>setSchedule(e.target.value)}/></label><p className="text-xs text-slate-500">After compliance approval, authorized sales staff can choose Post now or Schedule and change the proposed time. The daily background job handles due posts; exact-time delivery is not guaranteed.</p>
    <button disabled={busy||!selected||!contentCategory||(propertyPost&&(!selectedEstateReady||inventoryLoading))} className={button}>Submit for approval</button>
   </form>}
   <section className="rounded-xl border bg-white p-4 sm:p-6 space-y-3">
    <h2 className="font-semibold">Approval and publishing queue</h2>
-   {!data?<p className="text-sm text-slate-500">Loading queue…</p>:data.records.length===0?<p className="text-sm text-slate-500">No controlled social posts yet.</p>:data.records.map(r=>{const p=r.details.socialPublication;return <article key={r.id} className="rounded-lg border p-4 space-y-2">
+   {data&&<div className="rounded-lg border bg-slate-50 p-3 space-y-1 text-sm"><p><strong>Signed-in role:</strong> {roleLabel(data.role)}</p><p className="text-xs text-slate-600">{data.canReview?'You can review submitted posts. Enter evidence and approve or reject.':data.canPublish?'You can post approved content now or schedule it.':'Approving requires a Compliance Officer with approval access. Publishing requires an authorized sales or marketing officer with edit access.'}</p>{data.role==='admin'&&<p className="text-xs text-slate-600">Use <Link href="/oik" className="underline">OiK → Administration → Users / Roles &amp; Permissions</Link> to assign the appropriate staff accounts. The System Administrator role does not bypass departmental separation.</p>}</div>}
+   {!data?<p className="text-sm text-slate-500">Loading queue…</p>:data.records.length===0?<p className="text-sm text-slate-500">No controlled social posts yet.</p>:data.records.map(r=>{const p=r.details.socialPublication;const general=!!p.category&&p.category!=='property_advertisement';const date=scheduleDates[r.id]??localInputValue(p.scheduledAt);const channelEnabled=data.channels?.[r.details.channel]!==false;return <article key={r.id} className="rounded-lg border p-4 space-y-2">
     <div className="flex flex-wrap justify-between gap-2"><h3 className="font-medium">{r.title}</h3><span className="rounded bg-slate-100 px-2 py-1 text-xs">{r.status.replace(/_/g,' ')}</span></div>
     <p className="text-sm capitalize">{r.details.channel} — {p.destination.label}</p><p className="text-xs text-slate-600">Category: {data.contentCategories.find(c=>c.id===(p.category||'property_advertisement'))?.label||p.category||'Property advertisement'}{r.details.estateId?' · Estate: '+(estates.find(e=>e.id===r.details.estateId)?.title||r.details.estateId):' · No estate linked'}</p><p className="whitespace-pre-wrap break-words text-sm">{r.details.content}</p>
     {r.details.mediaReference&&<p className="break-all text-xs text-slate-600">Media: {r.details.mediaReference}</p>}
     {p.whatsapp&&<div className="text-xs text-slate-600 break-words">Template: {p.whatsapp.templateName} · Recipients: {p.whatsapp.recipients.join(', ')}</div>}
-    {p.scheduledAt&&<p className="text-xs text-slate-600">Scheduled: {new Date(p.scheduledAt).toLocaleString()}</p>}
+    {p.scheduledAt&&<p className="text-xs text-slate-600">{['submitted','approved'].includes(r.status)?'Proposed schedule':'Scheduled'}: {new Date(p.scheduledAt).toLocaleString()}</p>}
     {r.details.approvalReference&&<p className="text-xs text-slate-600">Approval: {r.details.approvalReference}</p>}
     {p.message&&<p className="text-sm text-amber-800">{p.message}</p>}{p.result&&<p className="break-all text-xs text-slate-600">Provider result: {JSON.stringify(p.result)}</p>}
     {r.status==='publishing'&&<p className="text-xs text-amber-800">In progress or interrupted. Check the destination; do not duplicate the post.</p>}
-    <div className="flex flex-wrap gap-2">{data.canReview&&r.status==='submitted'&&<><button disabled={busy} className={button} onClick={()=>review(r,'approve')}>Approve</button><button disabled={busy} className={secondary} onClick={()=>review(r,'reject')}>Reject</button></>}
-    {data.canPublish&&r.status==='approved'&&<button disabled={busy} className={button} onClick={()=>{if(window.confirm('Submit this exact approved post to its selected destination?'))void run(()=>call('/social-publishing/'+r.id+'/publish',{}),'Request completed. Check the queue for the actual status.');}}>{p.scheduledAt&&new Date(p.scheduledAt)>new Date()?'Queue scheduled post':'Publish approved post'}</button>}
-    {data.canPublish&&r.status==='scheduled'&&<button disabled={busy} className={secondary} onClick={()=>{if(window.confirm('Cancel this scheduled post?'))void run(()=>call('/social-publishing/'+r.id+'/cancel',{}),'Scheduled post cancelled.');}}>Cancel scheduled post</button>}</div>
+    {r.status==='submitted'&&(data.canReview?<div className="rounded-lg border bg-slate-50 p-3 space-y-3"><label className="block text-sm font-medium">Approval evidence or rejection reason<textarea rows={2} className={input} value={reviewNotes[r.id]||''} onChange={e=>setReviewNotes(n=>({...n,[r.id]:e.target.value}))}/></label>{general&&<label className="flex gap-2 items-start text-sm"><input type="checkbox" checked={!!nonPropertyConfirmed[r.id]} onChange={e=>setNonPropertyConfirmed(n=>({...n,[r.id]:e.target.checked}))}/>I confirm this content does not advertise or make claims about a specific estate, property or unit.</label>}<div className="flex flex-wrap gap-2"><button disabled={busy||!reviewNotes[r.id]?.trim()||(general&&!nonPropertyConfirmed[r.id])} className={button} onClick={()=>review(r,'approve')}>Approve</button><button disabled={busy||!reviewNotes[r.id]?.trim()} className={secondary} onClick={()=>review(r,'reject')}>Reject</button></div></div>:<p className="text-xs text-amber-800">Awaiting compliance approval. A Compliance Officer must review this post.</p>)}
+    {['approved','scheduled'].includes(r.status)&&(data.canPublish?<div className="rounded-lg border bg-slate-50 p-3 space-y-3">{!channelEnabled&&<p className="text-xs text-amber-800">Publishing channel disabled. An administrator must enable it before dispatch.</p>}<div className="flex flex-wrap items-end gap-2"><button disabled={busy||!channelEnabled} className={button} onClick={()=>postNow(r)}>Post now</button><label className="text-sm min-w-0 flex-1">Schedule date and time (local time)<input type="datetime-local" className={input} value={date} onChange={e=>setScheduleDates(d=>({...d,[r.id]:e.target.value}))}/></label><button disabled={busy||!channelEnabled||!date} className={secondary} onClick={()=>schedulePost(r,date)}>{r.status==='scheduled'?'Reschedule':'Schedule'}</button>{r.status==='scheduled'&&<button disabled={busy} className={secondary} onClick={()=>{if(window.confirm('Cancel this scheduled post?'))void run(()=>call('/social-publishing/'+r.id+'/cancel',{}),'Scheduled post cancelled.');}}>Cancel scheduled post</button>}</div><p className="text-xs text-slate-600">The daily background job sends due posts after the selected time; exact-time publication cannot be guaranteed.</p></div>:<p className="text-xs text-slate-600">An authorized sales or marketing officer can choose Post now or Schedule.</p>)}
    </article>;})}
   </section>
  </div></main>;
