@@ -1,3 +1,4 @@
+import {runScheduledSocialPosts} from './socialPublishing.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import User from '../models/User.js';
 import {runInTransaction} from '../services/tx.js';
@@ -66,6 +67,7 @@ export async function runBlueprintJobs(now=new Date()){
   if(!doc||!doc.details.dueAt||new Date(doc.details.dueAt)>now)return;
   await notice(session,'privacy-overdue:'+doc.id+':'+new Date(doc.details.dueAt).toISOString(),{roles:['compliance','cx','admin'],title:'Privacy/compliance request overdue',message:'Review the assigned request and response deadline immediately.',module:'privacy_request',recordId:doc.id});
  });
+ const socialPublishing=await runScheduledSocialPosts(now);
  const mail=await drainMail(now);
- return {expired,reminders,escalated,privacyOverdue:privacy.length,mail};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,mail,socialPublishing};
 }

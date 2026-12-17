@@ -104,12 +104,12 @@ router.delete('/posts/:id', async (req, res) => {
   post.status = 'cancelled'; await post.save(); res.json({ ok: true });
 });
 
-async function publishToPlatform(post, platform, facebook) {
+export async function publishToPlatform(post, platform, facebook, boundConnector) {
   if(platform==='facebook'){
     const {page,token}=facebook||await facebookDestination(post.targets);
     return publishFacebookPost(post,page,token,process.env.META_GRAPH_API_VERSION||'v27.0');
   }
-  const connector = await Connector.findOne({ provider: ['facebook','instagram','whatsapp'].includes(platform) ? 'meta' : platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
+  const connector = boundConnector || await Connector.findOne({ provider: ['facebook','instagram','whatsapp'].includes(platform) ? 'meta' : platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
   if (!connector && !(platform === 'tiktok' && process.env.TIKTOK_CONTENT_ACCESS_TOKEN)) throw new Error(`${platform} is not connected in Connectors.`);
   const token = platform === 'tiktok'
     ? (process.env.TIKTOK_CONTENT_ACCESS_TOKEN || decryptSecret(connector?.config?.contentAccessToken))
@@ -140,12 +140,12 @@ async function publishToPlatform(post, platform, facebook) {
     const j=await init.json(); if(!init.ok||j.error?.code!=='ok') throw new Error(j.error?.message||'TikTok post initialization failed'); return { publishId:j.data?.publish_id, status:'processing' };
   }
   if (platform === 'whatsapp') {
-    const phoneId=connector.config?.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const phoneId=(boundConnector&&post.targets?.whatsapp) || connector.config?.phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
     if (!phoneId || !token) throw new Error('Configure WhatsApp Business phone number ID and access token in Connectors.');
     const recipients=post.whatsapp?.recipients||[];
     const results=[];
     for (const to of recipients) {
-      const r=await fetch(`https://graph.facebook.com/${graphVersion}/${phoneId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',to:to.replace(/\\D/g,''),type:'template',template:{name:post.whatsapp.templateName,language:{code:post.whatsapp.language||'en_US'}}})});
+      const r=await fetch(`https://graph.facebook.com/${graphVersion}/${phoneId}/messages`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',to:to.replace(/\D/g,''),type:'template',template:{name:post.whatsapp.templateName,language:{code:post.whatsapp.language||'en_US'}}})});
       const j=await r.json(); if(!r.ok) throw new Error(j.error?.message||'WhatsApp template send failed'); results.push(j.messages?.[0]?.id);
     }
     return { messageIds:results, recipients:recipients.length, note:'Sent as approved WhatsApp template messages; not a WhatsApp Status post.' };
