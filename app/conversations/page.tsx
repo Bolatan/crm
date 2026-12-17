@@ -11,6 +11,8 @@ type Integration={name:string;count:number;channels:string[]};
 type Diagnostic={integration:string;status:'ok'|'empty'|'unverified'|'error';stage:string;message:string;conversations?:number;sampleMessageCount?:number;messagesEndpointVerified:boolean;upstreamStatus?:number|null};
 type Discovery={integrations:Integration[];conversationCount:number;unknownCount:number;pages:number;nextToken:string|null;error?:string};
 type DeskDiscovery={authenticated:boolean;protocol:string;partial:boolean;configuredTool:string|null;tools:{name:string;description:string;candidate:boolean;fields:string[];schemaPreview?:string}[]};
+type DeskLinkDiagnostic={conversationId:string;integration:string;updatedAt:string|null;ticketField:'missing'|'empty'|'invalid'|'present';ticketId:string|null};
+type DeskLookup={ticketId:string;status:'matched'|'unverified'|'ambiguous';checked:number;readErrors:number;missing:number;listHint:boolean;nextCursor:string|null;nextOffset:number;more:boolean;id?:string;conversationId?:string;message:string};
 type Inbox={deskConfigured:boolean;deskReplyMode:'disabled'|'test'|'live';deskHandoffMode?:'disabled'|'test'|'live';deskMemberMapped?:boolean;edgeReplyMode:'disabled'|'test'|'live';historySource:HistorySource;threads:Thread[];bridgeConfigured:boolean;historyConfigured:boolean;canImport:boolean;me:string;oikMode:boolean;provider:"viber"|"chat-api";nativeSync:{enabled:boolean;lastSuccessAt?:string;lastError?:string}};
 async function request(path='',body?:object){
  const r=await apiFetch('/backend/v1/oik/chat'+path,{cache:'no-store',...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});
@@ -21,9 +23,10 @@ export default function Conversations(){
  const [olderThreads,setOlderThreads]=useState<Thread[]>([]);
  const [draft,setDraft]=useState(''),[search,setSearch]=useState(''),[err,setErr]=useState(''),[warning,setWarning]=useState(''),[busy,setBusy]=useState(false),[historyProgress,setHistoryProgress]=useState('');
  const [discovery,setDiscovery]=useState<Discovery|null>(null),[candidate,setCandidate]=useState(''),[diagnostic,setDiagnostic]=useState<Diagnostic|null>(null);
- const [edgeConfirmed,setEdgeConfirmed]=useState(false),[edgeFeedback,setEdgeFeedback]=useState(''),[handoff,setHandoff]=useState<{ticketId:string|null;aiState:string}|null>(null);
+ const [edgeConfirmed,setEdgeConfirmed]=useState(false),[edgeFeedback,setEdgeFeedback]=useState(''),[handoff,setHandoff]=useState<{ticketId:string|null;aiState:string;diagnostic?:DeskLinkDiagnostic}|null>(null);
  const edgeRequest=useRef<{thread:string;text:string;id:string;channel:string}|null>(null);
  const [deskDiscovery,setDeskDiscovery]=useState<DeskDiscovery|null>(null),[deskTicket,setDeskTicket]=useState<string|null>(null),[replyChannel,setReplyChannel]=useState<'edge'|'desk'>('edge');
+ const [deskLookupInput,setDeskLookupInput]=useState(''),[deskLookup,setDeskLookup]=useState<DeskLookup|null>(null);
  const [deskState,setDeskState]=useState<{category:string|null;assignmentType:string|null;mine:boolean}|null>(null),[handoffConfirmed,setHandoffConfirmed]=useState(false),[handoffFeedback,setHandoffFeedback]=useState('');
  const handoffRequest=useRef<{thread:string;action:string;id:string}|null>(null);
  const selection=useRef(''),inFlight=useRef(false),listFlight=useRef(false);
@@ -103,10 +106,26 @@ export default function Conversations(){
   try{setDeskDiscovery(await request('/desk/discover',{}));}
   catch(e){setErr((e as Error).message);}finally{setBusy(false);}
  }
+ async function findDeskConversation(continuing=false){
+  const raw=deskLookupInput.trim();
+  let id=raw;
+  if(raw.startsWith('https://')){
+   try{const url=new URL(raw);if(url.hostname!=='desk.botpress.cloud')throw Error('Wrong Desk host');id=url.pathname.split('/').find(part=>/^tkt_[A-Za-z0-9_-]{1,100}$/.test(part))||'';}catch{id='';}
+  }
+  if(!/^tkt_[A-Za-z0-9_-]{1,100}$/.test(id)){setErr('Enter the exact Desk ticket ID (tkt_...) or the Desk ticket link.');return;}
+  setBusy(true);setErr('');
+  const previous=continuing&&deskLookup?.ticketId===id?deskLookup:null;
+  if(!previous)setDeskLookup(null);
+  try{
+   const result:DeskLookup=await request('/desk/find-conversation',{ticketId:id,cursor:previous?.nextCursor||null,offset:previous?.nextOffset||0});
+   setDeskLookup(result);
+   if(result.status==='matched'&&result.id){setSelected(result.id);await reload();}
+  }catch(e){setErr((e as Error).message);}finally{setBusy(false);}
+ }
  async function verifyDeskTicket(){
   const thread=selected;setBusy(true);setErr('');setDeskTicket(null);setDeskState(null);
   try{const d=await request('/'+encodeURIComponent(thread)+'/desk-ticket');if(selection.current===thread){setDeskTicket(d.ticketId);setDeskState(d);}}
-  catch(e){setErr((e as Error).message);}finally{setBusy(false);}
+  catch(e){if(selection.current===thread){setErr((e as Error).message);try{const d=await request('/'+encodeURIComponent(thread)+'/edge-handoff');if(selection.current===thread)setHandoff(d);}catch{/* original verification error remains visible */}}}finally{setBusy(false);}
  }
  async function performHandoff(action:'assign'|'close'){
   const thread=selected;if(!deskTicket||!handoffConfirmed||!thread)return;
@@ -165,6 +184,12 @@ export default function Conversations(){
   {diagnostic&&<div role="status" className={'mt-3 rounded-lg border p-3 text-sm '+(diagnostic.status==='ok'?'bg-emerald-50':'bg-amber-50')}><p className="font-medium">{diagnostic.integration} · {diagnostic.status==='ok'?'Runtime access verified':diagnostic.status==='error'?'API request failed':diagnostic.status==='empty'?'No matching conversations':'Access not verified'} {diagnostic.upstreamStatus?'(HTTP '+diagnostic.upstreamStatus+')':''}</p><p className="mt-1">{diagnostic.message}</p>{diagnostic.conversations!==undefined&&<p className="mt-1">Conversation records on first page: {diagnostic.conversations}. {diagnostic.sampleMessageCount!==undefined?'Messages on sample first page: '+diagnostic.sampleMessageCount+'.':''}</p>}</div>}
  </section>}
  {inbox?.provider==='viber'&&inbox.canImport&&<section className="mb-3 rounded-xl border bg-white p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold">Botpress Desk connector</h2><p className="text-slate-600">{inbox.deskConfigured?'Desk credentials configured. Discover the tools your workspace actually advertises.':'Set BOTPRESS_DESK_ID and a server-side personal access token to connect.'} Reply mode: {deskMode}. Handoff mode: {deskHandoffMode}.</p></div><Button variant="outline" disabled={busy||!inbox.deskConfigured} onClick={discoverDesk}>Discover Desk tools</Button></div>{deskDiscovery&&<div className="mt-3 space-y-2"><p>Authentication verified · MCP {deskDiscovery.protocol} · {deskDiscovery.tools.length} tools observed{deskDiscovery.partial?' (partial scan)':''}.</p><p>Configured tool: {deskDiscovery.configuredTool||'None'}</p><p>CRM user ID: <code>{inbox.me}</code> · Desk member mapping: {inbox.deskMemberMapped?'configured':'missing'}</p><div className="max-h-60 overflow-auto"><table className="w-full text-left"><thead><tr className="border-b"><th className="p-2">Tool</th><th className="p-2">Description and fields</th><th className="p-2">Reply schema</th></tr></thead><tbody>{deskDiscovery.tools.map((t,i)=><tr key={t.name+':'+i} className="border-b"><td className="p-2 font-medium">{t.name}</td><td className="p-2">{t.description}<p className="text-xs text-slate-500">{t.fields.join(', ')}</p>{t.schemaPreview&&<details className="mt-1"><summary className="cursor-pointer text-blue-700">View advertised schema</summary><pre className="mt-1 max-w-lg whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-xs">{t.schemaPreview}</pre></details>}</td><td className="p-2">{t.candidate?'Compatible candidate':'Not enabled'}</td></tr>)}</tbody></table></div><p className="text-slate-600">{deskDiscovery.tools.some(t=>t.candidate)?'Review the provider description. Set BOTPRESS_DESK_REPLY_TOOL to the exact customer-facing reply tool name and BOTPRESS_DESK_REPLY_MODE=test, then redeploy.':'No advertised tool passed the CRM customer-reply schema check. Review the schema for ticketActivities_send if present. Desk sends remain disabled; use the Desk inbox.'}</p></div>}</section>}
+ {inbox?.provider==='viber'&&inbox.canImport&&inbox.deskConfigured&&inbox.historyConfigured&&<section className="mb-3 rounded-xl border bg-white p-4 text-sm space-y-3">
+  <h2 className="font-semibold">Find conversation by Desk ticket ID</h2>
+  <p className="text-slate-600">If a visitor's handoff already appears in Desk, copy its exact ticket ID or open-ticket link. Search recent conversations for the provider-confirmed link; names, transcript text and timing are not used to guess matches.</p>
+  <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void findDeskConversation();}}><label className="flex-1 min-w-[180px]">Desk ticket ID or URL<input className="mt-1 w-full rounded border px-3 py-2" value={deskLookupInput} onChange={e=>{setDeskLookupInput(e.target.value);setDeskLookup(null);}} placeholder="tkt_…" required/></label><Button type="submit" disabled={busy||!deskLookupInput.trim()}>Find conversation</Button></form>
+  {deskLookup&&<div role="status" className="rounded border bg-slate-50 p-3 space-y-2"><p>{deskLookup.message}</p><p className="text-xs text-slate-600">Desk ticket: {deskLookup.ticketId} · Runtime reads in this batch: {deskLookup.checked} · Missing/invalid ticket field: {deskLookup.missing} · Read errors: {deskLookup.readErrors}</p>{deskLookup.conversationId&&<p className="break-all text-xs">Runtime conversation: {deskLookup.conversationId}</p>}{deskLookup.status==='matched'&&<p className="text-xs text-slate-600">The matched transcript is selected. Refresh recent messages, then click Verify Desk ticket before replying.</p>}{deskLookup.status==='unverified'&&deskLookup.more&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>void findDeskConversation(true)}>Continue search</Button>}{deskLookup.status!=='matched'&&!deskLookup.more&&<p className="text-xs text-amber-800">The checked Runtime responses did not establish a link. Keep Desk replies disabled for unverified conversations and reply directly in Desk while investigating.</p>}</div>}
+ </section>}
  {inbox?.provider==='viber'&&edgeMode!=='disabled'&&<p className="mb-3 rounded border border-amber-200 bg-amber-50 p-3 text-sm">Native edge replies: {edgeMode==='test'?'administrator test mode — send only to your own test visitor session':'enabled for staff'}. Botpress API acceptance is not proof of visitor delivery. CRM ownership does not suspend AI; use Desk for actual handoff.</p>}
  {historyProgress&&<p className="mb-3 text-sm text-slate-600">{historyProgress}</p>}{err&&<p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-800">{err}</p>}
  <div className="grid min-h-[70vh] gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
@@ -183,7 +208,7 @@ export default function Conversations(){
   </div>
   {deskTicket&&<p role="status">Desk ticket verified: {deskTicket}. Category: {deskState?.category||'unknown'} · Assignment: {deskState?.mine?'your mapped Desk member':deskState?.assignmentType||'unknown'}.</p>}
   {canManageDesk&&<div className="rounded border bg-slate-50 p-3 space-y-2"><h3 className="font-medium">Desk human takeover / return to AI</h3><p className="text-xs text-slate-600">{deskHandoffMode==='test'?'Test only on your own visitor session. ':''}Claim in CRM and verify the ticket first. Closing a human-handled frontline ticket is the documented return-to-AI action; verify a new visitor message receives an AI reply.</p><label className="flex items-center gap-2"><input type="checkbox" checked={handoffConfirmed} onChange={e=>setHandoffConfirmed(e.target.checked)} disabled={busy||!deskTicket||detail.assignedTo!==inbox?.me}/> I confirm this ticket and the intended handoff action.</label><div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy||!deskTicket||!handoffConfirmed||detail.assignedTo!==inbox?.me||Boolean(deskState?.mine)||deskState?.category==='closed'} onClick={()=>performHandoff('assign')}>Assign to my Desk member</Button><Button size="sm" variant="outline" disabled={busy||!deskTicket||!handoffConfirmed||detail.assignedTo!==inbox?.me||!deskState?.mine||deskState?.category==='closed'} onClick={()=>performHandoff('close')}>Close ticket / return to AI</Button></div>{handoffFeedback&&<p role="status">{handoffFeedback}</p>}</div>}
-  {handoff&&<p role="status">{handoff.ticketId?'Botpress returned Desk ticket '+handoff.ticketId+'. Locate it in Desk to manage human/AI assignment.':'No Desk ticket ID exposed for this conversation. Use Viber escalation and check Desk.'} AI status is unknown.</p>}
+  {handoff&&<p role="status">{handoff.ticketId?'Botpress returned Desk ticket '+handoff.ticketId+'. Locate it in Desk to manage human/AI assignment.':'No Desk ticket ID exposed for this conversation. If a ticket exists, use Find conversation by Desk ticket ID.'} AI status is unknown.</p>}{handoff?.diagnostic&&<div className="rounded border bg-slate-50 p-2 text-xs break-all"><p>Runtime conversation ID: <code>{handoff.diagnostic.conversationId}</code></p><p>Runtime ticketId field: {handoff.diagnostic.ticketField}{handoff.diagnostic.updatedAt?' · Updated '+new Date(handoff.diagnostic.updatedAt).toLocaleString():''}</p></div>}
  </div>}
  {edgeFeedback&&<p role="status" className="border-b bg-amber-50 p-3 text-sm">{edgeFeedback}</p>}
  {warning&&<p className="p-3 text-xs text-amber-700">{warning}</p>}

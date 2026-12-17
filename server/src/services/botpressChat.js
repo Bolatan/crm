@@ -4,8 +4,8 @@ import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource,DeskHandoff
 import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
 import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
-import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,verifyOrLookup,replyDiagnostic,validProviderMessageId,matchingReplyCandidates,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
-import { deskConfigured,deskReplyMode,getDeskTicket,inspectDesk,prepareDeskSend,invokeDeskSend,deskHandoffMode,deskMember,prepareDeskHandoff,invokeDeskHandoff } from './botpressDesk.js';
+import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,verifyOrLookup,replyDiagnostic,validProviderMessageId,matchingReplyCandidates,rejectedReply,edgeConversation,deskTicketId,deskLinkDiagnostic,edgeLookupCandidates,verifiedDeskMatches } from './botpressEdgeReply.js';
+import { deskConfigured,deskReplyMode,getDeskTicket,validTicketId,inspectDesk,prepareDeskSend,invokeDeskSend,deskHandoffMode,deskMember,prepareDeskHandoff,invokeDeskHandoff } from './botpressDesk.js';
 export { deskConfigured,deskReplyMode,inspectDesk,deskHandoffMode,deskMember } from './botpressDesk.js';
 export { edgeReplyMode,isEdgeThread } from './botpressEdgeReply.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
@@ -131,23 +131,46 @@ export async function selectHistorySource(integration){
   await BotpressHistorySource.updateOne({_id:historySourceId()},{$set:{integration,verifiedAt}},{upsert:true});
   return {saved:true,source:{integration,origin:'crm',verifiedAt},diagnostic:result};
 }
+async function importNativeConversation(item,source){
+  if(!item?.id||item.integration!==source)return null;
+  const id='legacy:'+hash(process.env.BOTPRESS_BOT_ID+':'+item.id);
+  const existing=await ChatThread.exists({botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,source:'bridge'});
+  if(existing)return null;
+  const updated=new Date(item.updatedAt||item.createdAt||0);
+  await ChatThread.updateOne({_id:id},{$set:{historyIntegration:source},$setOnInsert:{source:'legacy',status:'closed',botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,lastMessageAt:new Date(item.createdAt||0)}},{upsert:true});
+  await ChatThread.updateOne({_id:id,$or:[{providerUpdatedAt:{$ne:updated}},{nativeSyncedAt:null},{nativeSyncedAt:{$lt:new Date(Date.now()-86400000)}}]},{$set:{nativeSyncPending:true,providerUpdatedAt:updated}});
+  return id;
+}
 export async function importHistoryPage(cursor,integration){
   const source=integration??(await historySource()).integration;
   const data=await runtime('conversations',historyParams(cursor,process.env,source));
   if(!Array.isArray(data.conversations))fail(502,'Unexpected Runtime API conversation response');
-  let imported=0; const ids=[];
-  for(const item of data.conversations??[]){
-    if(!item?.id||item.integration!==source)continue;
-    const id='legacy:'+hash(process.env.BOTPRESS_BOT_ID+':'+item.id);
-    const existing=await ChatThread.exists({botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,source:'bridge'});
-    if(existing)continue;
-    const updated=new Date(item.updatedAt||item.createdAt||0);
-    await ChatThread.updateOne({_id:id},{$set:{historyIntegration:source},$setOnInsert:{source:'legacy',status:'closed',botId:process.env.BOTPRESS_BOT_ID,providerConversationId:item.id,lastMessageAt:new Date(item.createdAt||0)}},{upsert:true});
-    // Mark new/changed conversations for the bounded background reader. Never reset an in-progress page.
-    await ChatThread.updateOne({_id:id,$or:[{providerUpdatedAt:{$ne:updated}},{nativeSyncedAt:null},{nativeSyncedAt:{$lt:new Date(Date.now()-86400000)}}]},{$set:{nativeSyncPending:true,providerUpdatedAt:updated}});
-    imported++;ids.push(id);
+  const ids=[];
+  for(const item of data.conversations){const id=await importNativeConversation(item,source);if(id)ids.push(id);}
+  return {imported:ids.length,ids,integration:source,nextToken:data.meta?.nextToken||null};
+}
+// Administrator-triggered, bounded read-only provider lookup. Import only a verified exact match.
+export async function findDeskConversation(ticketId,cursor,offset=0){
+  if(!validTicketId(ticketId))fail(400,'Enter the exact Desk ticket ID beginning with tkt_');
+  await getDeskTicket(ticketId);
+  const data=await runtime('conversations',historyParams(cursor,process.env,'edge'));
+  if(!Array.isArray(data?.conversations))fail(502,'Unexpected Runtime API conversation response');
+  const batch=edgeLookupCandidates(data.conversations,ticketId,offset);
+  const results=await Promise.allSettled(batch.ids.map(id=>edgeConversation(runtime,{providerConversationId:id})));
+  const checked=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
+  const matches=verifiedDeskMatches(checked,ticketId);
+  const detail={ticketId,checked:results.length,readErrors:results.length-checked.length,
+    missing:checked.filter(v=>deskLinkDiagnostic(v).ticketField!=='present').length,
+    listHint:!!batch.hinted,nextCursor:batch.nextOffset!==null?(cursor||null):(data.meta?.nextToken||null),nextOffset:batch.nextOffset??0,
+    more:batch.nextOffset!==null||!!data.meta?.nextToken};
+  if(matches.length>1)return {...detail,status:'ambiguous',message:'Multiple Runtime conversations returned this Desk ticket ID. No conversation was imported or linked.'};
+  if(matches.length===1){
+    const conversation=matches[0];
+    const id=await importNativeConversation(conversation,'edge');
+    if(!id)return {...detail,status:'unverified',message:'Matching conversation is already managed by a different CRM bridge. No Desk link was created.'};
+    return {...detail,status:'matched',id,conversationId:conversation.id,message:'Exact Runtime conversation and Desk ticket linkage verified. Open the transcript and verify the ticket before replying.'};
   }
-  return {imported,ids,integration:source,nextToken:data.meta?.nextToken||null};
+  return {...detail,status:'unverified',message:batch.hinted?'List returned a possible ticket link, but the exact conversation read did not verify it. No link created.':'No exact ticket ID was returned by the checked Runtime conversations. This does not prove that the Desk ticket is unrelated.'};
 }
 export async function importMessagePage(thread,cursor){
   const data=await runtime('messages',{conversationId:thread.providerConversationId,...(cursor?{nextToken:cursor}:{})});
@@ -210,7 +233,7 @@ export async function reconcileRecentChats(){
 export async function edgeHandoffInfo(thread){
   assertEdgeThread(thread);
   const conversation=await edgeConversation(runtime,thread);
-  return {ticketId:deskTicketId(conversation),aiState:'unknown'};
+  return {ticketId:deskTicketId(conversation),aiState:'unknown',diagnostic:deskLinkDiagnostic(conversation)};
 }
 export async function claimEdgeThread(threadId,actor,role,release=false){
   return withLease(threadId,async thread=>{
@@ -305,7 +328,7 @@ export async function deskTicketForThread(thread){
   assertEdgeThread(thread);
   const conversation=await edgeConversation(runtime,thread);
   const ticketId=deskTicketId(conversation);
-  if(!ticketId)fail(409,'No Desk ticket ID exposed. Escalate this conversation in Viber and verify it in Desk first.');
+  if(!ticketId)fail(409,'No verified Desk ticket ID on the selected Runtime conversation. If a Desk ticket already exists, use Find conversation by Desk ticket ID.');
   return getDeskTicket(ticketId);
 }
 export async function sendDeskReply(threadId,actor,role,id,text,confirmed){

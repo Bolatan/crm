@@ -5,7 +5,7 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply,deskHandoffMode,deskMember,performDeskHandoff } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply,deskHandoffMode,deskMember,performDeskHandoff,findDeskConversation } from '../services/botpressChat.js';
 
 import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
@@ -63,6 +63,13 @@ router.get('/',async(req,res)=>{
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
   const source=await historySource();
   res.json({deskConfigured:deskConfigured(),deskReplyMode:deskReplyMode(),deskHandoffMode:deskHandoffMode(),deskMemberMapped:Boolean(deskMember(req.user.id)),edgeReplyMode:edgeReplyMode(),historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+});
+router.post('/desk/find-conversation',async(req,res)=>{
+  if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
+  const {ticketId,cursor,offset=0}=req.body||{};
+  if(cursor!=null&&(typeof cursor!=='string'||cursor.length>2000))fail(400,'Invalid conversation cursor');
+  if(!Number.isInteger(offset)||offset<0||offset>1000)fail(400,'Invalid scan offset');
+  res.json(await findDeskConversation(ticketId,cursor||undefined,offset));
 });
 router.post('/desk/discover',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
