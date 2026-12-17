@@ -39,6 +39,7 @@ import { drainMail } from './oik/mailer.js';
 import { runBlueprintJobs } from './oik/jobs.js';
 import { connectDB } from './db.js';
 import oikRouter from './oik/routes.js';
+import {controlledOAuthCallback} from './oik/socialConnections.js';
 import oikPublic from './oik/public.js';
 
 const app = express();
@@ -62,6 +63,7 @@ app.get(at('/jobs/oik-email'), (req,res,next)=>{
 },async(req,res)=>{await connectDB();res.json(await drainMail());});
 app.use(at('/v1/oik/chat/visitor'),botpressVisitorRouter);
 app.use(at('/v1/oik/chat'),botpressChatRouter);
+app.get(at('/v1/connectors/:provider/oauth/callback'),(req,res,next)=>enabled()?next():next('route'),requireAuth,controlledOAuthCallback);
 app.use((req,res,next)=>{
  if(!enabled())return next();
  const path=req.path.replace(/^\/backend(?=\/)/,'');

@@ -96,7 +96,7 @@ export class MetaConnector extends BaseConnector {
     };
   }
 
-  async discoverAssets({ accessToken }) {
+  async discoverAssets({ accessToken, strictPageToken=false }) {
     const token = decryptSecret(accessToken);
     if (!token) throw new Error('Meta access token is missing');
 
@@ -137,7 +137,7 @@ export class MetaConnector extends BaseConnector {
       pages.push({
         pageId: String(p.id),
         pageName: p.name || `Page ${p.id}`,
-        pageAccessToken: pageToken,
+        pageAccessToken: strictPageToken ? (p.access_token || null) : pageToken,
         instagramAccountId: p.instagram_business_account?.id ? String(p.instagram_business_account.id) : null,
         instagramUsername: p.instagram_business_account?.username || null,
         enabled: true,

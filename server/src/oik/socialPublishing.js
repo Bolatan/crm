@@ -11,6 +11,8 @@ import {publishToPlatform} from '../routes/marketing.js';
 import {audit} from './models.js';
 import {allowed,scoped,load,internal,fail,hardRole,role,serialize} from './access.js';
 import {create,checkEstate} from './workflow.js';
+import {getSocialChannelSettings} from './socialConnections.js';
+import {enabledDestinations} from './socialConnectionRules.js';
 import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES} from './socialPublishingRules.js';
 
 const router=Router();
@@ -32,7 +34,7 @@ async function consent(req,recipients,session=null){
 }
 async function bound(saved){
  const connectors=await activeConnectors();
- const current=destinations(connectors).find(x=>x.key===saved.key);
+ const current=enabledDestinations(destinations(connectors),await getSocialChannelSettings()).find(x=>x.key===saved.key);
  if(!sameDestination(saved,current))fail(409,'Approved destination is no longer configured or has changed; submit a new approval');
  if(saved.platform==='facebook'){
   const page=resolveFacebookPage(connectors,saved.target);
@@ -50,13 +52,13 @@ router.get('/',async(req,res)=>{
  const p=await allowed(req,'marketing_item');
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
- const choices=await activeConnectors();
- res.json({records:rows.map(row=>serialize(req,'marketing_item',row)),destinations:destinations(choices).map(({version,...d})=>d),canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
+ const choices=await activeConnectors(),channels=await getSocialChannelSettings();
+ res.json({records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&role(req)==='compliance',canPublish:p.edit&&PUBLISH_ROLES.includes(role(req))});
 });
 router.post('/',async(req,res)=>{
  await allowed(req,'marketing_item','create');
  const v=schema.parse(req.body);
- const d=destinations(await activeConnectors()).find(x=>x.key===v.destination);
+ const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d)fail(422,'Choose an available connected destination');
  if(v.mediaUrl&&(!v.mediaUrl.startsWith('https://')||new URL(v.mediaUrl).username||new URL(v.mediaUrl).password))fail(422,'Use a public HTTPS media URL');
  if(v.mediaType!=='none'&&!v.mediaUrl)fail(422,'Provide the media URL');
@@ -82,6 +84,7 @@ async function checkReady(req,id,session,scheduled=false){
  const doc=await load(req,'marketing_item',id,session,'edit');
  const x=doc.details,s=x.socialPublication;
  if(!s||doc.status!==(scheduled?'scheduled':'approved')||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
+ if(!(await getSocialChannelSettings(session))[x.channel])fail(409,'This publishing channel is disabled by the administrator');
  if(scheduled&&(!s.scheduledAt||new Date(s.scheduledAt)>new Date()))fail(409,'Post is not due yet');
  if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked by title due diligence');
  if(x.unitId){

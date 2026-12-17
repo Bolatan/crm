@@ -1,0 +1,36 @@
+import {createHash} from 'node:crypto';
+export const SOCIAL_PLATFORMS=['facebook','instagram','linkedin','tiktok','whatsapp'];
+export const channelSettings=(value={})=>Object.fromEntries(SOCIAL_PLATFORMS.map(name=>[name,value?.[name]!==false]));
+export const enabledDestinations=(choices,settings)=>choices.filter(d=>channelSettings(settings)[d.platform]===true);
+export const PROVIDERS=['meta','linkedin','tiktok','tiktok-content'];
+export const REDIRECT_ENV={meta:'META_OAUTH_REDIRECT_URI',linkedin:'LINKEDIN_REDIRECT_URI',tiktok:'TIKTOK_REDIRECT_URI','tiktok-content':'TIKTOK_CONTENT_REDIRECT_URI'};
+export const CALLBACK_PAGE='/oik/social-connections';
+export const stateKey=state=>'social-oauth:'+createHash('sha256').update(state).digest('hex');
+export function oauthStateFilter(state,provider,user,now=new Date()){
+ return {key:stateKey(state),'value.provider':provider,'value.userId':user.id,'value.sid':user.sid,'value.expiresAt':{$gt:now.toISOString()}};
+}
+export function validCallback(value,provider,host){
+ try{
+  const url=new URL(value);
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&url.host===host&&
+   ['/backend/v1/connectors/','/backend/v1/oik/social-connections/','/v1/connectors/'].some(base=>url.pathname===base+provider+'/oauth/callback');
+ }catch{return false;}
+}
+export function publicConnector(c,now=Date.now()){
+ const expires=c.tokenExpiresAt?new Date(c.tokenExpiresAt):null;
+ const status=expires&&+expires<=now&&['connected','expiring'].includes(c.status)?'expired':c.status;
+ return {id:String(c._id),provider:c.provider,name:c.accountName||c.name,accountId:c.accountId,status,tokenExpiresAt:expires,scopes:c.scopes||[],
+  hasRefreshToken:!!c.refreshToken,hasAccessToken:!!c.accessToken,
+  authorUrn:c.provider==='linkedin'?c.config?.marketing?.authorUrn||'':'',
+  phoneNumberId:c.provider==='meta'?c.config?.phoneNumberId||'':'',
+  pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken}))};
+}
+export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){
+ const old=new Map(previous.map(p=>[String(p.pageId),p]));
+ return discovered.map(p=>{
+  const prior=old.get(String(p.pageId));const oldForms=new Map((prior?.forms||[]).map(f=>[String(f.formId),f]));
+  return {...p,enabled:prior?.enabled??p.enabled??true,pageAccessToken:p.pageAccessToken?encrypt(p.pageAccessToken):null,
+   subscribedWebhook:prior?.subscribedWebhook??false,webhookSubscriptionId:prior?.webhookSubscriptionId??null,webhookError:prior?.webhookError??null,
+   forms:(p.forms||[]).map(f=>{const prev=oldForms.get(String(f.formId));return {...f,enabled:prev?.enabled??f.enabled??true,mappingId:prev?.mappingId??null,lastSyncedAt:prev?.lastSyncedAt??null,lastBackfillAt:prev?.lastBackfillAt??null};})};
+ });
+}
