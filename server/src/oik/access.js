@@ -1,6 +1,7 @@
 import User from '../models/User.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
+import {websiteLeadDetails} from './websiteLeadFields.js';
 import {OikConfig} from './models.js';
 import {effective,ceiling,MODULES,roleFor} from './policy.js';
 import {DomainError} from '../services/domainError.js';
@@ -69,7 +70,7 @@ export function serialize(req,m,doc){
  const x=doc.toObject?doc.toObject():doc;
  if(m==='lead'){
   if(role(req)==='agent')return {id:String(x._id),title:'Referred lead',status:x.status,details:{source:x.source,submittedAt:x.created_at}};
-  return {id:String(x._id),title:x.name,status:x.status,details:{email:x.email,phone:x.phone,source:x.source,interest:x.custom_fields?.interest,value:x.value,nextAction:x.custom_fields?.nextAction,nextActionDate:x.custom_fields?.nextActionDate,consentBasis:x.consent_basis,consentDate:x.consent_date,consentEvidence:x.consent_text,ownerId:x.owner}};
+  return {id:String(x._id),title:x.name,status:x.status,details:{email:x.email,phone:x.phone,source:x.source,interest:x.custom_fields?.interest,value:x.value,nextAction:x.custom_fields?.nextAction,nextActionDate:x.custom_fields?.nextActionDate,consentBasis:x.consent_basis,consentDate:x.consent_date,consentEvidence:x.consent_text,ownerId:x.owner,...websiteLeadDetails(x)}};
  }
  let details={...x.details};
  if(role(req)==='agent')details=m==='estate'?{location:details.location,class:details.class,lifecycle:details.lifecycle}:{estateName:details.estateName,unitNumber:details.unitNumber,areaSqm:details.areaSqm,priceMinor:details.priceMinor,assetType:details.assetType};
