@@ -44,7 +44,7 @@ Only use this for a bot which explicitly supports the documented Chat integratio
 
 ## Opt-in native edge outbound messaging
 
-The Runtime API documentation describes bot-authenticated createMessage as outgoing to the integration. The CRM uses the existing bot PAT and bot ID, looks up the exact edge conversation via getConversation, then uses an observed outgoing text message's sender (never an incoming visitor's ID). It posts only the documented createMessage fields to api.botpress.cloud. It never uses the Viber Edge private endpoints. Actual Viber delivery is not guaranteed by API acceptance; required integration tags or account permissions could prevent it.
+The Runtime API documentation describes bot-authenticated createMessage as outgoing to the integration. The CRM uses the existing bot PAT and bot ID, looks up the exact edge conversation via getConversation, then uses the configured bot ID as the message userId, following the official Botpress createMessage example that uses event.botId (never a visitor ID). A previous outgoing message is not required. It posts only the documented createMessage fields to api.botpress.cloud. It never uses the Viber Edge private endpoints. Actual Viber delivery is not guaranteed by API acceptance; required integration tags or account permissions could prevent it.
 
 - `BOTPRESS_EDGE_REPLY_MODE=disabled` (default; omit or leave disabled to preserve read-only behavior).
 - `BOTPRESS_EDGE_REPLY_MODE=test` allows only administrators/managers to send a test reply. Redeploy. Open your own freshly created test website conversation, sync it, claim it in CRM, enter a distinctive test message, confirm it is your session and AI may still respond, then click **Send test reply**. Verify the text appears in that exact visitor widget and after transcript sync. API acceptance alone is not delivery confirmation.
@@ -55,6 +55,7 @@ The Runtime API documentation describes bot-authenticated createMessage as outgo
 
 References:
 - https://botpress.com/docs/api-reference/runtime-api/openapi/createMessage/
+- https://www.botpress.com/docs/studio/guides/how-to/dropdown-menus/ (documented event.botId sender)
 - https://botpress.com/docs/integrations/sdk/integration/messaging/
 - https://botpress.com/docs/api-reference/runtime-api/openapi/getConversation/
 - https://botpress.com/docs/changelog/ (October 30, 2026, conversation ticket ID)

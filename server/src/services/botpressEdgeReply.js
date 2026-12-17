@@ -21,17 +21,14 @@ export async function edgeConversation(runtime,thread){
   if(conversation?.id!==thread.providerConversationId||conversation?.integration!=='edge')throw new DomainError(409,'Botpress did not verify this conversation as edge');
   return conversation;
 }
-export async function prepareEdgeReply(runtime,thread,text){
-  if(!validId(thread.providerConversationId))throw new DomainError(409,'Invalid provider conversation ID');
+export async function prepareEdgeReply(runtime,thread,text,env=process.env){
+  assertEdgeThread(thread,env);
+  const botId=env.BOTPRESS_BOT_ID;
+  if(!validId(botId))throw new DomainError(409,'Invalid configured Botpress bot ID');
   await edgeConversation(runtime,thread);
-  const data=await runtime('messages',{conversationId:thread.providerConversationId});
-  if(!Array.isArray(data?.messages))throw new DomainError(502,'Unexpected Runtime API message response');
-  const rows=data.messages.filter(m=>m?.conversationId===thread.providerConversationId);
-  const incoming=new Set(rows.filter(m=>m.direction==='incoming').map(m=>m.userId));
-  // Never infer the bot's user ID from its public bot ID or reuse a visitor identity.
-  const sample=rows.find(m=>m.direction==='outgoing'&&m.type==='text'&&typeof m.payload?.text==='string'&&validId(m.userId)&&!incoming.has(m.userId));
-  if(!sample)throw new DomainError(409,'No recent outbound text with a verified sender. Ask the bot to reply to a fresh test message, then try again');
-  return {conversationId:thread.providerConversationId,userId:sample.userId,type:'text',payload:{text},tags:{}};
+  // Official Botpress createMessage example uses event.botId as userId.
+  // Use the configured, authenticated bot ID (never the visitor or a guessed sender).
+  return {conversationId:thread.providerConversationId,userId:botId,type:'text',payload:{text},tags:{}};
 }
 export function verifyAcceptedMessage(result,body){
   const message=result?.message;

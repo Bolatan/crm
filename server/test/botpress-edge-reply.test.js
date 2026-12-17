@@ -2,9 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,rejectedReply,deskTicketId} from '../src/services/botpressEdgeReply.js';
 import {DomainError} from '../src/services/domainError.js';
-const thread={source:'legacy',historyIntegration:'edge',botId:'bot',providerConversationId:'conv_'+'a'.repeat(26)};
-const sender='user_'+'b'.repeat(26),visitor='user_'+'c'.repeat(26);
-const env={BOTPRESS_BOT_ID:'bot',BOTPRESS_API_TOKEN:'secret'};
+const sender='a5d9e550-51c7-4ae5-ab38-654086f99f35',visitor='user_'+'c'.repeat(26);
+const thread={source:'legacy',historyIntegration:'edge',botId:sender,providerConversationId:'conv_'+'a'.repeat(26)};
+const env={BOTPRESS_BOT_ID:sender,BOTPRESS_API_TOKEN:'secret'};
 test('disabled by default and explicit test or live mode only',()=>{
  assert.equal(edgeReplyMode(env),'disabled');assert.equal(edgeReplyMode({...env,BOTPRESS_EDGE_REPLY_MODE:'test'}),'test');assert.equal(edgeReplyMode({...env,BOTPRESS_EDGE_REPLY_MODE:'live',BOTPRESS_CHAT_PROVIDER:'chat-api'}),'disabled');
  assert.throws(()=>replyPermission('test','rep',true),/administrators/);assert.throws(()=>replyPermission('live','rep',false),/Confirm/);assert.doesNotThrow(()=>replyPermission('test','admin',true));
@@ -12,18 +12,17 @@ test('disabled by default and explicit test or live mode only',()=>{
 test('native edge thread must match configured bot',()=>{
  assert.equal(isEdgeThread(thread,env),true);assert.equal(isEdgeThread({...thread,historyIntegration:'webchat'},env),false);assert.throws(()=>assertEdgeThread({...thread,botId:'other'},env),/not a verified/);
 });
-test('read only preparation uses actual outgoing sender and exact edge conversation',async()=>{
+test('preparation uses configured bot ID and exact edge conversation without requiring prior sender metadata',async()=>{
  const calls=[];
- const body=await prepareEdgeReply(async(path,params)=>{calls.push([path,params]);return path.startsWith('conversations/')?{conversation:{id:thread.providerConversationId,integration:'edge'}}:{messages:[
- {conversationId:thread.providerConversationId,direction:'incoming',userId:visitor,type:'text',payload:{text:'hi'}},
- {conversationId:thread.providerConversationId,direction:'outgoing',userId:sender,type:'text',payload:{text:'bot response'}}
- ]};},thread,'Hello from CRM');
- assert.deepEqual(calls,[['conversations/'+thread.providerConversationId,{}],['messages',{conversationId:thread.providerConversationId}]]);
+ const body=await prepareEdgeReply(async(path,params)=>{calls.push([path,params]);return {conversation:{id:thread.providerConversationId,integration:'edge'}};},thread,'Hello from CRM',env);
+ assert.deepEqual(calls,[['conversations/'+thread.providerConversationId,{}]]);
  assert.deepEqual(body,{conversationId:thread.providerConversationId,userId:sender,type:'text',payload:{text:'Hello from CRM'},tags:{}});
 });
-test('no guessing sender or cross-integration delivery',async()=>{
- await assert.rejects(prepareEdgeReply(async()=>({conversation:{id:thread.providerConversationId,integration:'other'}}),thread,'test'),/did not verify/);
- await assert.rejects(prepareEdgeReply(async(path)=>path.startsWith('conversations/')?{conversation:{id:thread.providerConversationId,integration:'edge'}}:{messages:[{conversationId:thread.providerConversationId,direction:'incoming',userId:visitor,type:'text',payload:{text:'hi'}}]},thread,'test'),/No recent outbound/);
+test('reject cross-integration, cross-bot and invalid bot IDs before sending',async()=>{
+ await assert.rejects(prepareEdgeReply(async()=>({conversation:{id:thread.providerConversationId,integration:'other'}}),thread,'test',env),/did not verify/);
+ await assert.rejects(prepareEdgeReply(async()=>{throw new Error('not reached');},{...thread,botId:'other'},'test',env),/not a verified/);
+ await assert.rejects(prepareEdgeReply(async()=>{throw new Error('not reached');},{...thread,botId:'short'},'test',{...env,BOTPRESS_BOT_ID:'short'}),/Invalid configured/);
+ await assert.rejects(prepareEdgeReply(async()=>({conversation:{id:'different',integration:'edge'}}),thread,'test',env),/did not verify/);
 });
 test('acknowledgment requires expected outgoing message and same destination',()=>{
  const body={conversationId:thread.providerConversationId,userId:sender,type:'text',payload:{text:'hi'},tags:{}};
