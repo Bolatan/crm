@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {validateResaleOffer,verifiedResaleSettlement} from './resaleControls.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import {normaliseEmail,normalisePhone} from '../services/normalize.js';
@@ -78,7 +79,10 @@ export async function create(req,m,body,session){
  if(m==='property_unit'){
   const estate=await touchEstate(details.estateId,session);
   details.estateName=estate.title;details.unitNumber=details.unitNumber.toUpperCase();if(details.areaSqm<=0||details.priceMinor<=0)fail(422,'Size and price must be positive');
-  if(details.blockId){const block=await internal('block',details.blockId,session);if(block.details.estateId!==details.estateId)fail(422,'Block does not belong to estate');}
+  if(details.blockId){const block=await internal('block',details.blockId,session);if(block.details.estateId!==details.estateId)fail(422,'Block does not belong to estate');
+   if(!Number.isSafeInteger(block.details.unitCount)||block.details.unitCount<1)fail(409,'Verify the registered block unit count first');
+   const recorded=await EnterpriseRecord.countDocuments({kind:'property_unit',deletedAt:null,'details.blockId':block.id}).session(session);
+   if(recorded>=block.details.unitCount)fail(409,'Registered block unit count would be exceeded');}
   details.availability=status='available';amount=details.priceMinor;
  }
  if(m==='due_diligence'){hardRole(req,'legal');await touchEstate(details.estateId,session);if(new Date(details.verifiedAt)>new Date())fail(422,'Verification date cannot be in the future');const previous=await EnterpriseRecord.findOne({kind:'due_diligence','details.estateId':details.estateId,'details.checkType':details.checkType}).sort({createdAt:-1,_id:-1}).session(session);if(previous&&new Date(details.verifiedAt)<new Date(previous.details.verifiedAt))fail(422,'New check cannot predate the latest verification');details.evidence=await requireEvidence(details.evidence,'estate',details.estateId,['due_diligence','title','survey_plan'],session);details.verifyingOfficer=req.user.id;status=details.result;}
@@ -118,7 +122,7 @@ export async function create(req,m,body,session){
   await EnterpriseRecord.updateOne({_id:parent._id},{$inc:{'details.receiptRevision':1}},{session});
   state(parent,details.subscriptionId?['reserved','claimed','subscribed','allocated','sold_documented']:['offer','active','renewal_due','arrears']);
   if(details.subscriptionId&&['reserved','claimed'].includes(parent.status)&&new Date(parent.details.expiresAt)<=new Date())fail(409,'Reservation expired');
-  details.clientId=parent.details.clientId;details.unitId=parent.details.unitId;details.ownerId=parent.details.ownerId;details.reference='RCT-'+randomUUID();details.bankLabel=bankAccounts().find(a=>a.id===details.bankAccountId).label;
+  details.clientId=parent.details.clientId;details.unitId=parent.details.unitId;details.estateId=(await internal('property_unit',parent.details.unitId,session)).details.estateId;details.ownerId=parent.details.ownerId;details.reference='RCT-'+randomUUID();details.bankLabel=bankAccounts().find(a=>a.id===details.bankAccountId).label;
   amount=details.amountMinor;status='claimed';
   if(details.subscriptionId&&parent.status==='reserved'){parent.status='claimed';parent.details.step=5;parent.markModified('details');await parent.save({session});}
  }
@@ -130,10 +134,10 @@ export async function create(req,m,body,session){
   if(!await EnterpriseRecord.exists({kind:'purchase_receipt',status:'confirmed','details.subscriptionId':sub.id}).session(session))fail(409,'Finance-confirmed receipt required');
   details.contractSignatureId=await completedAgreement(sub,'subscription','purchase_contract',session);await setUnit(unit,'allocated',session,{'details.holderId':client.id});
   sub.status='allocated';sub.details.step=7;sub.markModified('details');await sub.save({session});
-  Object.assign(details,{clientId:client.id,unitId:unit.id,ownerId:sub.details.ownerId,issuedBy:req.user.id,allocatedAt:new Date()});status='issued';
+  Object.assign(details,{clientId:client.id,unitId:unit.id,estateId:unit.details.estateId,ownerId:sub.details.ownerId,issuedBy:req.user.id,allocatedAt:new Date()});status='issued';
  }
  if(m==='client_document'){hardRole(req,'legal');const sub=await internal('subscription',details.subscriptionId,session);state(sub,['allocated','sold_documented']);Object.assign(details,{clientId:sub.details.clientId,unitId:sub.details.unitId,ownerId:sub.details.ownerId});status='draft';}
- if(m==='resale'){const unit=await internal('property_unit',details.unitId,session);if(unit.status!=='sold_documented'||unit.details.holderId!==details.clientId)fail(422,'Only the recorded owner of a documented unit may initiate resale');await requireClear(unit,session);status='submitted';amount=details.askingPriceMinor;}
+ if(m==='resale'){const unit=await internal('property_unit',details.unitId,session);if(unit.status!=='sold_documented'||unit.details.holderId!==details.clientId)fail(422,'Only the recorded owner of a documented unit may initiate resale');await requireClear(unit,session);if(details.askingPriceMinor<=0)fail(422,'Asking price must be positive');if(await EnterpriseRecord.exists({kind:'resale',deletedAt:null,'details.unitId':unit.id,status:{$nin:['cancelled','transferred']}}).session(session))fail(409,'A resale or buy-back is already in progress for this unit');status='submitted';amount=details.askingPriceMinor;details.estateId=unit.details.estateId;details.reference='RES-'+randomUUID();}
  if(m==='tenancy'){
   hardRole(req,'facility');const unit=await internal('property_unit',details.unitId,session);await requireClear(unit,session);await noMaintenance(unit,session);state(unit,['available']);
   if(new Date(details.leaseEnd)<=new Date(details.leaseStart)||details.annualRentMinor<=0)fail(422,'Invalid lease dates or rent');
@@ -149,7 +153,7 @@ export async function create(req,m,body,session){
 export async function transition(req,m,id,action,input,session){
  const doc=await load(req,m,id,session);
  const before={status:doc.status,details:doc.details?structuredClone(doc.details):undefined};
- const approve=['verify_kyc','confirm','verify','issue','approve','reject'].includes(action);
+ const approve=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer'].includes(action);
  await allowed(req,m,approve?'approve':'edit');
  const proof=()=>requiredText(input,'Evidence / reference');
  const now=new Date();
@@ -190,7 +194,7 @@ export async function transition(req,m,id,action,input,session){
   if(x.tenancyId&&parent.paidMinor+doc.amountMinor>parent.amountMinor+parent.details.depositMinor)fail(409,'Receipt exceeds lease rent and deposit');parent.paidMinor+=doc.amountMinor;parent.markModified('details');await parent.save({session});
   if(x.tenancyId&&parent.status==='arrears'&&parent.paidMinor>=parent.amountMinor+(parent.details.depositMinor||0)){parent.status='active';parent.details.arrearsBand=0;parent.markModified('details');await parent.save({session});}
   if(x.subscriptionId)await EnterpriseRecord.updateMany({kind:'payment_plan','details.subscriptionId':parent.id},{$set:{paidMinor:parent.paidMinor,status:parent.paidMinor>=parent.amountMinor?'paid':'active'}},{session});
-  doc.status='confirmed';x.bankEvidence=proof();x.confirmedBy=req.user.id;x.confirmedAt=now;
+  doc.status='confirmed';x.bankEvidence=await requireEvidence(proof(),'purchase_receipt',id,['bank_confirmation'],session);x.confirmedBy=req.user.id;x.confirmedAt=now;
  }else if(m==='purchase_receipt'&&action==='reject'){
   hardRole(req,'finance');different(req,doc);state(doc,['claimed']);
   const parent=await internal(x.subscriptionId?'subscription':'tenancy',x.subscriptionId||x.tenancyId,session);
@@ -213,9 +217,43 @@ export async function transition(req,m,id,action,input,session){
   x.file=await requireEvidence(proof(),'client_document',id,['issued_document'],session);await requireClear(unit,session);if(x.documentType==='deed'){state(sub,['allocated']);state(unit,['allocated']);await setUnit(unit,'sold_documented',session,{'details.documentLocked':true});sub.status='sold_documented';sub.details.step=8;sub.markModified('details');await sub.save({session});await EnterpriseRecord.updateMany({kind:'oik_opportunity',deletedAt:null,'details.clientId':sub.details.clientId,'details.unitId':sub.details.unitId,status:{$in:['enquiry','qualified','offer']}},{$set:{status:'won'}},{session});}
   doc.status='issued';x.issuedBy=req.user.id;x.issuedAt=now;x.locked=true;
  }else if(m==='resale'){
-  const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);if(unit.status!=='sold_documented'||unit.details.holderId!==x.clientId)fail(409,'Title history no longer matches');
-  if(action==='approve'){hardRole(req,'legal');different(req,doc);state(doc,['submitted']);doc.status='approved';x.reviewEvidence=proof();}
-  else if(action==='list'){hardRole(req,'sales_head');state(doc,['approved']);doc.status='listed';}else fail(422,'Invalid resale action');
+  const unit=await internal('property_unit',x.unitId,session);
+  // A cancellation is allowed even if title has since been locked; it never changes ownership.
+  if(action==='resale_cancel'){hardRole(req,'sales_head');state(doc,['submitted','approved','listed','offered']);await touchEstate(unit.details.estateId,session);doc.status='cancelled';x.cancelReason=proof();x.cancelledAt=now;}
+  else{
+   await requireClear(unit,session);if(unit.status!=='sold_documented'||unit.details.holderId!==x.clientId)fail(409,'Title history no longer matches');
+   if(await EnterpriseRecord.exists({kind:'resale',_id:{$ne:doc._id},deletedAt:null,'details.unitId':unit.id,status:{$nin:['cancelled','transferred']}}).session(session))fail(409,'Another active resale exists; reconcile before continuing');
+   if(action==='approve'){
+    hardRole(req,'legal');different(req,doc);state(doc,['submitted','approved','listed']);
+    const original=await EnterpriseRecord.findOne({kind:'subscription',deletedAt:null,'details.unitId':unit.id,'details.clientId':x.clientId,status:'sold_documented'}).sort({createdAt:-1}).session(session);
+    if(original&&original.paidMinor<original.amountMinor)fail(409,'Original purchase balance must be fully reconciled before resale');
+    x.reviewEvidence=await requireEvidence(proof(),'resale',id,['resale_title'],session);x.titleVerifiedBy=req.user.id;x.titleVerifiedAt=now;doc.status='approved';
+   }else if(action==='list'){hardRole(req,'sales_head');state(doc,['approved']);doc.status='listed';}
+   else if(action==='resale_offer'){
+    hardRole(req,'sales_head');state(doc,['approved','listed']);
+    if(!x.titleVerifiedBy||!x.reviewEvidence)fail(409,'Legal must verify the title with uploaded evidence first');
+    const buyer=x.mode==='resale'&&input?.buyerId?await load(req,'client',input.buyerId,session):null;
+    Object.assign(x,validateResaleOffer(x.mode,x.clientId,input,buyer));x.offeredBy=req.user.id;x.offeredAt=now;doc.status='offered';
+   }else if(action==='resale_settle'){
+    hardRole(req,'finance');different(req,doc);state(doc,['offered']);
+    if(same(x.offeredBy,req.user.id))fail(403,'Offer maker cannot confirm settlement');
+    if(!Number.isSafeInteger(x.agreedMinor)||x.agreedMinor<=0)fail(409,'Agreed consideration is missing');
+    x.settlementEvidence=await requireEvidence(proof(),'resale',id,['resale_settlement'],session);
+    x.settlementConfirmedBy=req.user.id;x.settlementConfirmedAt=now;doc.paidMinor=x.agreedMinor;doc.status='settled';
+   }else if(action==='resale_transfer'){
+    hardRole(req,'legal');different(req,doc);state(doc,['settled']);
+    if(!verifiedResaleSettlement(x,doc.paidMinor,req.user.id))fail(409,'Independent Finance settlement verification required');
+    const transfer=await requireEvidence(proof(),'resale',id,['resale_transfer'],session);
+    if(x.mode==='resale'){
+     const buyer=await internal('client',x.buyerId,session);if(buyer.details.kycStatus!=='complete'||buyer.id===x.clientId)fail(409,'Verified new owner required');
+     await setUnit(unit,'sold_documented',session,{'details.holderId':buyer.id,'details.documentLocked':true,'details.lastResaleId':doc.id});
+    }else if(x.mode==='buy_back'){
+     await noMaintenance(unit,session);
+     await setUnit(unit,'available',session,{'details.holderId':null,'details.documentLocked':false,'details.reservation':null,'details.lastResaleId':doc.id});
+    }else fail(422,'Unknown resale type');
+    x.transferEvidence=transfer;x.transferredBy=req.user.id;x.transferredAt=now;doc.status='transferred';
+   }else fail(422,'Invalid resale action');
+  }
  }else if(m==='tenancy'){
   hardRole(req,'facility');const unit=await internal('property_unit',x.unitId,session);
   if(action==='viewed'){state(doc,['viewing_booked']);doc.status='viewed';}

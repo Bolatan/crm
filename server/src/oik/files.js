@@ -13,7 +13,9 @@ const rules={
  title_document:{title:{write:['legal'],read:legal},survey_plan:{write:['legal'],read:legal}},
  client_document:{issued_document:{write:['legal'],read:['admin','legal','compliance','buyer']}},
  subscription:{agreement:{write:['legal'],read:['legal','admin']}},
- tenancy:{agreement:{write:['legal'],read:['legal','admin']}}
+ tenancy:{agreement:{write:['legal'],read:['legal','admin']}},
+ purchase_receipt:{bank_confirmation:{write:['finance'],read:['finance','admin','compliance']}},
+ resale:{resale_title:{write:['legal'],read:legal},resale_settlement:{write:['finance'],read:['finance','admin','legal','compliance']},resale_transfer:{write:['legal'],read:[...legal,'buyer']}}
 };
 const rule=(m,c)=>Object.hasOwn(rules,m)&&Object.hasOwn(rules[m],c)?rules[m][c]:null;
 const aad=f=>JSON.stringify([String(f._id),f.module,f.recordId,f.category,f.sha256]);
@@ -25,7 +27,9 @@ export async function uploadFile(req,m,id,input,session){
  const parent=await load(req,m,id,session);
  if(m==='client_document'&&parent.status!=='draft')fail(409,'Issued documents cannot be altered');
  if(m==='title_document'&&parent.status!=='pending')fail(409,'Verified title documents cannot be altered');
- if(r==='legal'){await allowed(req,['client','estate','property_unit'].includes(m)?(m==='client'?'client':'title_document'):m==='subscription'||m==='tenancy'?'client_document':m,m==='client'?'approve':'create');}
+ if(m==='purchase_receipt'){await allowed(req,m,'approve');if(parent.status!=='claimed')fail(409,'Bank evidence must be attached before receipt confirmation');}
+ if(m==='resale'){await allowed(req,m,'approve');if(!({resale_title:['submitted','approved','listed'],resale_settlement:['offered'],resale_transfer:['settled']}[category]||[]).includes(parent.status))fail(409,'Evidence does not match the current resale step');}
+ if(r==='legal'&&m!=='resale'){await allowed(req,['client','estate','property_unit'].includes(m)?(m==='client'?'client':'title_document'):m==='subscription'||m==='tenancy'?'client_document':m,m==='client'?'approve':'create');}
  if(['client_document','title_document'].includes(m))await parent.constructor.updateOne({_id:parent._id},{$inc:{'details.fileRevision':1}},{session});
  const data=parseFile(input);
  if(category==='agreement'&&data.mime!=='application/pdf')fail(422,'Signing agreements must be uploaded as PDF');
@@ -40,9 +44,10 @@ export async function listFiles(req,m,id){
  const parent=await load(req,m,id);
  const caps=fileCapabilities(role(req),m);
  if(role(req)==='buyer'&&m==='client_document'&&parent.status!=='issued')return [];
+ if(role(req)==='buyer'&&m==='resale'&&parent.status!=='transferred')return [];
  const categories=Object.entries(caps).filter(([,v])=>v.read).map(([k])=>k);
  if(!categories.length)return [];
- const files=await OikFile.find({module:m,recordId:id,category:{$in:categories},...(role(req)==='buyer'&&m==='client_document'?{_id:idValid(parent.details.file)?parent.details.file:null}:{})}).sort({createdAt:-1}).limit(100).lean();
+ const files=await OikFile.find({module:m,recordId:id,category:{$in:categories},...(role(req)==='buyer'&&m==='client_document'?{_id:idValid(parent.details.file)?parent.details.file:null}:role(req)==='buyer'&&m==='resale'?{_id:idValid(parent.details.transferEvidence)?parent.details.transferEvidence:null}:{})}).sort({createdAt:-1}).limit(100).lean();
  return files.map(fileMeta);
 }
 export async function storedFile(id,session=null){
@@ -56,6 +61,7 @@ export async function downloadFile(req,m,id,fileId){
  const file=await storedFile(fileId);
  if(file.module!==m||file.recordId!==id||!rule(m,file.category)?.read.includes(role(req)))fail(404,'File is not available in your scope');
  if(role(req)==='buyer'&&m==='client_document'&&(parent.status!=='issued'||String(parent.details.file)!==file.id))fail(404,'Document has not been issued');
+ if(role(req)==='buyer'&&m==='resale'&&(parent.status!=='transferred'||String(parent.details.transferEvidence)!==file.id))fail(404,'Transfer document has not been issued');
  const bytes=fileBytes(file);await audit(req,'file_downloaded',m,id,{after:{fileId:file.id,sha256:file.sha256}});return {file,bytes};
 }
 export async function requireEvidence(id,module,recordId,categories,session){

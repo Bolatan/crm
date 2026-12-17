@@ -38,6 +38,7 @@ export async function scoped(req,m,session=null,action='read'){
   if(!req.user.clientId)fail(403,'No client record linked to this account');
   filter['details.clientId']=String(req.user.clientId);
   if(m==='property_unit') {delete filter['details.clientId'];filter['details.holderId']=String(req.user.clientId);}
+  if(m==='resale'){delete filter['details.clientId'];filter.$or=[{'details.clientId':String(req.user.clientId)},{'details.buyerId':String(req.user.clientId),status:{$in:['offered','settled','transferred']}}];}
  }else if(p.scope!=='all'){
   let owners=[req.user.id];
   if(p.scope==='team'&&req.user.team){
@@ -72,8 +73,11 @@ export function serialize(req,m,doc){
  }
  let details={...x.details};
  if(role(req)==='agent')details=m==='estate'?{location:details.location,class:details.class,lifecycle:details.lifecycle}:{estateName:details.estateName,unitNumber:details.unitNumber,areaSqm:details.areaSqm,priceMinor:details.priceMinor,assetType:details.assetType};
+ if(role(req)==='buyer'&&m==='resale'){details={mode:details.mode,unitId:details.unitId,askingPriceMinor:details.askingPriceMinor,agreedMinor:details.agreedMinor,transferredAt:details.transferredAt,reference:details.reference};}
  if(role(req)==='buyer')for(const key of ['ownerId','bankEvidence','reviewerId','kycEvidence','disclosureEvidence','bankAccountId','bankReference','reviewNote','idReference','consentEvidence','referenceChecks','signedLease','depositReconciliationAndConditionReport','reservation','verifyingOfficer','confirmedBy','issuedBy'])delete details[key];
  if(['field_sales','agent'].includes(role(req)))for(const key of ['holderId','clientId','paymentId','paidMinor','bankReference','bankEvidence','idReference','kycEvidence'])delete details[key];
+ if(m==='resale'&&!['admin','legal','finance','compliance','board'].includes(role(req)))for(const key of ['settlementEvidence','settlementConfirmedBy','transferEvidence'])delete details[key];
+ if(m==='resale'&&role(req)==='field_sales')for(const key of ['buyerId','agreedMinor','settlementConfirmedAt'])delete details[key];
  if(!['admin','legal','compliance'].includes(role(req))&&m==='client')for(const key of ['idReference','kycEvidence'])delete details[key];
  return {id:String(x._id),title:x.title,status:x.status,details,amountMinor:x.amountMinor,paidMinor:['field_sales','agent'].includes(role(req))?undefined:x.paidMinor,createdAt:x.createdAt};
 }

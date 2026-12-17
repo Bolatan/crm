@@ -15,7 +15,7 @@ export const MODULES = {
  payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
  client_document:'Client Documents', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
  maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals',
- privacy_request:'Privacy & Compliance Requests', dashboard:'Dashboard', reports:'Reports', users:'Users',
+ privacy_request:'Privacy & Compliance Requests', governance:'Compliance Readiness', dashboard:'Dashboard', reports:'Reports', users:'Users',
  permissions:'Roles & Permissions', audit:'Audit Trail', migration:'Migration Readiness'
 };
 const none = () => ({scope:'none',create:false,edit:false,delete:false,export:false,approve:false});
@@ -33,9 +33,10 @@ export function ceiling(role,module){
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
  if(role==='admin')return grant('all','create edit delete export approve');
  if(['users','permissions','migration'].includes(module))return none();
+ if(module==='governance')return ['legal','compliance'].includes(role)?grant('all','edit'):none();
  if(role==='board')return ['audit','privacy_request'].includes(module)?none():grant('all','export');
  if(role==='agent')return ['lead','property_unit','estate','dashboard'].includes(module)?grant(module==='lead'?'own':'all',module==='lead'?'create':''):none();
- if(role==='buyer')return ['subscription','allocation','purchase_receipt','payment_plan','client_document','tenancy','property_unit','dashboard'].includes(module)?grant('own'):none();
+ if(role==='buyer')return ['subscription','allocation','purchase_receipt','payment_plan','client_document','tenancy','property_unit','resale','dashboard'].includes(module)?grant('own'):none();
  if(module==='dashboard'||module==='reports')return grant(role==='telesales'||role==='field_sales'?'own':role==='telesales_supervisor'?'team':'all',role==='finance'?'export':'');
  if(role==='sales_head'){
   if(groups.inventory.includes(module)||module==='purchase_receipt'||module==='payment_plan'||groups.titles.includes(module))return grant('all',module==='allocation'?'create approve':'');
@@ -48,6 +49,7 @@ export function ceiling(role,module){
   if(role!=='field_sales'&&['purchase_receipt','payment_plan'].includes(module))return grant(scope,'create edit');
   if(module==='marketing_item')return grant(scope,'create edit');
  }
+ if(role==='finance'&&module==='resale')return grant('all','approve export');
  if(role==='finance'&&groups.money.includes(module))return grant('all',module==='purchase_receipt'?'approve export':module==='payment_plan'?'create edit export':'export');
  if(role==='finance'&&['client','property_unit','estate'].includes(module))return grant('all');
  if(role==='legal'){

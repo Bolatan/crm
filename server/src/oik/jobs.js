@@ -60,6 +60,12 @@ export async function runBlueprintJobs(now=new Date()){
    if(!doc)return;await audit(system,'complaint_escalated','ticket',doc.id,{after:{priority:doc.details.priority}},session);await notice(session,'complaint:'+doc.id,{roles:['sales_head','cx'],title:'High-priority complaint escalated',message:'A high-priority unresolved complaint has passed 48 hours.',module:'ticket',recordId:doc.id});const staff=await User.find({active:true,role:{$in:['sales_head','manager','cx']}}).select('_id').session(session);for(const u of staff)await queueMail({key:'complaint:'+doc.id+':'+u.id,recipientType:'user',recipientId:u.id,kind:'reminder',module:'ticket',recordId:doc.id,subject:'Complaint escalation',text:'An unresolved high-priority complaint has exceeded its escalation threshold. Sign in to review it.',reminder:{type:'complaint'}},session);escalated++;
   });
  }
+ const privacy=await EnterpriseRecord.find({kind:'privacy_request',status:'open',deletedAt:null,$or:[{'details.dueAt':{$lte:now}},{'details.dueAt':{$lte:now.toISOString()}}]}).select('_id').lean();
+ for(const candidate of privacy)await runInTransaction(async session=>{
+  const doc=await EnterpriseRecord.findOne({_id:candidate._id,status:'open',deletedAt:null}).session(session);
+  if(!doc||!doc.details.dueAt||new Date(doc.details.dueAt)>now)return;
+  await notice(session,'privacy-overdue:'+doc.id+':'+new Date(doc.details.dueAt).toISOString(),{roles:['compliance','cx','admin'],title:'Privacy/compliance request overdue',message:'Review the assigned request and response deadline immediately.',module:'privacy_request',recordId:doc.id});
+ });
  const mail=await drainMail(now);
- return {expired,reminders,escalated,mail};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,mail};
 }
