@@ -60,3 +60,7 @@ The local Express worker also publishes due posts every five minutes when `ENABL
 - TikTok Direct Post currently expects video content and a verified public video URL.
 - WhatsApp uses approved template messaging to opted-in recipients, not feed or Status publishing.
 - Each post stores per-platform success/failure results. A failed or partial platform result can be reviewed in the publishing queue.
+
+### Choose a Facebook Page
+
+When Facebook is selected in **Create and schedule a post**, choose an enabled Page from the connected Meta accounts. The selector displays Page names and IDs, deduplicates the same Page across connectors, and stores the selected Page ID in the post's existing `targets.facebook` field. The server validates the Page and its Page access token when saving and again before publishing; no personal/user-token or different-Page fallback is used. Older drafts and scheduled/failed posts with no destination can be edited in the publishing queue using **Save Page**. Scheduled posts with a missing/unavailable Page are held as failed without attempting any channel, and are not automatically retried until reviewed. Reconnect Meta if a Page is missing; only enabled Pages with stored Page tokens are listed. Existing successful posts retain their historical results. No new environment variables are required.
