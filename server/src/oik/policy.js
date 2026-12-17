@@ -11,9 +11,9 @@ export const roleFor = role => ({manager:'sales_head',rep:'telesales'}[role] || 
 export const MODULES = {
  estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', due_diligence:'Due Diligence',
  title_document:'Title Documents', lead:'Leads', client:'Clients', company:'Company Accounts', opportunity:'Sales Pipeline',
- referral:'Referral Partners', inspection:'Inspections', subscription:'Subscriptions & Allocations',
+ referral:'Referral Partners', referral_commission:'Referral Commissions', export_request:'Export Requests', inspection:'Inspections', subscription:'Subscriptions & Allocations',
  payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
- client_document:'Client Documents', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
+ client_document:'Client Documents',document_template:'Document Templates', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
  maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals',
  privacy_request:'Privacy & Compliance Requests', governance:'Compliance Readiness', dashboard:'Dashboard', reports:'Reports', users:'Users',
  permissions:'Roles & Permissions', audit:'Audit Trail', migration:'Migration Readiness'
@@ -33,6 +33,9 @@ export function ceiling(role,module){
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
  if(role==='admin')return grant('all','create edit delete export approve');
  if(['users','permissions','migration'].includes(module))return none();
+ if(module==='document_template')return role==='legal'?grant('all','create approve'):none();
+ if(module==='export_request')return ['sales_head','telesales_supervisor','telesales','field_sales','legal','cx','facility','compliance'].includes(role)?grant('own','create'):none();
+ if(module==='referral_commission')return role==='sales_head'?grant('all','create'):role==='finance'?grant('all','approve export'):role==='board'?grant('all','export'):none();
  if(module==='governance')return ['legal','compliance'].includes(role)?grant('all','edit'):none();
  if(role==='board')return ['audit','privacy_request'].includes(module)?none():grant('all','export');
  if(role==='agent')return ['lead','property_unit','estate','dashboard'].includes(module)?grant(module==='lead'?'own':'all',module==='lead'?'create':''):none();

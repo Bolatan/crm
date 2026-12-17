@@ -54,6 +54,12 @@ export async function runBlueprintJobs(now=new Date()){
   await notice(session,key,{roles:['finance'],clientId:x.clientId,title:'Payment reminder',message:'An outstanding purchase installment requires attention.',module:'payment_plan',recordId:doc.id});
   await queueClient(key,x.clientId,'reminder','payment_plan',doc.id,'Payment reminder','Please sign in to review your outstanding installment and payment schedule.',session,{type:'payment',dueAt:outstanding.dueAt,index:outstanding.index,band:outstanding.band});
  });
+ const overdueFirstResponse=await EnterpriseRecord.find({kind:'ticket',status:'open',deletedAt:null,'details.firstResponseAt':{$exists:false},$or:[{'details.slaDueAt':{$lte:now}},{'details.slaDueAt':{$lte:now.toISOString()}}]}).select('_id').lean();
+ for(const candidate of overdueFirstResponse)await runInTransaction(async session=>{
+  const ticket=await EnterpriseRecord.findOne({_id:candidate._id,kind:'ticket',status:'open','details.firstResponseAt':{$exists:false}}).session(session);
+  if(!ticket)return;
+  await notice(session,'first-response-overdue:'+ticket.id,{roles:['cx','sales_head'],title:'Complaint first response overdue',message:'Review the complaint and record the first response.',module:'ticket',recordId:ticket.id});
+ });
  const tickets=await EnterpriseRecord.find({kind:'ticket',status:{$nin:['resolved']},'details.priority':{$in:['high','critical']},createdAt:{$lte:new Date(+now-2*DAY)},deletedAt:null,'details.escalatedAt':{$exists:false}}).select('_id').lean();
  for(const t of tickets){
   await runInTransaction(async session=>{
@@ -69,5 +75,5 @@ export async function runBlueprintJobs(now=new Date()){
  });
  const socialPublishing=await runScheduledSocialPosts(now);
  const mail=await drainMail(now);
- return {expired,reminders,escalated,privacyOverdue:privacy.length,mail,socialPublishing};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,socialPublishing};
 }
