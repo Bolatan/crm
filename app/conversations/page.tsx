@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import Link from 'next/link';
+import DeskInbox from './desk-inbox';
 import {apiFetch} from '@/lib/api';
 import {Button} from '@/components/ui/button';
 import {Textarea} from '@/components/ui/textarea';
@@ -19,6 +20,10 @@ async function request(path='',body?:object){
  const d=await r.json();if(!r.ok)throw new Error(d.error||'Request failed');return d;
 }
 export default function Conversations(){
+ const [tab,setTab]=useState<'website'|'desk'>('website');
+ return <div className="bg-slate-50 min-h-screen"><nav aria-label="Conversation views" className="mx-auto max-w-7xl flex gap-2 px-4 pt-4 sm:px-8"><Button variant={tab==='website'?'default':'outline'} aria-pressed={tab==='website'} onClick={()=>setTab('website')}>Website Conversations</Button><Button variant={tab==='desk'?'default':'outline'} aria-pressed={tab==='desk'} onClick={()=>setTab('desk')}>Botpress Desk</Button></nav>{tab==='website'?<WebsiteConversations/>:<DeskInbox/>}</div>;
+}
+function WebsiteConversations(){
  const [inbox,setInbox]=useState<Inbox|null>(null),[selected,setSelected]=useState(''),[detail,setDetail]=useState<Thread|null>(null),[messages,setMessages]=useState<Message[]>([]);
  const [olderThreads,setOlderThreads]=useState<Thread[]>([]);
  const [draft,setDraft]=useState(''),[search,setSearch]=useState(''),[err,setErr]=useState(''),[warning,setWarning]=useState(''),[busy,setBusy]=useState(false),[historyProgress,setHistoryProgress]=useState('');
