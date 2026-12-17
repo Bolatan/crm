@@ -31,6 +31,8 @@ const mailSchema=new Schema({
  recipientType:{type:String,enum:['client','user'],required:true},recipientId:{type:String,required:true},
  module:String,recordId:String,subject:{type:String,required:true},text:{type:String,required:true},
  reminder:Schema.Types.Mixed,
+ credential:{kind:String,expiresAt:Date,tokenHash:String},
+ credentialToken:{type:String,select:false},
  status:{type:String,enum:['pending','sending','retry','sent','failed','skipped'],default:'pending'},
  attempts:{type:Number,default:0},nextAt:{type:Date,default:Date.now},lockedUntil:Date,lockId:String,lastError:String,sentAt:Date,messageId:String
 },{timestamps:true});
