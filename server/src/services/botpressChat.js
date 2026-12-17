@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource } from '../models/BotpressChat.js';
+import { ChatThread,ChatMessage,NativeChatSync,BotpressHistorySource,DeskHandoffOperation } from '../models/BotpressChat.js';
 import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
 import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
 import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,verifyOrLookup,replyDiagnostic,validProviderMessageId,matchingReplyCandidates,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
-import { deskConfigured,deskReplyMode,getDeskTicket,inspectDesk,prepareDeskSend,invokeDeskSend } from './botpressDesk.js';
-export { deskConfigured,deskReplyMode,inspectDesk } from './botpressDesk.js';
+import { deskConfigured,deskReplyMode,getDeskTicket,inspectDesk,prepareDeskSend,invokeDeskSend,deskHandoffMode,deskMember,prepareDeskHandoff,invokeDeskHandoff } from './botpressDesk.js';
+export { deskConfigured,deskReplyMode,inspectDesk,deskHandoffMode,deskMember } from './botpressDesk.js';
 export { edgeReplyMode,isEdgeThread } from './botpressEdgeReply.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
 
@@ -215,7 +215,8 @@ export async function edgeHandoffInfo(thread){
 export async function claimEdgeThread(threadId,actor,role,release=false){
   return withLease(threadId,async thread=>{
     assertEdgeThread(thread);
-    const mode=[deskReplyMode(),edgeReplyMode()].includes('live')?'live':[deskReplyMode(),edgeReplyMode()].includes('test')?'test':'disabled';
+    const modes=[deskReplyMode(),edgeReplyMode(),deskMember(actor)?deskHandoffMode():'disabled'];
+    const mode=modes.includes('live')?'live':modes.includes('test')?'test':'disabled';
     if(mode==='disabled')fail(503,'Native replies are disabled');
     if(mode==='test'&&!['admin','manager'].includes(role))fail(403,'Test mode requires administrator access');
     if(thread.assignedTo&&thread.assignedTo!==actor&&(!release||!['admin','manager'].includes(role)))fail(409,'Another agent owns this conversation');
@@ -336,5 +337,35 @@ export async function sendDeskReply(threadId,actor,role,id,text,confirmed){
       // If local persistence failed before invocation, still terminate the session.
       if(!result)await prepared.client.close();
     }
+  },90000);
+}
+
+export async function performDeskHandoff(threadId,actor,role,id,action,confirmed){
+  replyPermission(deskHandoffMode(),role,confirmed);
+  const member=deskMember(actor);
+  if(!member)fail(403,'No Desk member mapped to this CRM user');
+  return withLease(threadId,async thread=>{
+    assertEdgeThread(thread);
+    const key=threadId+':'+id;
+    const existing=await DeskHandoffOperation.findById(key);
+    if(existing){
+      if(existing.actorId!==actor||existing.action!==action)fail(409,'Handoff request ID already used');
+      return {status:existing.status,message:existing.message||'Previous request outcome pending; inspect Desk',duplicate:true};
+    }
+    if(thread.assignedTo!==actor)fail(403,'Claim this transcript in CRM before handoff');
+    const {ticketId}=await deskTicketForThread(thread);
+    const prepared=await prepareDeskHandoff(ticketId,action,member);
+    if(prepared.already)return {status:'verified',message:'Requested Desk state already verified; no mutation sent',state:prepared.state};
+    let entry,result;
+    try{
+      entry=await DeskHandoffOperation.create({_id:key,threadId,ticketId,actorId:actor,action,status:'pending'});
+      result=await invokeDeskHandoff(prepared);
+      await DeskHandoffOperation.updateOne({_id:key},{$set:{status:result.status,message:result.message}});
+      // The CRM claim deliberately persists. Release manually only after checking AI resumed.
+      return result;
+    }catch(error){
+      if(entry)await DeskHandoffOperation.updateOne({_id:key},{$set:{status:'unknown',message:'Handoff outcome uncertain; inspect Desk before another action'}});
+      throw error;
+    }finally{if(!result)await prepared.client.close();}
   },90000);
 }

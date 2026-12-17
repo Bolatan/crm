@@ -5,7 +5,7 @@ import { enabled } from '../oik/policy.js';
 import { allowed } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
-import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply } from '../services/botpressChat.js';
+import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply,deskHandoffMode,deskMember,performDeskHandoff } from '../services/botpressChat.js';
 
 import { validIntegration } from '../services/botpressRuntimeDiagnostics.js';
 import { chatProvider } from '../services/botpressChatUtils.js';
@@ -62,7 +62,7 @@ router.get('/',async(req,res)=>{
   const filter=before&&typeof before==='string'&&!Number.isNaN(+new Date(before))?{lastMessageAt:{$lt:new Date(before)}}:{};
   const threads=await ChatThread.find(filter).sort({lastMessageAt:-1,_id:-1}).limit(100).lean();
   const source=await historySource();
-  res.json({deskConfigured:deskConfigured(),deskReplyMode:deskReplyMode(),edgeReplyMode:edgeReplyMode(),historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
+  res.json({deskConfigured:deskConfigured(),deskReplyMode:deskReplyMode(),deskHandoffMode:deskHandoffMode(),deskMemberMapped:Boolean(deskMember(req.user.id)),edgeReplyMode:edgeReplyMode(),historySource:source,threads:threads.map(safeThread),bridgeConfigured:bridgeConfigured(),historyConfigured:historyConfigured(),provider:chatProvider(),nativeSync:await nativeSyncStatus(source.integration),canImport:['admin','manager'].includes(req.user.role),me:req.user.id,oikMode:enabled()});
 });
 router.post('/desk/discover',async(req,res)=>{
   if(!['admin','manager'].includes(req.user.role))fail(403,'Administrator access required');
@@ -118,7 +118,15 @@ router.post('/:id/history',async(req,res)=>{
 router.get('/:id/desk-ticket',async(req,res)=>{
   const thread=await ChatThread.findById(req.params.id);
   if(!thread)fail(404,'Conversation not found');
-  res.json(await deskTicketForThread(thread));
+  const state=await deskTicketForThread(thread);
+  res.json({ticketId:state.ticketId,category:state.category,assignmentType:state.assignment?.type||null,mine:state.assignment?.type==='admin'&&state.assignment.id===deskMember(req.user.id)});
+});
+router.post('/:id/desk-handoff',async(req,res)=>{
+  const {id,action,confirmed}=req.body||{};
+  if(!['assign','close'].includes(action)||typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))fail(400,'Invalid Desk handoff request');
+  const result=await performDeskHandoff(req.params.id,req.user.id,req.user.role,id,action,confirmed);
+  if(enabled()&&!result.duplicate)await audit(req,'desk_handoff','ticket',req.params.id,{after:{requestId:id,action,status:result.status}});
+  res.json({status:result.status,message:result.message,duplicate:result.duplicate});
 });
 router.post('/:id/desk-reply',async(req,res)=>{
   const text=validMessage(req.body),id=req.body?.id;
