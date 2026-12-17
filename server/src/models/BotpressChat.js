@@ -33,3 +33,7 @@ export const NativeChatSync=mongoose.models.BotpressNativeChatSync??mongoose.mod
 
 const historySource=new Schema({_id:String,integration:{type:String,required:true},verifiedAt:Date},{timestamps:true});
 export const BotpressHistorySource=mongoose.models.BotpressHistorySource??mongoose.model('BotpressHistorySource',historySource);
+
+const handoffOperation=new Schema({_id:String,threadId:{type:String,required:true},ticketId:String,actorId:String,action:String,status:String,message:String},{timestamps:true});
+handoffOperation.index({threadId:1,createdAt:-1});
+export const DeskHandoffOperation=mongoose.models.BotpressDeskHandoffOperation??mongoose.model('BotpressDeskHandoffOperation',handoffOperation);

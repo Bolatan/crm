@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {deskConfigured,deskReplyMode,replyShape,buildDeskReply,inspectDesk,prepareDeskSend,invokeDeskSend,getDeskTicket} from '../src/services/botpressDesk.js';
+import {deskConfigured,deskReplyMode,replyShape,buildDeskReply,inspectDesk,prepareDeskSend,invokeDeskSend,getDeskTicket,deskMember,deskHandoffMode,buildDeskHandoff,deskTicketState,prepareDeskHandoff,invokeDeskHandoff} from '../src/services/botpressDesk.js';
 const env={BOTPRESS_API_TOKEN:'private',BOTPRESS_DESK_ID:'dk_example',BOTPRESS_DESK_REPLY_TOOL:'example_reply',BOTPRESS_DESK_REPLY_MODE:'test'};
 const tool={name:'example_reply',description:'Send a customer-facing reply to a ticket',inputSchema:{type:'object',properties:{ticketId:{type:'string'},text:{type:'string',maxLength:4000}},required:['ticketId','text']}};
 const ticketId='tkt_example';
@@ -87,4 +87,53 @@ test('mixed tool sends exactly one explicit customer message, not a note',async(
  const prepared=await prepareDeskSend(ticketId,'hi',{...env,BOTPRESS_DESK_REPLY_TOOL:mixedTool.name},fetcher);
  assert.equal((await invokeDeskSend(prepared)).status,'accepted');
  assert.deepEqual(calls.filter(c=>c.method==='tools/call').map(c=>c.body.params),[{name:mixedTool.name,arguments:{ticketId,body:'hi',activityType:'message',bodyFormat:'markdown'}}]);
+});
+
+const handoffEnv={...env,BOTPRESS_DESK_HANDOFF_MODE:'test',BOTPRESS_DESK_AGENT_MAP:'{"crm-user":"admin_example"}'};
+const assignTool={name:'tickets_assign',description:'Assign a ticket to an admin or bot',inputSchema:{type:'object',properties:{ticketId:{type:'string'},assigneeType:{type:'string',enum:['admin','bot']},assigneeId:{type:'string'}},required:['ticketId','assigneeType','assigneeId']}};
+const closeTool={name:'tickets_close',description:'Close a ticket',inputSchema:{type:'object',properties:{ticketId:{type:'string'},adminId:{type:'string'}},required:['ticketId','adminId']}};
+test('handoff mode and explicit member mappings fail closed',()=>{
+ assert.equal(deskHandoffMode(handoffEnv),'test');
+ assert.equal(deskHandoffMode(env),'disabled');
+ assert.equal(deskMember('crm-user',handoffEnv),'admin_example');
+ assert.equal(deskMember('constructor',handoffEnv),null);
+ assert.equal(deskMember('crm-user',{...handoffEnv,BOTPRESS_DESK_AGENT_MAP:'bad'}),null);
+});
+test('assignment builds only explicit human enum and closing uses mapped member',()=>{
+ assert.deepEqual(buildDeskHandoff(assignTool,'assign',ticketId,'admin_example'),{ticketId,assigneeType:'admin',assigneeId:'admin_example'});
+ assert.deepEqual(buildDeskHandoff(closeTool,'close',ticketId,'admin_example'),{ticketId,adminId:'admin_example'});
+ const x={...assignTool,inputSchema:{...assignTool.inputSchema,properties:{...assignTool.inputSchema.properties,assigneeType:{type:'string',enum:['bot']}}}};
+ assert.throws(()=>buildDeskHandoff(x,'assign',ticketId,'admin_example'),/explicitly advertise/);
+ assert.throws(()=>buildDeskHandoff({...closeTool,inputSchema:{...closeTool.inputSchema,required:['ticketId','adminId','reason']}},'close',ticketId,'admin_example'),/unsupported parameters/);
+ assert.throws(()=>buildDeskHandoff({...closeTool,annotations:{readOnlyHint:true}},'close',ticketId,'admin_example'),/Unsupported/);
+});
+function handoffMock(states,tools=[assignTool,closeTool]){
+ const base=mock({tools});let reads=0;const calls=[];
+ return {calls,fetcher:async(url,opt)=>{
+  if(url.includes('/trpc/tickets.get?')){calls.push('get');return json({result:{data:{json:{ticket:{id:ticketId,...states[Math.min(reads++,states.length-1)]}}}}});}
+  if(opt.body&&JSON.parse(opt.body).method==='tools/call')calls.push(JSON.parse(opt.body).params);
+  return base.fetcher(url,opt);
+ }};
+}
+test('takeover and closure call once then verify actual Desk state',async()=>{
+ const human={assigneeType:'admin',assigneeId:'admin_example',category:'open'};
+ for(const [action,states,expected] of [['assign',[{assigneeType:'bot',assigneeId:'bot_example',category:'automated'},human],{name:'tickets_assign',arguments:{ticketId,assigneeType:'admin',assigneeId:'admin_example'}}],['close',[human,{category:'closed'}],{name:'tickets_close',arguments:{ticketId,adminId:'admin_example'}}]]){
+  const {fetcher,calls}=handoffMock(states);
+  const prepared=await prepareDeskHandoff(ticketId,action,'admin_example',handoffEnv,fetcher);
+  assert.equal((await invokeDeskHandoff(prepared)).status,'verified');
+  assert.deepEqual(calls,['get',expected,'get']);
+ }
+});
+test('another human or ambiguous assignment prevents close and takeover',async()=>{
+ for(const action of ['assign','close']){
+ const {fetcher,calls}=handoffMock([{assigneeType:'admin',assigneeId:'other',category:'open'}]);
+ await assert.rejects(prepareDeskHandoff(ticketId,action,'admin_example',handoffEnv,fetcher),/not verified/);
+ assert.deepEqual(calls,['get']);
+ }
+ assert.equal(deskTicketState({assigneeType:'admin',assigneeId:'a',assignee:{type:'bot',id:'b'}}).assignment,null);
+});
+test('unknown readback remains uncertain and never repeats mutation',async()=>{
+ const {fetcher,calls}=handoffMock([{category:'triage'},{}]);
+ const result=await invokeDeskHandoff(await prepareDeskHandoff(ticketId,'assign','admin_example',handoffEnv,fetcher));
+ assert.equal(result.status,'unknown');assert.equal(calls.filter(c=>typeof c==='object').length,1);
 });

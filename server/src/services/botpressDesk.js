@@ -62,7 +62,7 @@ export async function deskIdentity(env=process.env,fetcher=fetch){
   const response=await fetchDesk(BASE+'/v1/me',{headers:deskHeaders(env)},fetcher);
   await readBounded(response);return true;
 }
-export async function getDeskTicket(ticketId,env=process.env,fetcher=fetch){
+async function readDeskTicket(ticketId,env=process.env,fetcher=fetch){
   if(!validTicketId(ticketId))fail('No verified Desk ticket ID',409);
   const url=BASE+'/trpc/tickets.get?'+new URLSearchParams({input:JSON.stringify({ticketId})});
   const response=await fetchDesk(url,{headers:deskHeaders(env)},fetcher);
@@ -71,7 +71,11 @@ export async function getDeskTicket(ticketId,env=process.env,fetcher=fetch){
   const data=raw?.result?.data?.json??raw?.result?.data;
   const ticket=data?.ticket??data;
   if(raw?.error||!ticket||((ticket.id??ticket.ticketId)!==ticketId))fail('Desk did not return the expected ticket identity',409);
-  return {ticketId};
+  return ticket;
+}
+export async function getDeskTicket(ticketId,env=process.env,fetcher=fetch){
+  const ticket=await readDeskTicket(ticketId,env,fetcher);
+  return {ticketId,...deskTicketState(ticket)};
 }
 export async function connectDeskMcp(env=process.env,fetcher=fetch){
   const headers=deskHeaders(env);
@@ -176,7 +180,7 @@ export async function inspectDesk(env=process.env,fetcher=fetch){
   const client=await connectDeskMcp(env,fetcher);
   try{
     const {tools,partial}=await client.list();
-    return {authenticated:true,protocol:client.version,partial,configuredTool:env.BOTPRESS_DESK_REPLY_TOOL||null,tools:tools.filter(t=>validToolName(t?.name)).map(t=>({name:t.name,description:typeof t.description==='string'?t.description.slice(0,500):'',candidate:Boolean(replyShape(t)),fields:Object.keys(t.inputSchema?.properties||{}).slice(0,20),...(['ticketActivities_send','tickets_assign'].includes(t.name)?{schemaPreview:JSON.stringify(t.inputSchema??null,null,2).slice(0,12000)}:{})}))};
+    return {authenticated:true,protocol:client.version,partial,configuredTool:env.BOTPRESS_DESK_REPLY_TOOL||null,tools:tools.filter(t=>validToolName(t?.name)).map(t=>({name:t.name,description:typeof t.description==='string'?t.description.slice(0,500):'',candidate:Boolean(replyShape(t)),fields:Object.keys(t.inputSchema?.properties||{}).slice(0,20),...(['ticketActivities_send','tickets_assign','tickets_close'].includes(t.name)?{schemaPreview:JSON.stringify(t.inputSchema??null,null,2).slice(0,12000)}:{})}))};
   }finally{await client.close();}
 }
 export async function prepareDeskSend(ticketId,text,env=process.env,fetcher=fetch){
@@ -199,4 +203,78 @@ export async function invokeDeskSend(prepared){
     return {status:'accepted',message:'Desk reply tool completed; confirm the reply in the Desk ticket and visitor widget. Delivery is not verified.'};
   }catch{return {status:'unknown',message:'Desk reply outcome uncertain; inspect the Desk ticket and visitor widget before sending again.'};}
   finally{await prepared.client.close();}
+}
+
+// Only explicit administrator-maintained CRM user -> Desk member mappings are accepted.
+// No assignee or close actor ID is taken from a visitor or browser request.
+const validMemberId=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+export function deskMember(actor,env=process.env){
+  try{const map=JSON.parse(env.BOTPRESS_DESK_AGENT_MAP||'{}');
+    return map&&typeof map==='object'&&!Array.isArray(map)&&Object.hasOwn(map,actor)&&validMemberId(map[actor])?map[actor]:null;
+  }catch{return null;}
+}
+export function deskHandoffMode(env=process.env){
+  return deskConfigured(env)&&['test','live'].includes(env.BOTPRESS_DESK_HANDOFF_MODE)?env.BOTPRESS_DESK_HANDOFF_MODE:'disabled';
+}
+export function deskTicketState(ticket){
+  // These are read-only observations, not inferred from the local CRM claim.
+  const types=['admin','bot'];
+  const direct=typeof ticket?.assigneeType==='string'&&types.includes(ticket.assigneeType.toLowerCase())&&validMemberId(ticket.assigneeId)?{type:ticket.assigneeType.toLowerCase(),id:ticket.assigneeId}:null;
+  const nested=typeof ticket?.assignee?.type==='string'&&types.includes(ticket.assignee.type.toLowerCase())&&validMemberId(ticket.assignee.id)?{type:ticket.assignee.type.toLowerCase(),id:ticket.assignee.id}:null;
+  const ambiguousAssignment=Boolean(direct&&nested&&(direct.type!==nested.type||direct.id!==nested.id));
+  const assignment=ambiguousAssignment?null:direct||nested;
+  const statuses=['automated','triage','open','waiting','closed'];
+  const candidates=[ticket?.category,ticket?.status].filter(v=>typeof v==='string'&&statuses.includes(v.toLowerCase())).map(v=>v.toLowerCase());
+  const category=candidates.length&&candidates.every(v=>v===candidates[0])?candidates[0]:null;
+  return {assignment,category,ambiguousAssignment};
+}
+export function buildDeskHandoff(tool,action,ticketId,memberId){
+  const assign=action==='assign', close=action==='close';
+  if((!assign&&!close)||!validTicketId(ticketId)||!validMemberId(memberId)||tool?.annotations?.readOnlyHint===true)fail('Unsupported Desk handoff request',409);
+  if(tool?.name!==(assign?'tickets_assign':'tickets_close')||!(assign?/assign a ticket to an admin or bot/i:/close a ticket/i).test(tool.description||''))fail('Expected Desk handoff tool not advertised',409);
+  const schema=tool.inputSchema, props=schema?.properties;
+  if(schema?.type!=='object'||!props||!Array.isArray(schema.required)||!Object.keys(schema).every(k=>['type','properties','required','additionalProperties','title','description','$schema'].includes(k)))fail('Unsupported Desk handoff schema',409);
+  const args=assign?{ticketId,assigneeType:null,assigneeId:memberId}:{ticketId,adminId:memberId};
+  if(assign){
+    const a=props.assigneeType;
+    const values=Array.isArray(a?.enum)?a.enum:(typeof a?.const==='string'?[a.const]:[]);
+    const admins=values.filter(v=>typeof v==='string'&&v.toLowerCase()==='admin'&&(!Object.hasOwn(a,'const')||a.const===v));
+    if(admins.length!==1)fail('Desk does not explicitly advertise an admin assignment type',409);
+    args.assigneeType=admins[0];
+  }
+  if(schema.required.some(k=>!Object.hasOwn(args,k)))fail('Desk handoff requires unsupported parameters',409);
+  for(const [k,v] of Object.entries(args)){
+    const p=props[k];
+    if(p?.type!=='string'||!Object.keys(p).every(x=>['type','description','title','enum','const','default','minLength','maxLength'].includes(x))||
+       (p.enum&&!p.enum.includes(v))||(Object.hasOwn(p,'const')&&p.const!==v)||
+       (Number.isInteger(p.minLength)&&v.length<p.minLength)||(Number.isInteger(p.maxLength)&&v.length>p.maxLength))fail('Desk handoff parameter schema incompatible: '+k,409);
+  }
+  return args;
+}
+export function handoffObserved(state,action,memberId){
+  return action==='assign'?state.assignment?.type==='admin'&&state.assignment.id===memberId&&state.category!=='closed':action==='close'&&state.category==='closed';
+}
+export async function prepareDeskHandoff(ticketId,action,memberId,env=process.env,fetcher=fetch){
+  if(deskHandoffMode(env)==='disabled')fail('Desk handoff disabled',503);
+  const before=await getDeskTicket(ticketId,env,fetcher);
+  if(handoffObserved(before,action,memberId))return {already:true,state:before};
+  if(action==='close'&&(before.assignment?.type!=='admin'||before.assignment.id!==memberId))fail('Desk ticket is not verified as assigned to your mapped member; verify it in Desk first',409);
+  if(action==='assign'&&(before.ambiguousAssignment||before.category==='closed'||before.assignment?.type==='admin'||(!before.assignment&&before.category!=='triage'&&before.category!=='automated')))fail('Ticket state is not verified as available for takeover; check Desk',409);
+  const client=await connectDeskMcp(env,fetcher);
+  try{
+    const {tools}=await client.list(), name=action==='assign'?'tickets_assign':'tickets_close';
+    const matches=tools.filter(t=>t.name===name);
+    if(matches.length!==1)fail('Desk handoff tool not uniquely advertised',409);
+    return {client,name,args:buildDeskHandoff(matches[0],action,ticketId,memberId),action,ticketId,memberId,env,fetcher};
+  }catch(e){await client.close();throw e;}
+}
+export async function invokeDeskHandoff(prepared){
+  // Do not retry, even if the mutation throws. Use a read-only ticket lookup instead.
+  try{await prepared.client.call(prepared.name,prepared.args);}catch{}
+  finally{await prepared.client.close();}
+  try{
+    const state=await getDeskTicket(prepared.ticketId,prepared.env,prepared.fetcher);
+    if(handoffObserved(state,prepared.action,prepared.memberId))return {status:'verified',state,message:prepared.action==='assign'?'Desk human assignment verified. Confirm AI is paused in the visitor session.':'Desk ticket closure verified. Send a fresh visitor message to verify AI resumed.'};
+  }catch{}
+  return {status:'unknown',message:'Desk outcome not verified. Inspect the ticket and visitor session before taking another action. No automatic retry.'};
 }
