@@ -1,3 +1,7 @@
+import {validateTemplate} from './templateRules.js';
+import User from '../models/User.js';
+import {getDeskTicket,validTicketId} from '../services/botpressDesk.js';
+import {earnedCommission,exportRequestAllowed} from './completionRules.js';
 import {randomUUID} from 'node:crypto';
 import {marketingScope,marketingReviewEvidence} from './marketingContentRules.js';
 import {marketingReviewAuthority} from './socialPublishingRules.js';
@@ -105,6 +109,32 @@ export async function create(req,m,body,session,socialPublication=null){
   details.kycStatus='pending';status='active';
  }
  if(m==='company'){details.rcNumber=details.rcNumber.toUpperCase();if(await EnterpriseRecord.exists({kind:'company','details.rcNumber':details.rcNumber}).session(session))fail(409,'Company already exists');}
+ if(m==='document_template'){hardRole(req,'legal');details.body=validateTemplate(details.body);if(details.version.length>80)fail(422,'Template version is too long');status='draft';}
+ if(m==='referral'){
+  if(details.commissionRateBps!==undefined&&(!Number.isInteger(details.commissionRateBps)||details.commissionRateBps<1||details.commissionRateBps>10000))fail(422,'Commission rate must be 1–10000 basis points');
+  const agent=await User.findOne({email:details.agentEmail,role:'agent',active:true}).session(session).lean();
+  if(agent)details.agentId=String(agent._id);
+ }
+ if(m==='referral_commission'){
+  hardRole(req,'sales_head');
+  const referral=await internal('referral',details.referralId,session);
+  const agent=await User.findOne({email:referral.details.agentEmail,role:'agent'}).session(session).lean();
+  if(!agent||referral.details.agentId&&referral.details.agentId!==String(agent._id))fail(409,'Referral partner must match a named agent account');
+  const receipt=await EnterpriseRecord.findOne({kind:'purchase_receipt',deletedAt:null,status:'confirmed','details.reference':details.receiptReference}).session(session);
+  if(!receipt?.details?.subscriptionId)fail(422,'A confirmed purchase receipt reference is required');
+  const sub=await internal('subscription',receipt.details.subscriptionId,session),lead=await internal('lead',sub.details.leadId,session);
+  if(String(lead.referralAgent)!==String(agent._id))fail(409,'The receipt is not linked to this referral agent');
+  if(await EnterpriseRecord.exists({kind:'referral_commission','details.receiptId':receipt.id}).session(session))fail(409,'This receipt already has a commission record');
+  await EnterpriseRecord.updateOne({_id:receipt._id},{$inc:{'details.commissionRevision':1}},{session});
+  amount=earnedCommission(receipt.amountMinor,referral.details.commissionRateBps);
+  Object.assign(details,{receiptId:receipt.id,agentId:String(agent._id),rateBps:referral.details.commissionRateBps,confirmedReceiptMinor:receipt.amountMinor});status='earned';
+ }
+ if(m==='export_request'){
+  if(!Object.hasOwn(FIELDS,details.requestedModule)||details.requestedModule==='export_request')fail(422,'Select a record module');
+  const permission=await allowed(req,details.requestedModule);
+  if(!exportRequestAllowed(role(req),permission))fail(403,'Only internal staff without export rights may request an export of their accessible module');
+  details.requesterId=req.user.id;status='requested';
+ }
  if(m==='opportunity'){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');status='enquiry';amount=details.valueMinor;}
  if(m==='inspection'){if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');}status='booked';}
  if(m==='subscription'){
@@ -156,7 +186,16 @@ export async function create(req,m,body,session,socialPublication=null){
   status='viewing_booked';amount=details.annualRentMinor;details.rentSchedule=[{dueAt:details.leaseStart,amountMinor:details.annualRentMinor}];
  }
  if(m==='maintenance'){const unit=await internal('property_unit',details.unitId,session);await touchEstate(unit.details.estateId,session);status='open';amount=details.costMinor;}
- if(m==='ticket'){status='open';details.slaDueAt=new Date(Date.now()+DAY).toISOString();}
+ if(m==='ticket'){
+  if(details.deskTicketId){
+   hardRole(req,'admin','cx');
+   if(details.channel!=='chatbot'||!validTicketId(details.deskTicketId))fail(422,'Use chatbot channel and the exact Desk ticket ID');
+   await getDeskTicket(details.deskTicketId);
+   if(await EnterpriseRecord.exists({kind:'ticket','details.deskTicketId':details.deskTicketId}).session(session))fail(409,'Desk ticket already linked to a complaint');
+   details.deskTicketVerifiedAt=new Date();details.deskLinkedBy=req.user.id;
+  }
+  status='open';details.slaDueAt=new Date(Date.now()+DAY).toISOString();
+ }
  if(m==='marketing_item'){if(socialPublication)details.socialPublication={...socialPublication,category:scope.id};await checkMarketingProperty(details,session);status='submitted';}
  const created=await createRecord(req,m,title,details,status,session,amount);
  if(m==='allocation')await queueClient('allocation:'+created.id,details.clientId,'allocation',m,created.id,'Your allocation letter','Your approved allocation letter is attached. You can also download it in the client portal.',session);
@@ -165,7 +204,7 @@ export async function create(req,m,body,session,socialPublication=null){
 export async function transition(req,m,id,action,input,session){
  const doc=await load(req,m,id,session);
  const before={status:doc.status,details:doc.details?structuredClone(doc.details):undefined};
- const approve=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer'].includes(action);
+ const approve=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer','commission_approve','commission_paid','export_review','export_deny','export_fulfill','template_approve'].includes(action);
  await allowed(req,m,approve?'approve':'edit');
  const proof=()=>requiredText(input,'Evidence / reference');
  const now=new Date();
@@ -275,6 +314,17 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='vacate'){state(doc,['active','renewal_due','arrears']);if(!same(unit.details.tenancyId,doc.id))fail(409,'Unit is not held by this lease');x.depositReconciliationAndConditionReport=proof();await setUnit(unit,'maintenance',session,{'details.holderId':null,'details.tenancyId':null});await createRecord(req,'maintenance','Vacating inspection: '+unit.title,{unitId:unit.id,issue:'Complete post-tenancy condition and maintenance',priority:'high',ownerId:req.user.id,assignee:req.user.id},'open',session);doc.status='vacated';}
   else fail(422,'Invalid lease action');
  }else if(m==='maintenance'&&action==='close'){hardRole(req,'facility');state(doc,['open']);x.closureEvidence=proof();doc.status='closed';const unit=await internal('property_unit',x.unitId,session);await touchEstate(unit.details.estateId,session);if(unit.status==='maintenance'&&!await EnterpriseRecord.exists({kind:'maintenance',_id:{$ne:doc._id},'details.unitId':unit.id,status:{$ne:'closed'},'details.priority':{$in:['high','critical']}}).session(session))await setUnit(unit,'available',session);
+ }else if(m==='document_template'&&action==='template_approve'){hardRole(req,'legal');different(req,doc);state(doc,['draft']);validateTemplate(x.body);x.reviewEvidence=proof();x.approvedBy=req.user.id;x.approvedAt=now;doc.status='approved';
+ }else if(m==='referral_commission'){
+  hardRole(req,'finance');different(req,doc);
+  if(action==='commission_approve'){state(doc,['earned']);x.approvalEvidence=proof();x.approvedBy=req.user.id;x.approvedAt=now;doc.status='approved';}
+  else if(action==='commission_paid'){state(doc,['approved']);if(same(x.approvedBy,req.user.id))fail(403,'A different Finance officer must record payout');x.payoutEvidence=await requireEvidence(proof(),m,id,['commission_payout'],session);x.paidBy=req.user.id;x.paidAt=now;doc.paidMinor=doc.amountMinor;doc.status='paid';}
+  else fail(422,'Invalid commission action');
+ }else if(m==='export_request'){
+  hardRole(req,'admin');different(req,doc);
+  if(action==='export_review'||action==='export_deny'){state(doc,['requested']);x.reviewNote=proof();x.reviewerId=req.user.id;x.reviewedAt=now;doc.status=action==='export_review'?'approved':'denied';}
+  else if(action==='export_fulfill'){state(doc,['approved']);await allowed(req,x.requestedModule,'export');x.deliveryReference=proof();x.fulfilledBy=req.user.id;x.fulfilledAt=now;doc.status='fulfilled';}
+  else fail(422,'Invalid export request action');
  }else if(m==='ticket'){
   if(action==='respond'){state(doc,['open']);x.firstResponse=proof();x.firstResponseAt=now;doc.status='responded';}
   else if(action==='resolve'){state(doc,['responded']);x.resolution=proof();doc.status='resolved';}

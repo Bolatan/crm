@@ -15,6 +15,7 @@ const rules={
  subscription:{agreement:{write:['legal'],read:['legal','admin']}},
  tenancy:{agreement:{write:['legal'],read:['legal','admin']}},
  purchase_receipt:{bank_confirmation:{write:['finance'],read:['finance','admin','compliance']}},
+ referral_commission:{commission_payout:{write:['finance'],read:['finance','admin']}},
  resale:{resale_title:{write:['legal'],read:legal},resale_settlement:{write:['finance'],read:['finance','admin','legal','compliance']},resale_transfer:{write:['legal'],read:[...legal,'buyer']}}
 };
 const rule=(m,c)=>Object.hasOwn(rules,m)&&Object.hasOwn(rules[m],c)?rules[m][c]:null;
@@ -28,6 +29,7 @@ export async function uploadFile(req,m,id,input,session){
  if(m==='client_document'&&parent.status!=='draft')fail(409,'Issued documents cannot be altered');
  if(m==='title_document'&&parent.status!=='pending')fail(409,'Verified title documents cannot be altered');
  if(m==='purchase_receipt'){await allowed(req,m,'approve');if(parent.status!=='claimed')fail(409,'Bank evidence must be attached before receipt confirmation');}
+ if(m==='referral_commission'){await allowed(req,m,'approve');if(parent.status!=='approved'||String(parent.details.approvedBy)===req.user.id)fail(409,'A separate Finance officer must attach payout evidence after approval');}
  if(m==='resale'){await allowed(req,m,'approve');if(!({resale_title:['submitted','approved','listed'],resale_settlement:['offered'],resale_transfer:['settled']}[category]||[]).includes(parent.status))fail(409,'Evidence does not match the current resale step');}
  if(r==='legal'&&m!=='resale'){await allowed(req,['client','estate','property_unit'].includes(m)?(m==='client'?'client':'title_document'):m==='subscription'||m==='tenancy'?'client_document':m,m==='client'?'approve':'create');}
  if(['client_document','title_document'].includes(m))await parent.constructor.updateOne({_id:parent._id},{$inc:{'details.fileRevision':1}},{session});

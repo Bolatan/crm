@@ -1,6 +1,9 @@
 import {Router} from 'express';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
+import {draftTemplates,renderDraft} from './templateDocuments.js';
+import {batchItems} from './completionRules.js';
+import {randomUUID} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -56,12 +59,35 @@ router.get('/meta',async(req,res)=>{
  // Strip bank picklist from accounts without permission to record payments.
  res.json({role:role(req),roles:ROLES,modules:MODULES,permissions:p,fields,actions:ACTIONS,banks:p.purchase_receipt.create?bankAccounts():[],fileCapabilities:Object.fromEntries(Object.keys(fields).map(m=>[m,fileCapabilities(role(req),m)])),privacyNotice:process.env.OIK_PRIVACY_NOTICE_URL||null});
 });
+router.get('/draft-templates/:module/:id',async(req,res)=>res.json({templates:await draftTemplates(req,req.params.module,req.params.id)}));
+router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
+ const pdf=await renderDraft(req,req.params.templateId,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);
+});
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
 router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}res.json({record:serialize(req,m,doc)});});
 router.get('/export/:module',async(req,res)=>{
  const m=req.params.module;await allowed(req,m,'export');
  const records=await rows(req,m,10000);await audit(req,'export',m,null,{after:{count:records.length}});
  res.set('Content-Disposition','attachment; filename="'+m+'.json"').json({records});
+});
+// One group submission creates distinct authoritative records in a single transaction.
+router.post('/batch/:module',async(req,res)=>{
+ const m=req.params.module,{title,details,ids}=req.body||{};
+ const inputs=batchItems(m,details,ids);
+ const groupId='GRP-'+randomUUID();
+ const records=await atomic(async session=>{
+  const created=[];
+  for(const input of inputs){
+   const index=created.length+1;
+   if(typeof title!=='string'||!title.trim()||title.length>200)fail(422,'Group title is required');
+   const doc=await create(req,m,{title:title.trim().slice(0,180)+' ('+index+'/'+inputs.length+')',details:input},session);
+   doc.details.groupId=groupId;doc.details.groupSize=inputs.length;doc.markModified('details');await doc.save({session});
+   created.push(serialize(req,m,doc));
+  }
+  await audit(req,'group_created',m,groupId,{after:{recordIds:created.map(doc=>doc.id),count:created.length}},session);
+  return created;
+ });
+ res.status(201).json({groupId,records});
 });
 router.post('/records/:module',async(req,res)=>{
  const m=req.params.module;
@@ -88,10 +114,11 @@ router.patch('/records/:module/:id',async(req,res)=>{
     estate:['class','lifecycle','location','lga','state','grossArea','netArea','priceBasis','titleRoute','launchDate','layoutReference','accessRoad'],
     block:['unitCount','sizeBand'],property_unit:['areaSqm','premiumFlags','bedrooms','condition','annualRentMinor','serviceChargeMinor','furnishing','handoverDate'],
     client:['address','diaspora','consentBasis','consentDate','consentEvidence'],company:['sector'],opportunity:['probability','closeDate'],
-    referral:['contact','agreementReference','commissionBasis'],inspection:['scheduledAt','inspectionType'],ticket:['description'],maintenance:['assignee','costMinor','issue'],privacy_request:['owner','dueAt'],
+    referral:['contact','agreementReference','commissionBasis','commissionRateBps'],inspection:['scheduledAt','inspectionType'],ticket:['description'],maintenance:['assignee','costMinor','issue'],privacy_request:['owner','dueAt'],
    }[m];
    if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'One or more fields are controlled by workflow');
    const d=await validateFields(req,m,input,session,true);
+   if(m==='referral'&&d.commissionRateBps!==undefined){hardRole(req,'admin','sales_head');if(!Number.isInteger(d.commissionRateBps)||d.commissionRateBps<1||d.commissionRateBps>10000)fail(422,'Commission rate must be 1–10000 basis points');}
    if(m==='block'&&d.unitCount!==undefined){await touchEstate(doc.details.estateId,session);if(!Number.isSafeInteger(d.unitCount)||d.unitCount<1)fail(422,'Registered unit count must be positive');const recorded=await EnterpriseRecord.countDocuments({kind:'property_unit',deletedAt:null,'details.blockId':id}).session(session);if(d.unitCount<recorded)fail(409,'Cannot reduce registered count below existing inventory');}
    if(m==='property_unit'&&doc.status!=='available')fail(409,'Non-available units are locked');
    if(m==='property_unit'&&doc.details.estateId)await touchEstate(doc.details.estateId,session);
@@ -116,6 +143,7 @@ router.post('/records/:module/:id/archive',async(req,res)=>{
  if(!['lead','referral','opportunity','ticket','privacy_request'].includes(m))fail(403,'This record is retained as part of the authoritative history');
  await atomic(async session=>{
   const doc=await load(req,m,id,session,'delete');
+  if(m==='referral'&&await EnterpriseRecord.exists({kind:'referral_commission','details.referralId':id}).session(session))fail(409,'Referral partner is linked to retained commission records');
   if(m==='lead'&&await EnterpriseRecord.exists({deletedAt:null,$or:[{'details.leadId':id},{linkedLead:id}]}).session(session))fail(409,'Lead is linked to retained records');
   doc.deletedAt=new Date();if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'archive',m,id,{before:{status:doc.status},after:{deletedAt:doc.deletedAt}},session);
  });res.json({ok:true});

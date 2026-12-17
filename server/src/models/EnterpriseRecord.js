@@ -16,7 +16,7 @@ export const ENTERPRISE_KINDS = [
   'rental',
   'block', 'due_diligence', 'title_document', 'client', 'company', 'oik_opportunity', 'referral', 'inspection',
   'subscription', 'payment_plan', 'purchase_receipt', 'allocation', 'client_document', 'resale', 'tenancy',
-  'maintenance', 'ticket', 'marketing_item', 'privacy_request',
+  'maintenance', 'ticket', 'marketing_item', 'privacy_request', 'referral_commission', 'export_request', 'document_template',
 ];
 
 const schema = new mongoose.Schema({
@@ -57,6 +57,9 @@ schema.index({'details.estateId':1,'details.unitNumber':1},{unique:true,partialF
 
 schema.index({'details.bankAccountId':1,'details.bankReference':1},{unique:true,partialFilterExpression:{kind:'purchase_receipt','details.bankAccountId':{$type:'string'},'details.bankReference':{$type:'string'}}});
 schema.index({'details.leadId':1},{unique:true,partialFilterExpression:{kind:'client','details.leadId':{$type:'string'}}});
+schema.index({'details.receiptId':1},{unique:true,partialFilterExpression:{kind:'referral_commission','details.receiptId':{$type:'string'}}});
+schema.index({'details.deskTicketId':1},{unique:true,partialFilterExpression:{kind:'ticket','details.deskTicketId':{$type:'string'}}});
+schema.index({title:1,'details.templateKind':1,'details.version':1},{unique:true,partialFilterExpression:{kind:'document_template','details.version':{$type:'string'}}});
 schema.set('toJSON', {
   transform: (_doc, ret) => {
     ret.id = String(ret._id);

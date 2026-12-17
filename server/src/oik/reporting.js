@@ -7,6 +7,7 @@ export const REPORT_SOURCES={
  allocation:{date:'details.allocatedAt',group:'details.estateId',label:'Allocations issued',status:['issued']},
  ticket:{date:'createdAt',group:'details.priority',label:'Complaints received'},
  opportunity:{date:'createdAt',group:'details.estateId',label:'Opportunities opened'},
+ referral_commission:{date:'createdAt',group:'details.referralId',label:'Referral commission claims',amount:true},
  resale:{date:'createdAt',group:'details.estateId',label:'Resale / buy-back cases'},
  tenancy:{date:'createdAt',group:'status',label:'Tenancies opened'},
 };
