@@ -175,7 +175,7 @@ router.get('/publish-scheduled', requireCronSecret, async (_req, res) => {
   const due = await MarketingPost.find({ $or: [{ status: 'scheduled', scheduledAt: { $lte: now } }, { status: 'failed', attempts: { $lt: 4 }, nextRetryAt: { $lte: now } }] }).sort({ scheduledAt: 1, updatedAt: 1 }).limit(20);
   const results = [];
   for (const candidate of due) {
-    const locked = await MarketingPost.findOneAndUpdate({ _id: candidate._id, status: candidate.status }, { $set: { status: 'publishing' } }, { new: true });
+    const locked = await MarketingPost.findOneAndUpdate({ _id: candidate._id, status: candidate.status, updatedAt: candidate.updatedAt }, { $set: { status: 'publishing' } }, { new: true });
     if (!locked) continue;
     try { results.push({ id: String(locked._id), outcomes: await publishMarketingPost(locked) }); }
     catch (error) { locked.status = 'failed'; locked.lastError = error.message; await locked.save(); results.push({ id: String(locked._id), error: error.message }); }

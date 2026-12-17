@@ -37,7 +37,7 @@ if (process.env.ENABLE_BACKGROUND_JOBS === 'true') {
       const nowForPosts = new Date();
       const duePosts = await MarketingPost.find({ $or: [{ status: 'scheduled', scheduledAt: { $lte: nowForPosts } }, { status: 'failed', attempts: { $lt: 4 }, nextRetryAt: { $lte: nowForPosts } }] }).sort({ scheduledAt: 1, updatedAt: 1 }).limit(20);
       for (const post of duePosts) {
-        const locked = await MarketingPost.findOneAndUpdate({ _id: post._id, status: post.status }, { $set: { status: 'publishing' } }, { new: true });
+        const locked = await MarketingPost.findOneAndUpdate({ _id: post._id, status: post.status, updatedAt: post.updatedAt }, { $set: { status: 'publishing' } }, { new: true });
         if (locked) await publishMarketingPost(locked).catch((err) => { console.error('Scheduled marketing post failed:', err?.message ?? err); });
       }
     } catch (err) {

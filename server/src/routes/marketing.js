@@ -6,11 +6,19 @@ import MarketingPost from '../models/MarketingPost.js';
 import Lead from '../models/Lead.js';
 import { decryptSecret } from '../services/crypto.js';
 import { requireRole } from '../middleware/session.js';
+import { facebookPageChoices,resolveFacebookPage,publishFacebookPost } from '../services/facebookPublishing.js';
 import { sendLinkedInConversion } from '../services/linkedinConversions.js';
 
 const router = Router();
 router.use(async (_req, _res, next) => { try { await connectDB(); next(); } catch (e) { next(e); } });
 const providers = ['facebook', 'instagram', 'linkedin', 'tiktok', 'whatsapp'];
+const metaConnectors=()=>Connector.find({provider:'meta',status:{$in:['connected','expiring']}}).sort({updatedAt:-1,_id:-1}).select('provider status name accountName pages').lean();
+async function facebookDestination(targets){
+ const page=resolveFacebookPage(await metaConnectors(),targets?.facebook);
+ let token;try{token=decryptSecret(page.pageAccessToken);}catch{throw new Error('Facebook Page token could not be decrypted. Reconnect Meta in Connectors.');}
+ if(!token)throw new Error('Selected Facebook Page has no usable Page access token.');
+ return {page,token};
+}
 const inputSchema = z.object({
   content: z.string().trim().min(1).max(3000),
   mediaUrl: z.string().url().optional().nullable(),
@@ -21,12 +29,12 @@ const inputSchema = z.object({
   whatsapp: z.object({ recipients: z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).optional(), templateName: z.string().optional(), language: z.string().optional() }).optional(),
 });
 router.get('/status', async (_req, res) => {
-  const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').lean();
+  const connectors = await Connector.find({ provider: { $in: [...providers, 'meta'] }, status: { $in: ['connected', 'expiring'] } }).select('provider name accountName status config pages').sort({updatedAt:-1,_id:-1}).lean();
   const byProvider = {};
   for (const provider of providers) byProvider[provider] = connectors.filter(c => provider === 'facebook' || provider === 'instagram' || provider === 'whatsapp' ? c.provider === 'meta' : c.provider === provider).map(c => ({ id: String(c._id), name: c.accountName || c.name, status: c.status, targets: (c.pages || []).map(p => ({ id: p.pageId, name: p.pageName, instagramAccountId: p.instagramAccountId })) }));
   byProvider.tiktok = process.env.TIKTOK_CONTENT_ACCESS_TOKEN ? [{ id: 'environment', name: 'TikTok Content Posting API', status: 'connected', targets: [] }] : [];
   const linkedin = connectors.find(c => c.provider === 'linkedin');
-  res.json({ providers: byProvider, linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
+  res.json({ providers: byProvider, facebookPages: facebookPageChoices(connectors), linkedinCapi: { configured: Boolean(linkedin?.config?.marketing?.conversionRules && Object.values(linkedin.config.marketing.conversionRules).some(Boolean)), conversionRules: linkedin?.config?.marketing?.conversionRules || {}, authorUrn: linkedin?.config?.marketing?.authorUrn || '' } });
 });
 router.put('/linkedin-capi', requireRole('admin', 'manager'), async (req, res) => {
   const p = z.object({ lead: z.string().trim().optional(), qualified: z.string().trim().optional(), converted: z.string().trim().optional(), authorUrn: z.string().trim().optional() }).safeParse(req.body);
@@ -57,6 +65,7 @@ router.post('/posts', async (req, res) => {
   const p = inputSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'Invalid post', details: p.error.issues });
   const d = p.data;
+  if(d.platforms.includes('facebook')){try{await facebookDestination(d.targets);}catch(e){return res.status(422).json({error:e.message});}}
   if (d.platforms.some(x => ['instagram','tiktok'].includes(x)) && !d.mediaUrl) return res.status(422).json({ error: 'Instagram and TikTok posts require a public media URL.' });
   if (d.platforms.includes('tiktok') && d.mediaType !== 'video') return res.status(422).json({ error: 'TikTok Direct Post requires video media.' });
   if (d.platforms.includes('tiktok') && d.content.length > 2200) return res.status(422).json({ error: 'TikTok captions must be 2,200 characters or fewer.' });
@@ -77,9 +86,16 @@ router.patch('/posts/:id', async (req, res) => {
   if (!['draft','scheduled','failed'].includes(post.status)) return res.status(409).json({ error: 'Only draft, scheduled or failed posts can be edited.' });
   const p = inputSchema.partial().safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'Invalid post update', details: p.error.issues });
-  Object.assign(post, p.data);
-  if (p.data.scheduledAt !== undefined) { post.scheduledAt = p.data.scheduledAt ? new Date(p.data.scheduledAt) : null; post.status = post.scheduledAt && post.scheduledAt > new Date() ? 'scheduled' : 'draft'; }
-  post.updatedBy = req.user.id; await post.save(); res.json({ post });
+  const updates={...p.data};
+  if(p.data.targets)updates.targets={...(post.targets||{}),...p.data.targets};
+  if((p.data.platforms||post.platforms).includes('facebook')){
+    try{await facebookDestination(updates.targets||post.targets);}catch(e){return res.status(422).json({error:e.message});}
+  }
+  if(p.data.scheduledAt!==undefined){updates.scheduledAt=p.data.scheduledAt?new Date(p.data.scheduledAt):null;updates.status=updates.scheduledAt&&updates.scheduledAt>new Date()?'scheduled':'draft';}
+  // A scheduled/automatic/manual publish may have claimed the post while validation ran.
+  const updated=await MarketingPost.findOneAndUpdate({_id:post._id,status:post.status,updatedAt:post.updatedAt},{$set:{...updates,updatedBy:req.user.id}},{new:true,runValidators:true});
+  if(!updated)return res.status(409).json({error:'Post changed or publishing started. Refresh the queue.'});
+  res.json({post:updated});
 });
 router.delete('/posts/:id', async (req, res) => {
   const post = await MarketingPost.findById(req.params.id);
@@ -88,7 +104,11 @@ router.delete('/posts/:id', async (req, res) => {
   post.status = 'cancelled'; await post.save(); res.json({ ok: true });
 });
 
-async function publishToPlatform(post, platform) {
+async function publishToPlatform(post, platform, facebook) {
+  if(platform==='facebook'){
+    const {page,token}=facebook||await facebookDestination(post.targets);
+    return publishFacebookPost(post,page,token,process.env.META_GRAPH_API_VERSION||'v27.0');
+  }
   const connector = await Connector.findOne({ provider: ['facebook','instagram','whatsapp'].includes(platform) ? 'meta' : platform, status: { $in: ['connected','expiring'] } }).sort({ updatedAt: -1 });
   if (!connector && !(platform === 'tiktok' && process.env.TIKTOK_CONTENT_ACCESS_TOKEN)) throw new Error(`${platform} is not connected in Connectors.`);
   const token = platform === 'tiktok'
@@ -97,17 +117,6 @@ async function publishToPlatform(post, platform) {
       ? (process.env.WHATSAPP_ACCESS_TOKEN || decryptSecret(connector?.accessToken))
       : decryptSecret(connector?.accessToken);
   const graphVersion = process.env.META_GRAPH_API_VERSION || 'v27.0';
-  if (platform === 'facebook') {
-    const pageId = post.targets?.facebook || connector.pages?.find(p => p.enabled)?.pageId;
-    const page = connector.pages?.find(p => p.pageId === pageId);
-    const pageToken = decryptSecret(page?.pageAccessToken) || token;
-    if (!pageId || !pageToken) throw new Error('Select a Facebook Page with a Page access token.');
-    const body = new URLSearchParams({ message: post.content, access_token: pageToken });
-    if (post.mediaUrl && post.mediaType === 'image') { body.set('url', post.mediaUrl); const r = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/photos`, { method:'POST', body }); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook photo publishing failed'); return { id:j.id || j.post_id }; }
-    if (post.mediaUrl && post.mediaType === 'video') { const videoBody = new URLSearchParams({ file_url: post.mediaUrl, description: post.content, access_token: pageToken }); const r = await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/videos`, { method:'POST', body:videoBody }); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook video publishing failed'); return { id:j.id }; }
-    if (post.mediaUrl) body.set('link', post.mediaUrl);
-    const r=await fetch(`https://graph.facebook.com/${graphVersion}/${pageId}/feed`,{method:'POST',body}); const j=await r.json(); if(!r.ok) throw new Error(j.error?.message || 'Facebook publishing failed'); return { id:j.id };
-  }
   if (platform === 'instagram') {
     const pageId = post.targets?.instagram || connector.pages?.find(p => p.instagramAccountId)?.instagramAccountId;
     const page = connector.pages?.find(p => p.instagramAccountId === pageId);
@@ -145,9 +154,15 @@ async function publishToPlatform(post, platform) {
 }
 
 export async function publishMarketingPost(post) {
-  const outcomes=[];
+  const outcomes=[];let facebook,preflightError;
+  // If a previously scheduled post lacks its explicit Page, do not publish any
+  // channel until the destination can be reviewed. This keeps it editable.
+  if(post.platforms.includes('facebook')){
+    try{facebook=await facebookDestination(post.targets);}catch(e){preflightError=e.message;}
+  }
   for (const platform of post.platforms) {
-    try { outcomes.push({ platform, status:'published', ...(await publishToPlatform(post,platform)) }); }
+    if(preflightError){outcomes.push({platform,status:'failed',error:platform==='facebook'?preflightError:'Not attempted: select a valid Facebook Page first.'});continue;}
+    try { outcomes.push({ platform, status:'published', ...(await publishToPlatform(post,platform,facebook)) }); }
     catch (e) { outcomes.push({ platform, status:'failed', error:e.message }); }
   }
   post.results=outcomes;
@@ -156,7 +171,7 @@ export async function publishMarketingPost(post) {
   post.publishedAt=successes?new Date():null;
   post.attempts=(post.attempts||0)+1;
   post.lastError=outcomes.filter(x=>x.status==='failed').map(x=>`${x.platform}: ${x.error}`).join('; ')||null;
-  post.nextRetryAt=post.status==='failed'&&post.attempts<4?new Date(Date.now()+Math.min(60,5*2**(post.attempts-1))*60_000):null;
+  post.nextRetryAt=!preflightError&&post.status==='failed'&&post.attempts<4?new Date(Date.now()+Math.min(60,5*2**(post.attempts-1))*60_000):null;
   await post.save();
   return outcomes;
 }
@@ -164,8 +179,10 @@ router.post('/posts/:id/publish', async (req,res) => {
   const post=await MarketingPost.findById(req.params.id);
   if(!post)return res.status(404).json({error:'Post not found'});
   if(!['draft','failed','scheduled'].includes(post.status))return res.status(409).json({error:'Post cannot be published in its current state.'});
-  post.status='publishing'; await post.save();
-  const results=await publishMarketingPost(post);
-  res.json({post,results});
+  if(post.platforms.includes('facebook')){try{await facebookDestination(post.targets);}catch(e){return res.status(422).json({error:e.message});}}
+  const locked=await MarketingPost.findOneAndUpdate({_id:post._id,status:post.status,updatedAt:post.updatedAt},{$set:{status:'publishing'}},{new:true});
+  if(!locked)return res.status(409).json({error:'Post changed or publishing started. Refresh the queue.'});
+  const results=await publishMarketingPost(locked);
+  res.json({post:locked,results});
 });
 export default router;
