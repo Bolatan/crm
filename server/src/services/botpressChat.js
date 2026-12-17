@@ -5,6 +5,8 @@ import { DomainError } from './domainError.js';
 import { hash, visitorId, messageText,bridgeAuthorized,chatProvider,historyParams,nativeSyncEnabled } from './botpressChatUtils.js';
 import { discoverRuntimePage,testRuntimeSource,validIntegration,runtimeError } from './botpressRuntimeDiagnostics.js';
 import { edgeReplyMode,isEdgeThread,assertEdgeThread,replyPermission,prepareEdgeReply,verifyAcceptedMessage,verifyOrLookup,replyDiagnostic,validProviderMessageId,matchingReplyCandidates,rejectedReply,edgeConversation,deskTicketId } from './botpressEdgeReply.js';
+import { deskConfigured,deskReplyMode,getDeskTicket,inspectDesk,prepareDeskSend,invokeDeskSend } from './botpressDesk.js';
+export { deskConfigured,deskReplyMode,inspectDesk } from './botpressDesk.js';
 export { edgeReplyMode,isEdgeThread } from './botpressEdgeReply.js';
 export { bridgeAuthorized } from './botpressChatUtils.js';
 
@@ -36,9 +38,9 @@ export async function record(thread,externalId,sender,payload,sentAt,extra={}){
   await ChatMessage.updateOne({threadId:thread._id,externalId},{$setOnInsert:{threadId:thread._id,externalId,sender,text,payload,sentAt:date,...extra}},{upsert:true});
   if(!extra.hidden)await ChatThread.updateOne({_id:thread._id,$or:[{lastMessageAt:{$lte:date}},{lastMessageAt:{$exists:false}}]},{$set:{lastMessageAt:date,lastMessage:text}});
 }
-export async function withLease(id,fn){
+export async function withLease(id,fn,leaseMs=45000){
   const lease=randomUUID(), now=new Date();
-  const thread=await ChatThread.findOneAndUpdate({_id:id,$or:[{leaseUntil:{$lt:now}},{leaseUntil:null}]},{$set:{lease,leaseUntil:new Date(+now+45000)}},{new:true});
+  const thread=await ChatThread.findOneAndUpdate({_id:id,$or:[{leaseUntil:{$lt:now}},{leaseUntil:null}]},{$set:{lease,leaseUntil:new Date(+now+leaseMs)}},{new:true});
   if(!thread)fail(409,'Conversation busy; try again');
   try{return await fn(thread);}
   finally{await ChatThread.updateOne({_id:id,lease},{$unset:{lease:1,leaseUntil:1}});}
@@ -213,8 +215,9 @@ export async function edgeHandoffInfo(thread){
 export async function claimEdgeThread(threadId,actor,role,release=false){
   return withLease(threadId,async thread=>{
     assertEdgeThread(thread);
-    if(edgeReplyMode()==='disabled')fail(503,'Native edge replies are disabled');
-    if(edgeReplyMode()==='test'&&!['admin','manager'].includes(role))fail(403,'Test mode requires administrator access');
+    const mode=[deskReplyMode(),edgeReplyMode()].includes('live')?'live':[deskReplyMode(),edgeReplyMode()].includes('test')?'test':'disabled';
+    if(mode==='disabled')fail(503,'Native replies are disabled');
+    if(mode==='test'&&!['admin','manager'].includes(role))fail(403,'Test mode requires administrator access');
     if(thread.assignedTo&&thread.assignedTo!==actor&&(!release||!['admin','manager'].includes(role)))fail(409,'Another agent owns this conversation');
     await ChatThread.updateOne({_id:thread._id},{$set:{assignedTo:release?null:actor}});
   });
@@ -295,4 +298,43 @@ export async function checkEdgeReply(threadId,messageId){
   if(!Array.isArray(data?.messages))fail(502,'Unexpected Runtime API message response');
   const count=matchingReplyCandidates(data.messages,body,entry.sentAt);
   return {status:'unknown',message:count?count+' matching outgoing candidate(s) in the send window. No original provider ID was saved, so this is not proof of delivery. Check the widget.':('No exact outgoing candidate found on the returned page. '+(data.meta?.nextToken?'More pages may exist. ':'')+'This does not prove failure; check the widget before considering a new reply.')};
+}
+
+export async function deskTicketForThread(thread){
+  assertEdgeThread(thread);
+  const conversation=await edgeConversation(runtime,thread);
+  const ticketId=deskTicketId(conversation);
+  if(!ticketId)fail(409,'No Desk ticket ID exposed. Escalate this conversation in Viber and verify it in Desk first.');
+  return getDeskTicket(ticketId);
+}
+export async function sendDeskReply(threadId,actor,role,id,text,confirmed){
+  replyPermission(deskReplyMode(),role,confirmed);
+  return withLease(threadId,async thread=>{
+    assertEdgeThread(thread);
+    if(thread.assignedTo!==actor)fail(403,'Claim this transcript in CRM before sending');
+    const existing=await ChatMessage.findOne({threadId:thread._id,clientRequestId:id});
+    if(existing){
+      if(existing.actorId!==actor||existing.text!==text||existing.sender!=='agent'||!existing.externalId.startsWith('desk-agent:'))fail(409,'Message request ID already used');
+      return {status:existing.status,duplicate:true,message:'Existing Desk request; not sent again'};
+    }
+    // Resolve the provider ticket from the exact Runtime conversation, not from arbitrary UI input.
+    const conversation=await edgeConversation(runtime,thread);
+    const ticketId=deskTicketId(conversation);
+    if(!ticketId)fail(409,'No verified Desk ticket ID. Escalate this conversation first.');
+    const prepared=await prepareDeskSend(ticketId,text);
+    let entry,result;
+    try{
+      entry=await ChatMessage.create({threadId:thread._id,externalId:'desk-agent:'+id,clientRequestId:id,sender:'agent',actorId:actor,text,payload:{type:'text',text},sentAt:new Date(),status:'pending'});
+      result=await invokeDeskSend(prepared);
+      await ChatMessage.updateOne({_id:entry._id},{$set:{status:result.status,deliveryDiagnostic:result.message}});
+      if(result.status==='accepted')await ChatThread.updateOne({_id:thread._id},{$set:{lastMessageAt:new Date(),lastMessage:text}});
+      return result;
+    }catch(error){
+      if(entry)await ChatMessage.updateOne({_id:entry._id},{$set:{status:'unknown',deliveryDiagnostic:'Desk request outcome uncertain; inspect the Desk ticket before retrying'}});
+      throw error;
+    }finally{
+      // If local persistence failed before invocation, still terminate the session.
+      if(!result)await prepared.client.close();
+    }
+  },90000);
 }
