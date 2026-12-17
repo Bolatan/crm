@@ -1,0 +1,7 @@
+# Approving and publishing social posts
+
+A Compliance Officer with Marketing Approvals approval access can review submitted requests directly from Social Media Publishing. Enter evidence and, for general content, confirm the non-property classification; then select Approve. Reject requires a reason. Self-approval and role restrictions remain unchanged.
+
+After approval an authorized sales officer with edit access sees Post now and Schedule. Post now immediately claims the approved request and sends it to the selected provider, replacing any previous schedule; check the returned provider status. Schedule selects a new future date/time after approval, overriding any suggestion from the draft. Scheduled posts can also be rescheduled, published now, or cancelled. A scheduled post is processed by the existing daily controlled job (up to five per run), so the date/time is the earliest dispatch, not a promise of exact delivery.
+
+The System Administrator sees their signed-in role and can manage staff roles in the OiK administration workspace. They cannot bypass compliance or sales department controls. Existing category, estate and unit, consent, destination, channel, MFA and authorization checks remain in force. Scheduling changes are audited; overlapping worker/manual attempts cannot re-dispatch a claimed post, and a stale worker cannot block a newer schedule. Uncertain deliveries must be checked at the provider before new submissions.
