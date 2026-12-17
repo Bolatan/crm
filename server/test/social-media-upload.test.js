@@ -1,51 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {mediaTypes,mediaError,cloudinaryConfig,uploadSignature,verifiedAsset,lookupAsset,MEDIA_LIMITS} from '../src/oik/socialMediaUpload.js';
-const config={cloud:'example',key:'key',secret:'testsecret'};
-const signed=uploadSignature(config,'staff','facebook','image',1700000000000,'fixed-id');
-const asset={asset_id:'a'.repeat(32),resource_type:'image',type:'upload',public_id:signed.params.public_id,version:1700000000,format:'jpg',width:100,height:100,bytes:500};
-asset.secure_url='https://res.cloudinary.com/example/image/upload/v'+asset.version+'/'+asset.public_id+'.jpg';
-const expected={assetId:asset.asset_id,type:'image',version:asset.version,url:asset.secure_url,platform:'facebook'};
-test('platform-specific optional media and URL rules',()=>{
+import {MEDIA_CHUNK_BYTES,MEDIA_LIMITS,mediaTypes,mediaError,validUpload,chunkLength,decodeMediaChunk,matchesMediaMagic,mediaRange,chunkSlices,mediaPreviewPath,publicMediaUrl,publicAssetMatches} from '../src/oik/socialMediaUpload.js';
+const id='3c94cb09-28f9-42fc-84f4-79bfb1523ab1',token='a'.repeat(64);
+test('optional media is destination-specific and new attachments require a MongoDB upload ID, not a URL',()=>{
  assert.deepEqual(mediaTypes('facebook'),['none','image','video']);
- assert.equal(mediaError('facebook','none',undefined),null);
- assert.equal(mediaError('facebook','image','https://example.com/photo.jpg'),null);
- assert.ok(mediaError('facebook','video',undefined));
- assert.ok(mediaError('instagram','none',undefined));
- assert.ok(mediaError('tiktok','image','https://example.com/photo.jpg'));
- assert.ok(mediaError('tiktok','video','https://example.com/v.mp4','a'.repeat(2201)));
- assert.ok(mediaError('linkedin','image','https://example.com/photo.jpg'));
- assert.ok(mediaError('whatsapp','none','https://example.com/photo.jpg'));
- assert.ok(mediaError('facebook','image','https://user:password@example.com/a.jpg'));
+ assert.equal(mediaError('facebook','none',undefined,undefined),null);
+ assert.equal(mediaError('facebook','none','https://example.com',undefined),null);
+ assert.equal(mediaError('facebook','image',undefined,id),null);
+ assert.ok(mediaError('facebook','image','https://example.com/image.jpg',id));
+ assert.ok(mediaError('facebook','image',undefined,undefined));
+ assert.ok(mediaError('facebook','none',undefined,id));
+ assert.ok(mediaError('instagram','none',undefined,undefined));
+ assert.ok(mediaError('tiktok','image',undefined,id));
+ assert.ok(mediaError('tiktok','video',undefined,id,'a'.repeat(2201)));
+ assert.ok(mediaError('whatsapp','video',undefined,id));
+ assert.ok(mediaError('linkedin','image',undefined,id));
 });
-test('signature signs only server-selected upload parameters, not secret or unrelated parameters',()=>{
- const input=Object.keys(signed.params).sort().map(k=>k+'='+signed.params[k]).join('&');
- assert.equal(signed.signature,createHash('sha256').update(input+config.secret).digest('hex'));
- assert.equal(signed.params.overwrite,'false');
- assert.equal(signed.params.allowed_formats,'jpg,jpeg,png');
- assert.equal(uploadSignature(config,'staff','instagram','image').params.allowed_formats,'jpg,jpeg');
- assert.equal(uploadSignature(config,'staff','tiktok','video').params.allowed_formats,'mp4');
- assert.equal(JSON.stringify(signed).includes(config.secret),false);
- assert.throws(()=>uploadSignature(config,'staff','linkedin','video'));
- assert.equal(cloudinaryConfig({CLOUDINARY_CLOUD_NAME:'example'}),null);
+test('mime and total size policy preserves existing destinations',()=>{
+ assert.equal(validUpload('facebook','image','image/png',MEDIA_LIMITS.image),true);
+ assert.equal(validUpload('instagram','image','image/png',100),false);
+ assert.equal(validUpload('instagram','image','image/jpeg',100),true);
+ assert.equal(validUpload('tiktok','video','video/mp4',MEDIA_LIMITS.video),true);
+ assert.equal(validUpload('tiktok','video','video/mp4',MEDIA_LIMITS.video+1),false);
+ assert.equal(validUpload('facebook','image','image/svg+xml',100),false);
 });
-test('verified assets match owner, provider type, format, version, URL and maximum size',()=>{
- assert.equal(verifiedAsset(config,asset,expected,'staff').url,asset.secure_url);
- assert.equal(verifiedAsset(config,asset,expected,'other'),null);
- assert.equal(verifiedAsset(config,{...asset,version:1700000001},expected,'staff'),null);
- assert.equal(verifiedAsset(config,{...asset,bytes:MEDIA_LIMITS.image+1},expected,'staff'),null);
- assert.equal(verifiedAsset(config,{...asset,resource_type:'raw'},expected,'staff'),null);
- assert.equal(verifiedAsset(config,{...asset,secure_url:'https://evil.example/a.jpg'},expected,'staff'),null);
- assert.equal(verifiedAsset(config,{...asset,format:'png'},{...expected,platform:'instagram'},'staff'),null);
+test('chunk lengths, canonical base64 and server-side magic validation',()=>{
+ assert.equal(chunkLength(MEDIA_CHUNK_BYTES+3,0),MEDIA_CHUNK_BYTES);
+ assert.equal(chunkLength(MEDIA_CHUNK_BYTES+3,1),3);
+ assert.equal(chunkLength(MEDIA_CHUNK_BYTES+3,2),0);
+ assert.deepEqual(decodeMediaChunk('AQID',3),Buffer.from([1,2,3]));
+ assert.equal(decodeMediaChunk('AQID',2),null);
+ assert.equal(decodeMediaChunk('AQI!',2),null);
+ const full=Buffer.alloc(MEDIA_CHUNK_BYTES,55);
+ assert.equal(decodeMediaChunk(full.toString('base64'),full.length).length,full.length);
+ assert.ok(full.toString('base64').length<4*1024*1024);
+ assert.ok(matchesMediaMagic('image/jpeg',Buffer.from([255,216,255])));
+ assert.ok(matchesMediaMagic('image/png',Buffer.from([137,80,78,71,13,10,26,10])));
+ assert.ok(matchesMediaMagic('video/mp4',Buffer.from('000000186674797069736f6d','hex')));
+ assert.equal(matchesMediaMagic('video/mp4',Buffer.from('not a video')),false);
 });
-test('asset lookup uses fixed Cloudinary endpoint; no caller-provided network URL',async()=>{
- let count=0;
- const result=await lookupAsset(config,expected,'staff',async(url,opts)=>{
-  count++;assert.equal(url,'https://api.cloudinary.com/v1_1/example/resources/'+asset.asset_id);
-  assert.equal(opts.redirect,'error');assert.ok(opts.headers.Authorization.startsWith('Basic '));
-  return {ok:true,json:async()=>asset};
- });
- assert.equal(result.assetId,asset.asset_id);assert.equal(count,1);
- assert.equal(await lookupAsset(config,{...expected,assetId:'https://evil.example'},'staff',async()=>{throw Error('not called')}),null);
+test('single byte ranges and chunk slicing support full downloads, seek and suffix',()=>{
+ const size=MEDIA_CHUNK_BYTES*2+12;
+ assert.deepEqual(mediaRange(undefined,size),{start:0,end:size-1,partial:false});
+ const range=mediaRange('bytes='+(MEDIA_CHUNK_BYTES-1)+'-'+(MEDIA_CHUNK_BYTES+1),size);
+ assert.deepEqual(chunkSlices(range),[{index:0,from:MEDIA_CHUNK_BYTES-1,to:MEDIA_CHUNK_BYTES},{index:1,from:0,to:2}]);
+ assert.deepEqual(mediaRange('bytes=-5',size),{start:size-5,end:size-1,partial:true});
+ assert.deepEqual(mediaRange('bytes=0-99999999',size),{start:0,end:size-1,partial:true});
+ assert.equal(mediaRange('bytes=0-5,8-9',size),null);
+ assert.equal(mediaRange('bytes='+size+'-',size),null);
+ assert.equal(mediaRange('bytes=-0',size),null);
+});
+test('only an exact approved bound asset in a delivery state is public',()=>{
+ const asset={id,status:'bound',postId:'post',sha256:'digest',mediaType:'video',platform:'tiktok',destination:'dest'};
+ const record={id:'post',kind:'marketing_item',status:'publishing',details:{channel:'tiktok',approvalReference:'approval',reviewerId:'reviewer',socialPublication:{destination:{key:'dest'},mediaType:'video',mediaAsset:{storage:'mongodb',assetId:id,sha256:'digest'}}}};
+ assert.equal(publicAssetMatches(asset,record),true);
+ for(const status of ['submitted','approved','scheduled','cancelled','rejected','blocked'])assert.equal(publicAssetMatches(asset,{...record,status}),false);
+ assert.equal(publicAssetMatches({...asset,status:'ready'},record),false);
+ assert.equal(publicAssetMatches({...asset,sha256:'changed'},record),false);
+ assert.equal(publicAssetMatches({...asset,postId:'other'},record),false);
+ assert.equal(publicAssetMatches(asset,{...record,deletedAt:new Date()}),false);
+ assert.equal(publicAssetMatches(asset,{...record,details:{...record.details,approvalReference:null}}),false);
+ assert.equal(mediaPreviewPath(id),'/backend/v1/oik/social-publishing/media/'+id+'/preview');
+ assert.equal(publicMediaUrl('https://crm.example',token,'video/mp4'),'https://crm.example/backend/v1/oik/public/social-media/'+token+'.mp4');
+ assert.throws(()=>publicMediaUrl('https://crm.example','bad','video/mp4'));
 });

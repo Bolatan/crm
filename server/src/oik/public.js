@@ -5,7 +5,9 @@ import {connectDB} from '../db.js';
 import {normaliseEmail,normalisePhone} from '../services/normalize.js';
 import {OikConfig,audit} from './models.js';
 import {enabled} from './policy.js';
+import {publicMedia} from './socialMediaStorage.js';
 const router=Router();
+router.get('/social-media/:file',publicMedia);
 const notice=()=>{try{const url=new URL(process.env.OIK_PRIVACY_NOTICE_URL||'');return url.protocol==='https:'?url.toString():null;}catch{return null;}};
 router.get('/notice',(req,res)=>{const url=notice();res.set('Cache-Control','no-store');if(!enabled()||!url)return res.status(503).json({error:'Enquiry form is not configured'});res.json({privacyNotice:url});});
 router.post('/enquiry',async(req,res)=>{
