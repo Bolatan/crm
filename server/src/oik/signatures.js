@@ -6,7 +6,7 @@ import {storedFile,fileBytes} from './files.js';
 import {digest,signatureSeal,verifySeal,readKey} from './artifacts.js';
 import {verifySigningIdentity} from './auth.js';
 import {queueClient,queueMail} from './queue.js';
-import {DAY} from './policy.js';
+import {DAY,isSuperAdmin} from './policy.js';
 import {buildSimplePdf} from '../services/simplePdf.js';
 const text=s=>String(s??'');
 const types={subscription:['subscription_form','purchase_contract'],tenancy:['tenancy_agreement']};
@@ -75,8 +75,8 @@ export async function signingDocument(req,m,id,sigId){
 }
 export async function signAgreement(req,m,id,sigId,input,atomic){
  const {doc}=await envelope(req,m,id,sigId);
- if(!['buyer','legal'].includes(role(req)))fail(403,'Only designated signers can sign');
- if((role(req)==='buyer'&&doc.status!=='awaiting_client')||(role(req)==='legal'&&(doc.status!=='awaiting_company'||same(doc.createdBy,req.user.id))))fail(403,'This signing step is not assigned to you');
+ if(!isSuperAdmin(req)&&!['buyer','legal'].includes(role(req)))fail(403,'Only designated signers can sign');
+ if((role(req)==='buyer'&&doc.status!=='awaiting_client')||((role(req)==='legal'||isSuperAdmin(req))&&(doc.status!=='awaiting_company'||same(doc.createdBy,req.user.id))))fail(403,'This signing step is not assigned to you');
  if(input?.documentHash!==doc.fileSha256)fail(409,'Review the current document version before signing');
  const signer=await verifySigningIdentity(req,input);
  return atomic(async session=>{
@@ -89,10 +89,10 @@ export async function signAgreement(req,m,id,sigId,input,atomic){
   if(signer.role==='buyer'){
    if(current.status!=='awaiting_client'||!same(current.clientId,req.user.clientId))fail(409,'Client has already signed');
    current.clientSignature=signer;current.status='awaiting_company';
-   const officers=await User.find({active:true,role:'legal',_id:{$ne:current.createdBy}}).select('_id').session(session);for(const u of officers)await queueMail({key:'sign-company:'+current.id+':'+u.id,recipientType:'user',recipientId:u.id,kind:'signature_request',module:m,recordId:id,subject:'Agreement awaiting company signature',text:'A client has electronically signed an agreement. Sign in to review the document and countersign if authorized.',reminder:{type:'signature',signatureId:current.id,status:'awaiting_company'}},session);
+   const officers=await User.find({active:true,role:{$in:['legal','super_admin']},_id:{$ne:current.createdBy}}).select('_id').session(session);for(const u of officers)await queueMail({key:'sign-company:'+current.id+':'+u.id,recipientType:'user',recipientId:u.id,kind:'signature_request',module:m,recordId:id,subject:'Agreement awaiting company signature',text:'A client has electronically signed an agreement. Sign in to review the document and countersign if authorized.',reminder:{type:'signature',signatureId:current.id,status:'awaiting_company'}},session);
   }else{
    await allowed(req,'client_document','approve');
-   if(current.status!=='awaiting_company'||same(current.createdBy,signer.userId)||same(current.clientSignature?.userId,signer.userId))fail(403,'A different Legal officer must countersign');
+   if(current.status!=='awaiting_company'||same(current.createdBy,signer.userId)||same(current.clientSignature?.userId,signer.userId))fail(403,'A different authorized company signatory must countersign');
    current.companySignature=signer;current.completedAt=new Date();current.status='completed';current.seal=signatureSeal(sealPayload(current));
   }
   await current.save({session});

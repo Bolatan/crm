@@ -52,6 +52,7 @@ router.patch('/:id', async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: 'Provide a valid name, role, or active status' });
   const target = await User.findById(req.params.id);
   if (!target) return res.status(404).json({ error: 'User not found' });
+  if (target.role === 'super_admin') return res.status(403).json({ error: 'Super Administrators must be managed in the MFA-controlled OiK workspace' });
   const nextRole = parsed.data.role ?? target.role;
   const nextActive = parsed.data.active ?? target.active;
   if (target.role === 'admin' && target.active && (nextRole !== 'admin' || !nextActive)) {

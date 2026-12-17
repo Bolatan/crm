@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ROLES,MODULES,ceiling,effective,roleFor,accountRoleFor,isSuperAdmin,departmentAllowed} from '../src/oik/policy.js';
+import {canInviteRole,canManageUser,removesLastSuper} from '../src/oik/superAdminPolicy.js';
+test('super admin has unrestricted module permissions, retaining a distinct account identity',()=>{
+ assert.equal(ROLES.super_admin,'Super Administrator');
+ assert.equal(roleFor('super_admin'),'admin');assert.equal(accountRoleFor('super_admin'),'super_admin');
+ assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'super_admin'}}),true);
+ assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'admin'}}),false);
+ for(const m of Object.keys(MODULES)){
+  assert.deepEqual(ceiling('super_admin',m),{scope:'all',create:true,edit:true,delete:true,export:true,approve:true});
+  assert.deepEqual(effective('super_admin',m,{scope:'none'}),ceiling('super_admin',m));
+ }
+});
+test('admin can bootstrap only the first super admin; further privileged grants require super admin',()=>{
+ assert.equal(canInviteRole('admin','super_admin',0),true);
+ assert.equal(canInviteRole('admin','super_admin',1),false);
+ assert.equal(canInviteRole('admin','admin',0),false);
+ assert.equal(canInviteRole('super_admin','admin',1),true);
+ assert.equal(canInviteRole('super_admin','super_admin',1),true);
+ assert.equal(canInviteRole('finance','super_admin',0),false);
+});
+test('privileged mutation guards, self protection and bootstrap recovery',()=>{
+ const base={actor:'admin',target:'telesales',nextRole:'super_admin',self:false,superCount:1,pending:false,resetOnly:false};
+ assert.equal(canManageUser(base),false);
+ assert.equal(canManageUser({...base,actor:'super_admin'}),true);
+ assert.equal(canManageUser({...base,actor:'super_admin',self:true}),false);
+ assert.equal(canManageUser({...base,target:'super_admin',pending:true,resetOnly:true}),true);
+ assert.equal(canManageUser({...base,target:'super_admin',pending:false,resetOnly:true}),false);
+ assert.equal(canManageUser({...base,target:'super_admin',pending:true,resetOnly:true,superCount:2}),false);
+ assert.equal(removesLastSuper({role:'super_admin',active:true,nextRole:'admin',nextActive:true,activeSuperCount:1}),true);
+ assert.equal(removesLastSuper({role:'super_admin',active:true,nextRole:'super_admin',nextActive:false,activeSuperCount:1}),true);
+ assert.equal(removesLastSuper({role:'super_admin',active:true,nextRole:'admin',nextActive:true,activeSuperCount:2}),false);
+});
+
+test('super admin may perform departmental actions, but never impersonate external users',()=>{
+ const superReq={user:{role:'admin',accountRole:'super_admin'}};
+ const adminReq={user:{role:'admin',accountRole:'admin'}};
+ for(const department of ['finance','legal','compliance','sales_head','facility','telesales']){
+  assert.equal(departmentAllowed(superReq,[department]),true);
+  assert.equal(departmentAllowed(adminReq,[department]),false);
+ }
+ assert.equal(departmentAllowed(superReq,['buyer']),false);
+ assert.equal(departmentAllowed(superReq,['agent']),false);
+});

@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const { Schema } = mongoose;
-export const ROLES = ['admin', 'manager', 'rep', 'board', 'sales_head', 'telesales_supervisor', 'telesales', 'field_sales', 'finance', 'legal', 'cx', 'facility', 'compliance', 'agent', 'buyer'];
+export const ROLES = ['admin', 'super_admin', 'manager', 'rep', 'board', 'sales_head', 'telesales_supervisor', 'telesales', 'field_sales', 'finance', 'legal', 'cx', 'facility', 'compliance', 'agent', 'buyer'];
 const savedViewSchema = new Schema({
   name: { type: String, required: true, maxlength: 80 },
   filters: { type: Schema.Types.Mixed, default: {} },
@@ -23,6 +23,7 @@ const schema = new Schema({
   inviteHash: {type:String,select:false},
   inviteExpiresAt: {type:Date,select:false},
   mustSetPassword: {type:Boolean,default:false},
+  superAdminBootstrapPending: {type:Boolean,default:false},
   passwordHistory: {type:[String],select:false,default:[]},
   active: { type: Boolean, default: true },
   territories: [{ type: String, trim: true }],
