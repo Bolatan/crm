@@ -245,7 +245,7 @@ export async function sendEdgeReply(threadId,actor,role,id,text,confirmed){
     }catch(error){
       const status=rejectedReply(error)?'rejected':'unknown';
       await ChatMessage.updateOne({_id:entry._id},{$set:{status}});
-      result={status,message:status==='rejected'?'Botpress rejected the request; no automatic retry':'Delivery uncertain. Check the original widget and transcript before sending again'};
+      result={status,message:status==='rejected'?'Botpress rejected the request (HTTP '+error.extra.providerStatus+'); no automatic retry':'Delivery uncertain. Check the original widget and transcript before sending again'};
     }
     return result;
   });
