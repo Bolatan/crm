@@ -1,0 +1,16 @@
+# Images and videos in OiK Social Media Publishing
+
+Open /oik/social-publishing. Select a destination and content category, write the caption/text, choose the content type, then optionally upload a file on Facebook or provide a public HTTPS media URL. Instagram requires an image or a video; TikTok uses the existing video-only Direct Post path. LinkedIn remains text only and WhatsApp uses approved templates (not Status or free-form attachments). These limitations are shown in the form.
+
+Direct upload supports one JPEG or PNG image (8 MB, Instagram JPEG only) or one MP4 video (50 MB) per post. Files go directly to Cloudinary instead of through Vercel. Configure the following **server-only** variables in Vercel:
+- CLOUDINARY_CLOUD_NAME
+- CLOUDINARY_API_KEY
+- CLOUDINARY_API_SECRET
+
+No unsigned upload preset is needed; use a dedicated Cloudinary product environment for public marketing assets, with suitable storage limits and permissions. The application creates unique public IDs, signs fixed parameters with overwrite disabled, rate limits upload authorization to 20 requests per user per UTC day, verifies asset owner/type/format/version/size via the documented Admin API at submission and again before dispatch, and records an audit event. The browser never receives the API secret. Cloudinary-side upload quotas and default signed-preset behavior still apply. Directly uploaded files are public before approval; never upload private client or legal documents. Removed/abandoned files remain in Cloudinary until administratively cleaned up; only delete files after confirming no approval or schedule references them. Client-side size checks are convenience; the server verifies actual stored asset size before accepting a submission.
+
+The preview appears in the composer and approval queue for uploaded media. Externally hosted URLs remain supported; open them to review and ensure content is immutable and publicly accessible until dispatch. External URLs are not fingerprinted or verified by the CRM. TikTok PULL_FROM_URL requires a provider-verified domain or URL prefix; configure and verify it in TikTok before using uploaded media. Existing TikTok connector permissions, creator account rules and processing status limitations remain.
+
+Approve exact text and attachment using existing compliance controls, then Post now or Schedule. The existing daily background job handles schedules. Instagram videos create a container and show processing; after at least one minute click **Complete Instagram publication** to check readiness and publish the same container once FINISHED. Repeat the check if still processing; if expired/failed or uncertain check the provider before another submission. Scheduled Instagram video posts also require this completion step; there is no automatic frequent polling. Facebook and Instagram image publishing use existing adapters, subject to provider permissions and media specifications. No real social post was created during development.
+
+Official references: https://cloudinary.com/documentation/authentication_signatures ; https://cloudinary.com/documentation/admin_api ; https://developers.facebook.com/documentation/instagram-platform/content-publishing ; https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide.
