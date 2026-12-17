@@ -14,3 +14,13 @@ export function messageText(payload){
   if(typeof payload?.text==='string')return payload.text.slice(0,16000);
   return '['+String(payload?.type||'message').slice(0,60)+']';
 }
+
+export function chatProvider(env=process.env){
+  return env.BOTPRESS_CHAT_PROVIDER==='chat-api'?'chat-api':'viber';
+}
+export function historyParams(cursor,env=process.env){
+  return {integrationName:env.BOTPRESS_HISTORY_INTEGRATION||'webchat',sortField:'updatedAt',sortDirection:'desc',...(cursor?{nextToken:cursor}:{})};
+}
+export function nativeSyncEnabled(env=process.env){
+  return chatProvider(env)==='viber'&&env.BOTPRESS_NATIVE_SYNC_ENABLED==='true'&&Boolean(env.BOTPRESS_API_TOKEN&&env.BOTPRESS_BOT_ID);
+}
