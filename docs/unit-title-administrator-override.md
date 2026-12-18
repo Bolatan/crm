@@ -1,0 +1,7 @@
+# Unit-level administrative title unlock
+
+In OiK Property → Unit Inventory, expand a title-locked unit. System and Super Administrators with edit access may choose Unlock unit title. Enter a mandatory audit reason, an optional supporting document/reference (leave blank if absent), and acknowledge that operational unlock is not legal title verification. The unit displays Admin unlocked, followed by actual inventory status. Other units and whole-estate title clearance are unaffected.
+
+Remove admin unlock revokes the exception with a mandatory reason; if actual title checks remain incomplete the unit is title locked again. Existing financial, legal signature/document issuance, bank confirmation, stock, maintenance and allocation gates still apply. Unit-specific title checks use the exception, including unit-linked marketing subject to approval. Whole-estate marketing needs legal estate clearance. The original estate checks and title documents are not modified. Both actions write immutable audit records. No new environment variables.
+
+Production smoke tests: ensure non-admin cannot unlock; unlock without reference and with reference; confirm unit-only effect and badge; verify ordinary workflow gates remain; revoke and verify next title-gated operation is blocked if checks are incomplete; ensure audit history and legally cleared estate status are unchanged. Use a real replica set transaction test for concurrent relock/reserve. Do not make false claims of legal title in marketing or transaction documents.

@@ -1,4 +1,5 @@
 import {nextBlockCode} from './blockCodes.js';
+import {unitTitleStatus} from './unitTitleOverrideRules.js';
 import {validateTemplate} from './templateRules.js';
 import User from '../models/User.js';
 import {getDeskTicket,validTicketId} from '../services/botpressDesk.js';
@@ -57,8 +58,14 @@ export async function checkEstate(estateId,session=null,lock=false){
  const checks=await EnterpriseRecord.find({kind:'due_diligence',deletedAt:null,'details.estateId':estateId}).sort({createdAt:-1,_id:-1}).session(session).lean();
  return estateClear(checks);
 }
+export async function checkUnitTitle(unit,session=null,lock=false){
+ if(!unit.details?.estateId)return {legalTitleClear:false,titleOverrideActive:false,titleLocked:true};
+ // Use the same estate transaction lock as approvals, receipts and reservations.
+ const legalTitleClear=await checkEstate(unit.details.estateId,session,lock);
+ return unitTitleStatus(unit,legalTitleClear);
+}
 export async function requireClear(unit,session){
- if(!unit.details.estateId||!await checkEstate(unit.details.estateId,session,true))fail(409,'Estate locked: all six title checks must be CLEAR or N/A with evidence');
+ if((await checkUnitTitle(unit,session,true)).titleLocked)fail(409,'Unit title locked: complete estate due diligence or obtain an audited administrator unlock for this unit');
 }
 async function noMaintenance(unit,session){
  if(await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':unit.id,'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}).session(session))fail(409,'High-priority maintenance is open');
@@ -67,8 +74,8 @@ export async function checkMarketingProperty(details,session){
  const scope=marketingScope(details.socialPublication?.category,details.estateId,details.unitId);
  if(scope.error)fail(422,scope.error);
  if(!scope.requiresEstate)return scope;
- if(!await checkEstate(details.estateId,session,true))fail(409,'Estate is locked by title due diligence');
- if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await noMaintenance(unit,session);}
+ if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');await requireClear(unit,session);await noMaintenance(unit,session);}
+ else if(!await checkEstate(details.estateId,session,true))fail(409,'Estate is locked by title due diligence; select an eligible unit for a unit-specific advertisement');
  return scope;
 }
 async function setUnit(unit,status,session,extra={}){
@@ -359,7 +366,7 @@ export async function transition(req,m,id,action,input,session){
    }else x.reviewNote=proof();
    x.reviewerId=req.user.id;doc.status=action==='approve'?'approved':'rejected';
   }
-  else if(action==='publish'){if(x.socialPublication)fail(409,'Use Social Media Publishing to submit this approved post');hardRole(req,'sales_head','telesales','telesales_supervisor','field_sales');state(doc,['approved']);if(!x.approvalReference||!x.reviewerId)fail(409,'Compliance approval required');if(!await checkEstate(x.estateId,session,true))fail(409,'Estate is locked');if(x.unitId)await noMaintenance(await internal('property_unit',x.unitId,session),session);doc.status='published';x.publicationDate=now;}
+  else if(action==='publish'){if(x.socialPublication)fail(409,'Use Social Media Publishing to submit this approved post');hardRole(req,'sales_head','telesales','telesales_supervisor','field_sales');state(doc,['approved']);if(!x.approvalReference||!x.reviewerId)fail(409,'Compliance approval required');await checkMarketingProperty(x,session);doc.status='published';x.publicationDate=now;}
   else fail(422,'Invalid marketing action');
  }else if(m==='privacy_request'&&action==='resolve'){state(doc,['open']);x.resolution=proof();doc.status='resolved';}
  else fail(422,'Invalid workflow action');
