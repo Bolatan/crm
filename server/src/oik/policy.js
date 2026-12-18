@@ -13,7 +13,7 @@ export const roleFor = role => role === 'super_admin' ? 'admin' : accountRoleFor
 export const isSuperAdmin = req => req.user?.role === 'admin' && req.user?.accountRole === 'super_admin';
 export const departmentAllowed=(req,roles)=>roles.includes(roleFor(req.user?.role))||(isSuperAdmin(req)&&roles.some(r=>!['buyer','agent'].includes(r)));
 export const MODULES = {
- estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', due_diligence:'Due Diligence',
+ estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', website_listing:'Website Listings', due_diligence:'Due Diligence',
  title_document:'Title Documents', lead:'Leads', client:'Clients', company:'Company Accounts', opportunity:'Sales Pipeline',
  referral:'Referral Partners', referral_commission:'Referral Commissions', export_request:'Export Requests', inspection:'Inspections', subscription:'Subscriptions & Allocations',
  payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
@@ -35,6 +35,7 @@ const groups = {
 export function ceiling(role,module){
  role=roleFor(role);
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
+ if(module==='website_listing')return role==='admin'?grant('all','edit'):['board','sales_head','telesales_supervisor','telesales','field_sales','finance','legal','cx','facility','compliance'].includes(role)?grant('all'):none();
  if(role==='admin')return grant('all','create edit delete export approve');
  if(['users','permissions','migration'].includes(module))return none();
  if(module==='document_template')return role==='legal'?grant('all','create approve'):none();

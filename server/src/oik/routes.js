@@ -1,4 +1,5 @@
 import {Router} from 'express';
+import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
 import {draftTemplates,renderDraft} from './templateDocuments.js';
@@ -32,6 +33,7 @@ router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK con
 router.use(requireAuth);
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/social-publishing',socialPublishingRouter);
+router.use('/website-listings',websiteListingsRouter);
 router.use('/social-connections',socialConnectionsRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
 const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),active:u.active,team:u.team||'',clientId:u.clientId||null,pending:u.mustSetPassword||false,resetRequired:u.passwordResetRequired===true,bootstrapPending:u.superAdminBootstrapPending===true});
