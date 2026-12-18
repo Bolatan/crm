@@ -11,7 +11,7 @@ import {resolveFacebookPage} from '../services/facebookPublishing.js';
 import {publishToPlatform} from '../routes/marketing.js';
 import {instagramVideo,instagramContinuation} from '../services/instagramVideoPublishing.js';
 import {audit} from './models.js';
-import {mediaTypes,mediaError,MAX_CHUNK_BASE64,mediaPreviewPath} from './socialMediaUpload.js';
+import {mediaTypes,mediaError,MAX_CHUNK_BASE64,mediaPreviewPath,galleryError,FACEBOOK_GALLERY_LIMIT} from './socialMediaUpload.js';
 import {startMedia,appendMedia,finishMedia,readyMedia,bindMedia,approvedMedia,previewMedia} from './socialMediaStorage.js';
 import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
 import {create,checkMarketingProperty} from './workflow.js';
@@ -29,6 +29,7 @@ const schema=z.object({
  destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000).optional(),
  mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
  mediaAsset:z.object({assetId:z.string().uuid()}).strict().optional(),
+ mediaAssets:z.array(z.object({assetId:z.string().uuid()}).strict()).min(2).max(FACEBOOK_GALLERY_LIMIT).optional(),
  scheduledAt:z.string().datetime().optional(),
  recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
  templateId:z.string().regex(/^\d{1,64}$/).optional(),templateFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -108,16 +109,19 @@ router.post('/',async(req,res)=>{
   whatsapp={recipients,templateName:template.name,language:template.language,templateId:template.id,templateFingerprint:template.fingerprint,wabaId:result.wabaId,template};
  }
  if(!content)fail(422,'Enter post content');
- const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId,content);if(error)fail(422,error);
+ const galleryProblem=galleryError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset,v.mediaAssets);if(galleryProblem)fail(422,galleryProblem);
+ const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId||v.mediaAssets?.[0]?.assetId,content);if(error)fail(422,error);
  const row=await atomic(async session=>{
   if(d.platform==='whatsapp')await consent(req,recipients,session);
-  const asset=v.mediaAsset?await readyMedia(req,v.mediaAsset.assetId,d,v.mediaType,session):null;
+  const attachments=[];
+  for(const a of v.mediaAssets|| (v.mediaAsset?[v.mediaAsset]:[]))attachments.push(await readyMedia(req,a.assetId,d,v.mediaType,session));
+  const asset=attachments[0];
   const mediaReference=asset?mediaPreviewPath(asset.assetId):v.mediaUrl;
   const created=await create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content,...(mediaReference?{mediaReference}:{})}},session,{
-   category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,...(asset?{mediaAsset:asset}:{}),
+   category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,...(v.mediaAssets?{mediaAssets:attachments}:asset?{mediaAsset:asset}:{}),
    ...(whatsapp?{whatsapp}:{})
   });
-  if(asset)await bindMedia(req,asset.assetId,created.id,session);
+  for(const a of attachments)await bindMedia(req,a.assetId,created.id,session);
   return created;
  });
  res.status(201).json({record:serialize(req,'marketing_item',row)});
@@ -168,7 +172,7 @@ async function deliver(req,doc,continueInstagram=false){
    if(template.name!==s.whatsapp.templateName||template.language!==s.whatsapp.language||template.preview!==x.content)fail(409,'WhatsApp approval changed');
   }
   try{
-   const post={content:x.content,mediaUrl,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
+   const post={content:x.content,...(Array.isArray(mediaUrl)?{mediaUrls:mediaUrl}:{mediaUrl}),mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
    if(x.channel==='instagram'&&s.mediaType==='video'){
     const connector=binding.connector,page=connector.pages?.find(p=>p.instagramAccountId===s.destination.target);
     const token=decryptSecret(page?.pageAccessToken)||decryptSecret(connector.accessToken);

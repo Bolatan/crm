@@ -9,7 +9,7 @@ import {runInTransaction} from '../services/tx.js';
 import {connectDB} from '../db.js';
 import {enabled} from './policy.js';
 import {accountOrigin} from './onboarding.js';
-import {MEDIA_CHUNK_BYTES,validMediaId,validPublicToken,validUpload,chunkLength,decodeMediaChunk,matchesMediaMagic,mediaRange,chunkSlices,mediaPreviewPath,publicMediaUrl,publicAssetMatches} from './socialMediaUpload.js';
+import {MEDIA_CHUNK_BYTES,validMediaId,validPublicToken,validUpload,chunkLength,decodeMediaChunk,matchesMediaMagic,mediaRange,chunkSlices,mediaPreviewPath,publicMediaUrl,publicAssetMatches,attachedMedia,galleryError} from './socialMediaUpload.js';
 const DAY=86400000;
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const chunkKey=(id,index)=>id+':'+index;
@@ -88,11 +88,17 @@ export async function bindMedia(req,id,postId,session){
  if(!updated.modifiedCount)fail(409,'Media already attached or expired; upload again');
 }
 export async function approvedMedia(doc,session=null){
- const s=doc.details.socialPublication,a=s.mediaAsset;
- if(!a||a.storage!=='mongodb'||!validMediaId(a.assetId))fail(409,'This legacy attachment is not stored in MongoDB. Upload it again and submit a new approval.');
- const asset=await OikSocialMedia.findOne({_id:a.assetId,status:'bound',postId:doc.id,sha256:a.sha256,platform:doc.details.channel,destination:s.destination.key,mediaType:s.mediaType,size:a.size,mime:a.mime}).select('+publicToken').session(session);
- if(!asset||asset.nextIndex!==asset.chunkCount)fail(409,'Approved media is unavailable');
- return publicMediaUrl(accountOrigin(),asset.publicToken,asset.mime);
+ const s=doc.details.socialPublication,attachments=attachedMedia(s);
+ if(s.mediaAssets!==undefined&&galleryError(doc.details.channel,s.mediaType,null,s.mediaAsset,s.mediaAssets))fail(409,'Approved photo gallery is invalid');
+ if(!attachments.length)fail(409,'This legacy attachment is not stored in MongoDB. Upload it again and submit a new approval.');
+ const urls=[];
+ for(const a of attachments){
+  if(!a||a.storage!=='mongodb'||!validMediaId(a.assetId))fail(409,'Approved media is not stored in MongoDB');
+  const asset=await OikSocialMedia.findOne({_id:a.assetId,status:'bound',postId:doc.id,sha256:a.sha256,platform:doc.details.channel,destination:s.destination.key,mediaType:s.mediaType,size:a.size,mime:a.mime}).select('+publicToken').session(session);
+  if(!asset||asset.nextIndex!==asset.chunkCount)fail(409,'Approved media is unavailable');
+  urls.push(publicMediaUrl(accountOrigin(),asset.publicToken,asset.mime));
+ }
+ return s.mediaAssets?urls:urls[0];
 }
 export async function previewMedia(req,res){
  const id=req.params.id;if(!validMediaId(id))return res.sendStatus(404);
@@ -100,8 +106,8 @@ export async function previewMedia(req,res){
  if(!asset||asset.status==='uploading')return res.sendStatus(404);
  if(asset.status==='bound'){
   const row=await load(req,'marketing_item',asset.postId);
-  const a=row.details?.socialPublication?.mediaAsset;
-  if(a?.storage!=='mongodb'||a.assetId!==id||a.sha256!==asset.sha256)return res.sendStatus(404);
+  const a=attachedMedia(row.details?.socialPublication).find(a=>a.assetId===id);
+  if(a?.storage!=='mongodb'||a.sha256!==asset.sha256)return res.sendStatus(404);
  }else{
   await allowed(req,'marketing_item','create');
   if(asset.owner!==String(req.user.id)||asset.expiresAt<=new Date())return res.sendStatus(404);
