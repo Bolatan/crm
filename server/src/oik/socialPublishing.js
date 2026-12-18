@@ -5,6 +5,7 @@ import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import {runInTransaction} from '../services/tx.js';
+import {getApprovedWhatsAppTemplates,selectVerifiedTemplate} from '../services/whatsappTemplates.js';
 import {decryptSecret} from '../services/crypto.js';
 import {resolveFacebookPage} from '../services/facebookPublishing.js';
 import {publishToPlatform} from '../routes/marketing.js';
@@ -25,12 +26,12 @@ const activeConnectors=()=>Connector.find({provider:{$in:['meta','linkedin']},st
 const atomic=async fn=>{let value;await runInTransaction(async session=>{value=await fn(session);});return value;};
 const schema=z.object({
  title:z.string().trim().min(1).max(200),category:z.enum(CONTENT_CATEGORIES.map(c=>c.id)).default(PROPERTY_CATEGORY),estateId:z.string().optional(),unitId:z.string().optional(),
- destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000),
+ destination:z.string().min(1).max(300),content:z.string().trim().min(1).max(3000).optional(),
  mediaUrl:z.string().url().max(2000).optional(),mediaType:z.enum(['none','image','video']).default('none'),
  mediaAsset:z.object({assetId:z.string().uuid()}).strict().optional(),
  scheduledAt:z.string().datetime().optional(),
  recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
- templateName:z.string().regex(/^[a-z0-9_]{1,512}$/).optional(),
+ templateId:z.string().regex(/^\d{1,64}$/).optional(),templateFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
 async function consent(req,recipients,session=null){
  const filter=await scoped(req,'lead',session);
@@ -54,6 +55,21 @@ async function bound(saved){
  if(!connector)fail(409,'Approved connector is unavailable');
  return {connector};
 }
+async function discoverTemplates(d,connector){
+ try{return await getApprovedWhatsAppTemplates({wabaId:connector.config?.whatsappBusinessAccountId||process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,phoneId:d.target,token:process.env.WHATSAPP_ACCESS_TOKEN||decryptSecret(connector.accessToken),version:process.env.META_GRAPH_API_VERSION||'v27.0'});}
+ catch(e){fail(e.status||502,e.status?e.message:'WhatsApp template discovery could not be verified');}
+}
+function verifiedTemplate(result,id,fingerprint){
+ try{return selectVerifiedTemplate(result,id,fingerprint);}catch(e){fail(409,e.message);}
+}
+router.get('/whatsapp-templates',async(req,res)=>{
+ await allowed(req,'marketing_item','create');
+ const key=z.string().min(1).max(300).parse(req.query.destination);
+ const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===key&&x.platform==='whatsapp');
+ if(!d)fail(422,'Choose an available WhatsApp destination');
+ const {connector}=await bound(d);
+ res.set('Cache-Control','no-store');res.json(await discoverTemplates(d,connector));
+});
 router.get('/',async(req,res)=>{
  const p=await allowed(req,'marketing_item');
  const filter=await scoped(req,'marketing_item');
@@ -80,18 +96,26 @@ router.post('/',async(req,res)=>{
  const scope=marketingScope(v.category,v.estateId,v.unitId);if(scope.error)fail(422,scope.error);
  const d=enabledDestinations(destinations(await activeConnectors()),await getSocialChannelSettings()).find(x=>x.key===v.destination);
  if(!d)fail(422,'Choose an available connected destination');
- const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId,v.content);if(error)fail(422,error);
  const recipients=Array.from(new Set(v.recipients||[]));
- if(d.platform==='whatsapp'&&(!recipients.length||!v.templateName))fail(422,'Select an approved WhatsApp template and recipients');
  if(v.scheduledAt&&new Date(v.scheduledAt)<=new Date())fail(422,'Choose a future scheduled time');
- await bound(d);
+ const binding=await bound(d);
+ let whatsapp,content=v.content;
+ if(d.platform==='whatsapp'){
+  if(!recipients.length||!v.templateId||!v.templateFingerprint)fail(422,'Select an approved WhatsApp template and recipients');
+  const result=await discoverTemplates(d,binding.connector);
+  const template=verifiedTemplate(result,v.templateId,v.templateFingerprint);
+  content=template.preview;
+  whatsapp={recipients,templateName:template.name,language:template.language,templateId:template.id,templateFingerprint:template.fingerprint,wabaId:result.wabaId,template};
+ }
+ if(!content)fail(422,'Enter post content');
+ const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId,content);if(error)fail(422,error);
  const row=await atomic(async session=>{
   if(d.platform==='whatsapp')await consent(req,recipients,session);
   const asset=v.mediaAsset?await readyMedia(req,v.mediaAsset.assetId,d,v.mediaType,session):null;
   const mediaReference=asset?mediaPreviewPath(asset.assetId):v.mediaUrl;
-  const created=await create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content:v.content,...(mediaReference?{mediaReference}:{})}},session,{
+  const created=await create(req,'marketing_item',{title:v.title,details:{...(v.estateId?{estateId:v.estateId}:{}),...(v.unitId?{unitId:v.unitId}:{}),channel:d.platform,content,...(mediaReference?{mediaReference}:{})}},session,{
    category:scope.id,destination:d,mediaType:v.mediaType,scheduledAt:v.scheduledAt||null,...(asset?{mediaAsset:asset}:{}),
-   ...(d.platform==='whatsapp'?{whatsapp:{recipients,templateName:v.templateName,language:'en_US'}}:{})
+   ...(whatsapp?{whatsapp}:{})
   });
   if(asset)await bindMedia(req,asset.assetId,created.id,session);
   return created;
@@ -112,7 +136,7 @@ async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
  if(!(await getSocialChannelSettings(session))[x.channel])fail(409,'This publishing channel is disabled by the administrator');
  const scope=await checkMarketingProperty(x,session);
  if(!scope.requiresEstate&&x.nonPropertyConfirmed!==true)fail(409,'Compliance must confirm the non-property classification');
- if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients,session);
+ if(x.channel==='whatsapp'){if(!s.whatsapp?.templateFingerprint||!s.whatsapp?.templateId||!s.whatsapp?.wabaId)fail(409,'Legacy WhatsApp post: select the current Meta template and submit for approval again');await consent(req,s.whatsapp.recipients,session);}
  if(['image','video'].includes(s.mediaType))await approvedMedia(doc,session);
  return {doc,plan};
 }
@@ -136,7 +160,13 @@ async function deliver(req,doc,continueInstagram=false){
   const binding=await bound(s.destination);
   const mediaUrl=['image','video'].includes(s.mediaType)?await approvedMedia(doc):(x.mediaReference||null);
   // Consent was checked in the claim transaction and is checked again immediately before sending.
-  if(x.channel==='whatsapp')await consent(req,s.whatsapp.recipients);
+  if(x.channel==='whatsapp'){
+   await consent(req,s.whatsapp.recipients);
+   const result=await discoverTemplates(s.destination,binding.connector);
+   if(result.wabaId!==s.whatsapp.wabaId)fail(409,'WhatsApp account changed');
+   const template=verifiedTemplate(result,s.whatsapp.templateId,s.whatsapp.templateFingerprint);
+   if(template.name!==s.whatsapp.templateName||template.language!==s.whatsapp.language||template.preview!==x.content)fail(409,'WhatsApp approval changed');
+  }
   try{
    const post={content:x.content,mediaUrl,mediaType:s.mediaType,targets:{[x.channel]:s.destination.target},whatsapp:s.whatsapp};
    if(x.channel==='instagram'&&s.mediaType==='video'){
@@ -151,7 +181,7 @@ async function deliver(req,doc,continueInstagram=false){
     status=publicationStatus(x.channel,result);
    }
   }catch{if(continueInstagram)result=s.result;status='delivery_uncertain';message='Provider request did not return a confirmed result. Check the destination before submitting again.';}
- }catch{if(continueInstagram)result=s.result;status='blocked';message='Destination, credentials, consent or approved media changed before dispatch. Submit a new approval after resolving the issue.';}
+ }catch{if(continueInstagram)result=s.result;status='blocked';message='Destination, credentials, consent, approved template or approved media changed or could not be verified before dispatch. Submit a new approval after resolving the issue.';}
  return atomic(async session=>{
   const row=await EnterpriseRecord.findOne({_id:doc._id,kind:'marketing_item',status:'publishing'}).session(session);
   if(!row)fail(409,'Publishing state changed; check the destination');

@@ -358,6 +358,7 @@ export async function transition(req,m,id,action,input,session){
    state(doc,['submitted']);
    if(x.socialPublication)x.reviewAuthority=authority;
    if(action==='approve'){
+    if(x.channel==='whatsapp'&&x.socialPublication&&!x.socialPublication.whatsapp?.templateFingerprint)fail(409,'Legacy WhatsApp post: select a verified Meta template and submit for approval again');
     const scope=await checkMarketingProperty(x,session);
     const evidence=marketingReviewEvidence(scope,input);
     if(!evidence)fail(422,scope.requiresEstate?'Compliance approval evidence is required':'Confirm that the content does not advertise or make claims about any specific property or estate');
