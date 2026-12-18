@@ -73,6 +73,7 @@ export function serialize(req,m,doc){
   return {id:String(x._id),title:x.name,status:x.status,details:{email:x.email,phone:x.phone,source:x.source,interest:x.custom_fields?.interest,value:x.value,nextAction:x.custom_fields?.nextAction,nextActionDate:x.custom_fields?.nextActionDate,consentBasis:x.consent_basis,consentDate:x.consent_date,consentEvidence:x.consent_text,ownerId:x.owner,...websiteLeadDetails(x)}};
  }
  let details={...x.details};
+ if(m==='property_unit'&&!['admin','legal','compliance'].includes(role(req)))delete details.titleOverride;
  if(role(req)==='agent')details=m==='estate'?{location:details.location,class:details.class,lifecycle:details.lifecycle}:{estateName:details.estateName,unitNumber:details.unitNumber,areaSqm:details.areaSqm,priceMinor:details.priceMinor,assetType:details.assetType};
  if(role(req)==='buyer'&&m==='resale'){details={mode:details.mode,unitId:details.unitId,askingPriceMinor:details.askingPriceMinor,agreedMinor:details.agreedMinor,transferredAt:details.transferredAt,reference:details.reference};}
  if(role(req)==='buyer')for(const key of ['ownerId','bankEvidence','reviewerId','kycEvidence','disclosureEvidence','bankAccountId','bankReference','reviewNote','idReference','consentEvidence','referenceChecks','signedLease','depositReconciliationAndConditionReport','reservation','verifyingOfficer','confirmedBy','issuedBy'])delete details[key];

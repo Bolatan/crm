@@ -15,7 +15,8 @@ import {OikConfig,OikSession,OikAudit,OikNotice,audit} from './models.js';
 import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
-import {create,transition,validateFields,checkEstate,touchEstate} from './workflow.js';
+import {titleOverrideInput,hasUnitTitleOverride} from './unitTitleOverrideRules.js';
+import {create,transition,validateFields,checkEstate,checkUnitTitle,touchEstate} from './workflow.js';
 import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from './files.js';
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
@@ -46,14 +47,14 @@ async function rows(req,m,limit=500){
  for(const doc of docs){
   if(['estate','property_unit'].includes(m)){
    const estateId=m==='estate'?String(doc._id):doc.details?.estateId;
-   const clear=estateId?await checkEstate(estateId).catch(()=>false):false;
+   const title=m==='property_unit'?await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})):{titleLocked:!(estateId?await checkEstate(estateId).catch(()=>false):false)};
    if(role(req)==='agent'){
-    if(!clear)continue;
+    if(title.titleLocked)continue;
     const estate=m==='estate'?doc:await EnterpriseRecord.findById(estateId).lean();
     if(!['Selling','Letting & Resale'].includes(estate?.details?.lifecycle))continue;
     if(m==='property_unit'&&await EnterpriseRecord.exists({kind:'maintenance',deletedAt:null,'details.unitId':String(doc._id),'details.priority':{$in:['high','critical']},status:{$ne:'closed'}}))continue;
    }
-   const r=serialize(req,m,doc);r.details.titleLocked=!clear;records.push(r);
+   const r=serialize(req,m,doc);Object.assign(r.details,title);records.push(r);
   }else records.push(serialize(req,m,doc));
  }
  return records;
@@ -70,7 +71,7 @@ router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
  const pdf=await renderDraft(req,req.params.templateId,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);
 });
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
-router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}res.json({record:serialize(req,m,doc)});});
+router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));res.json({record});});
 router.get('/export/:module',async(req,res)=>{
  const m=req.params.module;await allowed(req,m,'export');
  const records=await rows(req,m,10000);await audit(req,'export',m,null,{after:{count:records.length}});
@@ -138,6 +139,31 @@ router.patch('/records/:module/:id',async(req,res)=>{
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});if(notifyInspection)await queueInspection(doc,session,true);await audit(req,'edit',m,id,{before,after:serialize(req,m,doc)},session);return doc;
  });
  res.json({record:serialize(req,m,doc)});
+});
+// A unit-only administrative override: independent from legal title verification.
+router.post('/records/property_unit/:id/title-override',async(req,res)=>{
+ if(role(req)!=='admin')fail(403,'Administrator access required');
+ const input=titleOverrideInput(req.body);
+ if(input.error)fail(422,input.error);
+ const doc=await atomic(async session=>{
+  const unit=await load(req,'property_unit',req.params.id,session,'edit');
+  if(!unit.details.estateId)fail(409,'Link this unit to its actual estate before changing its title lock');
+  const title=await checkUnitTitle(unit,session,true);
+  const before=unit.details.titleOverride||null;
+  if(input.action==='unlock'){
+   if(hasUnitTitleOverride(unit))fail(409,'This unit already has an administrative unlock');
+   if(title.legalTitleClear)fail(409,'This unit is already unlocked by verified estate title checks');
+   unit.details.titleOverride={active:true,reason:input.reason,reference:input.reference||null,authorizedBy:req.user.id,authorizedAt:new Date(),authority:req.user.accountRole||role(req)};
+  }else{
+   if(!hasUnitTitleOverride(unit))fail(409,'No administrative unlock is active');
+   unit.details.titleOverride={...before,active:false,revokedBy:req.user.id,revokedAt:new Date(),revocationReason:input.reason};
+  }
+  unit.markModified('details');unit.updatedBy=req.user.id;await unit.save({session});
+  await audit(req,input.action==='unlock'?'unit_title_admin_unlock':'unit_title_admin_relock','property_unit',unit.id,{reason:input.reason,before:{titleOverride:before},after:{titleOverride:unit.details.titleOverride,legalTitleClear:title.legalTitleClear}},session);
+  return unit;
+ });
+ const record=serialize(req,'property_unit',doc);Object.assign(record.details,await checkUnitTitle(doc));
+ res.json({record});
 });
 router.post('/records/:module/:id/actions/:action',async(req,res)=>{
  const {module:m,id,action}=req.params;
