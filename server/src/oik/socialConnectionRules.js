@@ -22,7 +22,7 @@ export function publicConnector(c,now=Date.now()){
  return {id:String(c._id),provider:c.provider,name:c.accountName||c.name,accountId:c.accountId,status,tokenExpiresAt:expires,scopes:c.scopes||[],
   hasRefreshToken:!!c.refreshToken,hasAccessToken:!!c.accessToken,
   authorUrn:c.provider==='linkedin'?c.config?.marketing?.authorUrn||'':'',
-  phoneNumberId:c.provider==='meta'?c.config?.phoneNumberId||'':'',
+  phoneNumberId:c.provider==='meta'?c.config?.phoneNumberId||'':'',whatsappBusinessAccountId:c.provider==='meta'?c.config?.whatsappBusinessAccountId||'':'',
   pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken}))};
 }
 export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){

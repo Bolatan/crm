@@ -46,7 +46,7 @@ router.get('/',async(req,res)=>{
  const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
  res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>publicConnector(c)),providers:PROVIDERS.map(provider=>({
   provider,configured:configReady(provider),callbackValid:validCallback(callbackUri(provider),provider,req.get('host')),redirectUri:validCallback(callbackUri(provider),provider,req.get('host'))?callbackUri(provider):null,redirectEnv:REDIRECT_ENV[provider]
- })),environment:{tiktokContentToken:!!process.env.TIKTOK_CONTENT_ACCESS_TOKEN,whatsappToken:!!process.env.WHATSAPP_ACCESS_TOKEN,whatsappPhone:process.env.WHATSAPP_PHONE_NUMBER_ID||null,linkedinAuthor:process.env.LINKEDIN_AUTHOR_URN||null}});
+ })),environment:{tiktokContentToken:!!process.env.TIKTOK_CONTENT_ACCESS_TOKEN,whatsappToken:!!process.env.WHATSAPP_ACCESS_TOKEN,whatsappPhone:process.env.WHATSAPP_PHONE_NUMBER_ID||null,whatsappBusinessAccountId:process.env.WHATSAPP_BUSINESS_ACCOUNT_ID||null,linkedinAuthor:process.env.LINKEDIN_AUTHOR_URN||null}});
 });
 router.patch('/channels/:channel',async(req,res)=>{
  const channel=req.params.channel;if(!SOCIAL_PLATFORMS.includes(channel))fail(400,'Unknown social publishing channel');
@@ -122,7 +122,7 @@ export async function controlledOAuthCallback(req,res){
 }
 router.get('/:provider/oauth/callback',controlledOAuthCallback);
 router.patch('/:id/settings',async(req,res)=>{
- const p=z.object({authorUrn:z.string().regex(/^urn:li:(person|organization):[A-Za-z0-9_-]+$/).or(z.literal('')).optional(),phoneNumberId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),pageId:z.string().optional(),enabled:z.boolean().optional()}).strict().parse(req.body);
+ const p=z.object({authorUrn:z.string().regex(/^urn:li:(person|organization):[A-Za-z0-9_-]+$/).or(z.literal('')).optional(),phoneNumberId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),whatsappBusinessAccountId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),pageId:z.string().optional(),enabled:z.boolean().optional()}).strict().parse(req.body);
  const row=await getConnector(req.params.id);
  const updated=await atomic(async session=>{
   await lockProvider(row.provider,session);
@@ -130,6 +130,7 @@ router.patch('/:id/settings',async(req,res)=>{
   if(p.authorUrn!==undefined){if(c.provider!=='linkedin')fail(422,'LinkedIn settings only');c.config={...(c.config||{}),marketing:{...(c.config?.marketing||{}),authorUrn:p.authorUrn}};}
   if(p.phoneNumberId!==undefined){if(c.provider!=='meta')fail(422,'Meta settings only');c.config={...(c.config||{}),phoneNumberId:p.phoneNumberId};}
   if(p.pageId!==undefined||p.enabled!==undefined){if(c.provider!=='meta'||p.pageId===undefined||p.enabled===undefined)fail(422,'Select a discovered Meta Page');const page=c.pages.find(x=>x.pageId===p.pageId);if(!page)fail(404,'Page was not discovered');page.enabled=p.enabled;}
+  if(p.whatsappBusinessAccountId!==undefined){if(c.provider!=='meta')fail(422,'Meta settings only');c.config={...(c.config||{}),whatsappBusinessAccountId:p.whatsappBusinessAccountId};}
   c.markModified('config');await c.save({session});await audit(req,'social_connector_settings','social_connections',c.id,{after:{provider:c.provider,...p}},session);return c;
  });
  res.json({connector:publicConnector(updated)});
