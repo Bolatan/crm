@@ -41,6 +41,7 @@ import { connectDB } from './db.js';
 import oikRouter from './oik/routes.js';
 import {controlledOAuthCallback} from './oik/socialConnections.js';
 import oikPublic from './oik/public.js';
+import {websitePropertyIntake} from './oik/websiteProperties.js';
 import {websiteLeadIntake} from './oik/websiteLeadIntake.js';
 
 const app = express();
@@ -67,6 +68,7 @@ app.use(at('/v1/oik/chat'),botpressChatRouter);
 app.get(at('/v1/connectors/:provider/oauth/callback'),(req,res,next)=>enabled()?next():next('route'),requireAuth,controlledOAuthCallback);
 // Signed website intake only; the rest of the legacy API remains gated.
 app.post(at('/v1/oik/public/website-leads'), websiteLeadIntake);
+app.post(at('/v1/oik/public/website-properties'), websitePropertyIntake);
 app.post([...at('/webhooks/generic'), ...at('/webhooks/generic/:webhookKey'), ...at('/v1/leads/capture')], (req,res,next)=>{
  if(!enabled())return next('route');
  return websiteLeadIntake(req,res);

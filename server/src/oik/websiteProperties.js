@@ -1,0 +1,70 @@
+import {Router} from 'express';
+import mongoose from 'mongoose';
+import {connectDB} from '../db.js';
+import {runInTransaction} from '../services/tx.js';
+import {audit} from './models.js';
+import {allowed,fail,load,role} from './access.js';
+import {normalizeWebsiteProperty,validSignature,validSourceId,isNewRevision} from './websitePropertyRules.js';
+
+const schema=new mongoose.Schema({
+ _id:{type:String,required:true},revision:{type:Number,required:true},removed:{type:Boolean,default:false},
+ snapshot:{type:mongoose.Schema.Types.Mixed,default:null},unitId:{type:mongoose.Schema.Types.ObjectId,default:null},
+ receivedAt:{type:Date,required:true},
+},{timestamps:true});
+const WebsiteListing=mongoose.models.WebsiteListing||mongoose.model('WebsiteListing',schema);
+export async function websitePropertyIntake(req,res,next){
+ try{
+  res.set('Cache-Control','no-store');
+  const secret=process.env.CRM_PROPERTY_WEBHOOK_SECRET?.trim();
+  if(!secret||secret.length<32)return res.status(503).json({error:'Website property secret is not configured'});
+  if(!validSignature(req.rawBody,req.get('x-oik-signature'),secret))return res.status(401).json({error:'Invalid webhook signature'});
+  const event=normalizeWebsiteProperty(req.body);
+  if(!event)return res.status(422).json({error:'Invalid website property snapshot'});
+  await connectDB();
+  // A transaction preserves monotonic revisions and audit history; duplicate first inserts may race.
+  for(let attempt=0;attempt<3;attempt++){
+   try{
+    let applied=false;
+    await runInTransaction(async session=>{
+     applied=false;
+     const prior=await WebsiteListing.findById(event.sourceId).session(session);
+     if(!isNewRevision(prior,event.revision))return;
+     const change={revision:event.revision,removed:event.operation==='delete',receivedAt:new Date(),...(event.operation==='upsert'?{snapshot:event.snapshot}:{})};
+     if(prior){Object.assign(prior,change);await prior.save({session});}
+     else await WebsiteListing.create([{_id:event.sourceId,...change}],{session});
+     await audit(req,'website_listing_'+event.operation,'website_listing',event.sourceId,{after:{revision:event.revision,removed:change.removed}},session);
+     applied=true;
+    });
+    return res.json({ok:true,idempotent:!applied});
+   }catch(err){if(err?.code!==11000||attempt===2)throw err;}
+  }
+ }catch(err){next(err);}
+}
+const router=Router();
+const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(next);
+router.get('/',wrap(async(req,res)=>{
+ await connectDB();
+ if((await allowed(req,'website_listing')).scope!=='all')fail(403,'Website listings require all-record access');
+ const filter={};
+ if(req.query.after){if(!validSourceId(req.query.after))fail(400,'Invalid cursor');filter._id={$gt:req.query.after};}
+ const rows=await WebsiteListing.find(filter).sort({_id:1}).limit(51).lean();
+ const page=rows.slice(0,50);
+ res.json({listings:page.map(x=>({id:x._id,revision:x.revision,removed:x.removed,snapshot:x.snapshot,unitId:x.unitId,receivedAt:x.receivedAt})),next:rows.length>50?page[page.length-1]._id:null});
+}));
+router.patch('/:id/link',wrap(async(req,res)=>{
+ await connectDB();
+ if((await allowed(req,'website_listing','edit')).scope!=='all'||role(req)!=='admin')fail(403,'Administrator access required');
+ if(!validSourceId(req.params.id)||!req.body||!Object.hasOwn(req.body,'unitId'))fail(400,'Invalid listing or unit reference');
+ const unitId=req.body.unitId;
+ await runInTransaction(async session=>{
+  const listing=await WebsiteListing.findById(req.params.id).session(session);
+  if(!listing)fail(404,'Website listing not found');
+  if(unitId!==null){if(listing.removed)fail(422,'Cannot link a removed listing');await load(req,'property_unit',unitId,session);}
+  const before=listing.unitId;
+  listing.unitId=unitId;
+  await listing.save({session});
+  await audit(req,'website_listing_link','website_listing',listing.id,{before:{unitId:before},after:{unitId}},session);
+ });
+ res.json({ok:true});
+}));
+export default router;
