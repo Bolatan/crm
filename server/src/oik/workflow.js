@@ -1,3 +1,4 @@
+import {nextBlockCode} from './blockCodes.js';
 import {validateTemplate} from './templateRules.js';
 import User from '../models/User.js';
 import {getDeskTicket,validTicketId} from '../services/botpressDesk.js';
@@ -28,6 +29,7 @@ export async function validateFields(req,m,input,session,partial=false,allowMiss
  const out={};
  for(const [k,f] of Object.entries(fields)){
   const v=input[k];
+  if(f.type==='generated'){if(v!==undefined&&v!==null&&v!=='')fail(422,f.label+' is automatically generated');continue;}
   if(v===undefined||v===null||v===''){if(!partial&&f.required&&!(allowMissingMarketingEstate&&m==='marketing_item'&&k==='estateId'))fail(422,f.label+' is required');continue;}
   if(f.type==='boolean'){if(typeof v!=='boolean')fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='number'){if(typeof v!=='number'||!Number.isFinite(v)||v<0||v>Number.MAX_SAFE_INTEGER||(f.integer&&!Number.isSafeInteger(v)))fail(422,f.label+' is invalid');out[k]=v;}
@@ -92,7 +94,15 @@ export async function create(req,m,body,session,socialPublication=null){
   await audit(req,'create','lead',doc.id,{after:{source:doc.source,consentBasis:doc.consent_basis}},session);return doc;
  }
  if(m==='estate'){details.code=details.code.toUpperCase();if(details.netArea>details.grossArea)fail(422,'Net area cannot exceed gross area');status=details.lifecycle;}
- if(m==='block'){details.blockCode=details.blockCode.toUpperCase();if(!Number.isInteger(details.unitCount)||details.unitCount<1)fail(422,'Registered unit count must be positive');await touchEstate(details.estateId,session);if(await EnterpriseRecord.exists({kind:'block','details.estateId':details.estateId,'details.blockCode':details.blockCode}).session(session))fail(409,'Block code already exists');}
+ if(m==='block'){
+  if(!Number.isSafeInteger(details.unitCount)||details.unitCount<1)fail(422,'Registered unit count must be positive');
+  // The estate write serializes concurrent creates inside the existing transaction.
+  await touchEstate(details.estateId,session);
+  // Include archived blocks so their codes are never reassigned.
+  const existing=await EnterpriseRecord.find({kind:'block','details.estateId':details.estateId}).select('details.blockCode').session(session).lean();
+  details.blockCode=nextBlockCode(existing.map(record=>record.details?.blockCode));
+  if(!details.blockCode)fail(409,'Block code sequence is exhausted');
+ }
  if(m==='property_unit'){
   const estate=await touchEstate(details.estateId,session);
   details.estateName=estate.title;details.unitNumber=details.unitNumber.toUpperCase();if(details.areaSqm<=0||details.priceMinor<=0)fail(422,'Size and price must be positive');
