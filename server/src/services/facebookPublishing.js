@@ -27,6 +27,23 @@ export function resolveFacebookPage(connectors,id){
 export async function publishFacebookPost(post,page,token,graphVersion,fetcher=fetch){
  const pageId=post.targets?.facebook;
  if(!validFacebookPageId(pageId)||page?.pageId!==pageId||!token)throw new Error('Selected Facebook Page or Page token is unavailable.');
+ // Stage each photo without publishing it, then create exactly one Page feed post.
+ if(post.mediaUrls!==undefined){
+  if(post.mediaType!=='image'||post.mediaUrl||!Array.isArray(post.mediaUrls)||post.mediaUrls.length<2||post.mediaUrls.length>10||new Set(post.mediaUrls).size!==post.mediaUrls.length||post.mediaUrls.some(url=>typeof url!=='string'||!url.startsWith('https://')))throw new Error('Invalid Facebook photo gallery.');
+  const photos=[];
+  for(const url of post.mediaUrls){
+   const response=await fetcher(`https://graph.facebook.com/${graphVersion}/${pageId}/photos`,{method:'POST',body:new URLSearchParams({url,published:'false',temporary:'true',access_token:token})});
+   const result=await response.json();
+   if(!response.ok||!validFacebookPageId(result.id))throw new Error('Facebook photo upload was not confirmed.');
+   photos.push(result.id);
+  }
+  const body=new URLSearchParams({message:post.content,access_token:token});
+  photos.forEach((id,index)=>body.set('attached_media['+index+']',JSON.stringify({media_fbid:id})));
+  const response=await fetcher(`https://graph.facebook.com/${graphVersion}/${pageId}/feed`,{method:'POST',body});
+  const result=await response.json();
+  if(!response.ok||!result.id)throw new Error('Facebook photo gallery publication was not confirmed.');
+  return {id:result.id,pageId,pageName:page.pageName||'Facebook Page '+pageId,photoCount:photos.length};
+ }
  let endpoint='feed',body=new URLSearchParams({message:post.content,access_token:token});
  if(post.mediaUrl&&post.mediaType==='image'){endpoint='photos';body.set('url',post.mediaUrl);}
  else if(post.mediaUrl&&post.mediaType==='video'){endpoint='videos';body=new URLSearchParams({file_url:post.mediaUrl,description:post.content,access_token:token});}

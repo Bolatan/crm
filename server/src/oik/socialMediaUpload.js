@@ -1,4 +1,15 @@
 const MiB=1024*1024;
+export const FACEBOOK_GALLERY_LIMIT=10;
+export function galleryError(platform,type,url,single,assets){
+ if(assets===undefined)return null;
+ if(platform!=='facebook'||type!=='image'||url||single)return 'Multiple attachments are supported only for Facebook photo posts';
+ if(!Array.isArray(assets)||assets.length<2||assets.length>FACEBOOK_GALLERY_LIMIT||assets.some(a=>!validMediaId(a?.assetId))||new Set(assets.map(a=>a.assetId.toLowerCase())).size!==assets.length)return 'Choose 2–10 distinct uploaded photos';
+ return null;
+}
+export function attachedMedia(s){
+ if(Array.isArray(s?.mediaAssets))return s.mediaAssets;
+ return s?.mediaAsset?[s.mediaAsset]:[];
+}
 export const MEDIA_LIMITS={image:8*MiB,video:50*MiB};
 export const MEDIA_CHUNK_BYTES=2*MiB;
 export const MAX_CHUNK_BASE64=4*Math.ceil(MEDIA_CHUNK_BYTES/3);
@@ -69,5 +80,5 @@ export function publicMediaUrl(origin,token,mime){
 }
 export function publicAssetMatches(asset,record){
  const s=record?.details?.socialPublication;
- return !!asset&&asset.status==='bound'&&!!record&&record.kind==='marketing_item'&&!record.deletedAt&&MEDIA_PUBLIC_STATES.includes(record.status)&&!!record.details.approvalReference&&!!record.details.reviewerId&&s?.mediaAsset?.storage==='mongodb'&&s.mediaAsset.assetId===asset.id&&s.mediaAsset.sha256===asset.sha256&&s.mediaType===asset.mediaType&&record.details.channel===asset.platform&&s.destination?.key===asset.destination&&String(asset.postId)===String(record.id);
+ return !!asset&&asset.status==='bound'&&!!record&&record.kind==='marketing_item'&&!record.deletedAt&&MEDIA_PUBLIC_STATES.includes(record.status)&&!!record.details.approvalReference&&!!record.details.reviewerId&&attachedMedia(s).some(a=>a.storage==='mongodb'&&a.assetId===asset.id&&a.sha256===asset.sha256)&&s.mediaType===asset.mediaType&&record.details.channel===asset.platform&&s.destination?.key===asset.destination&&String(asset.postId)===String(record.id);
 }
