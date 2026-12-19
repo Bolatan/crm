@@ -8,9 +8,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
-type TeamUser = { _id: string; id?: string; name: string; email: string; role: 'admin' | 'manager' | 'rep'; active: boolean; createdAt?: string };
+type TeamUser = { _id: string; id?: string; name: string; email: string; role: 'admin' | 'manager' | 'rep'; active: boolean; supervisorId?: string | { _id: string; name: string; active: boolean } | null; createdAt?: string };
+const supervisorIdFor = (user: TeamUser) => typeof user.supervisorId === 'string' ? user.supervisorId : user.supervisorId?._id || '';
 const roleLabels: Record<TeamUser['role'], string> = { admin: 'Administrator', manager: 'Sales manager', rep: 'Sales representative' };
 
 export default function UserManagementPage() {
@@ -19,6 +20,7 @@ export default function UserManagementPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<TeamUser['role']>('rep');
+  const [supervisorId, setSupervisorId] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -50,7 +52,7 @@ export default function UserManagementPage() {
       const response = await apiFetch('/backend/v1/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password, role }),
+        body: JSON.stringify({ name, email, password, role, supervisorId: role === 'rep' ? supervisorId || null : null }),
       });
       const data = await response.json().catch(() => ({ error: 'The server returned an unexpected response' }));
       if (!response.ok) throw new Error(data.error || 'Unable to add team member');
@@ -58,6 +60,7 @@ export default function UserManagementPage() {
       setEmail('');
       setPassword('');
       setRole('rep');
+      setSupervisorId('');
       setNotice(`${data.user.name} was added to the team.`);
       await loadUsers();
     } catch (err) {
@@ -67,7 +70,7 @@ export default function UserManagementPage() {
     }
   }
 
-  async function updateUser(user: TeamUser, changes: Partial<Pick<TeamUser, 'role' | 'active'>>) {
+  async function updateUser(user: TeamUser, changes: Partial<Pick<TeamUser, 'role' | 'active' | 'supervisorId'>>) {
     setError('');
     setNotice('');
     try {
@@ -119,8 +122,15 @@ export default function UserManagementPage() {
                   <Badge variant={user.active ? 'outline' : 'secondary'}>{user.active ? 'Active' : 'Inactive'}</Badge>
                   <Select value={user.role} onValueChange={(value) => void updateUser(user, { role: value as TeamUser['role'] })}>
                     <SelectTrigger className="w-48" aria-label={`Role for ${user.name}`}><SelectValue /></SelectTrigger>
-                    <SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+                    <SelectContent><SelectGroup>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent>
                   </Select>
+                  {user.role === 'rep' && <Select value={supervisorIdFor(user) || 'unassigned'} onValueChange={(value) => void updateUser(user, { supervisorId: value === 'unassigned' ? null : value })}>
+                    <SelectTrigger className="w-52" aria-label={`Supervisor for ${user.name}`}><SelectValue placeholder="Select supervisor" /></SelectTrigger>
+                    <SelectContent><SelectGroup>
+                      <SelectItem value="unassigned">No supervisor</SelectItem>
+                      {users.filter((candidate) => candidate.role === 'manager' && (candidate.active || candidate._id === supervisorIdFor(user))).map((manager) => <SelectItem key={manager._id} value={manager._id}>{manager.name}{manager.active ? '' : ' (inactive)'}</SelectItem>)}
+                    </SelectGroup></SelectContent>
+                  </Select>}
                   <Button size="sm" variant={user.active ? 'outline' : 'default'} onClick={() => void updateUser(user, { active: !user.active })}>{user.active ? 'Deactivate' : 'Reactivate'}</Button>
                 </div>
               </div>
@@ -134,10 +144,11 @@ export default function UserManagementPage() {
             <div className="space-y-2"><Label htmlFor="member-name">Full name</Label><Input id="member-name" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={200} /></div>
             <div className="space-y-2"><Label htmlFor="member-email">Work email</Label><Input id="member-email" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={320} /></div>
             <div className="space-y-2"><Label htmlFor="member-password">Temporary password</Label><Input id="member-password" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={12} maxLength={200} /><p className="text-xs text-slate-500">Use at least 12 characters and share it securely.</p></div>
-            <div className="space-y-2"><Label htmlFor="member-role">Role</Label><Select value={role} onValueChange={(value) => setRole(value as TeamUser['role'])}><SelectTrigger id="member-role"><SelectValue /></SelectTrigger><SelectContent>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-2"><Label htmlFor="member-role">Role</Label><Select value={role} onValueChange={(value) => { const nextRole = value as TeamUser['role']; setRole(nextRole); if (nextRole !== 'rep') setSupervisorId(''); }}><SelectTrigger id="member-role"><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{Object.entries(roleLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectGroup></SelectContent></Select></div>
+            {role === 'rep' && <div className="space-y-2"><Label htmlFor="member-supervisor">Sales supervisor (optional)</Label><Select value={supervisorId || 'unassigned'} onValueChange={(value) => setSupervisorId(value === 'unassigned' ? '' : value)}><SelectTrigger id="member-supervisor"><SelectValue placeholder="No supervisor" /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="unassigned">No supervisor</SelectItem>{users.filter((user) => user.role === 'manager' && user.active).map((manager) => <SelectItem key={manager._id} value={manager._id}>{manager.name}</SelectItem>)}</SelectGroup></SelectContent></Select></div>}
             <Button type="submit" className="w-full" disabled={saving}>{saving ? 'Adding…' : 'Add team member'}</Button>
           </form>
-          <p className="mt-4 text-xs leading-relaxed text-slate-500">Managers and representatives can be selected as prospect owners from Lead Management. Only active administrators can manage user access.</p>
+          <p className="mt-4 text-xs leading-relaxed text-slate-500">Assign each representative to an active sales manager. Managers see their own records and their assigned representatives’ performance; only administrators can manage access.</p>
         </aside>
       </div>
     </main>

@@ -270,7 +270,7 @@ export default function ReportsPage() {
             <div className="flex flex-col gap-1.5"><Label htmlFor="dashboard-owner">Representative</Label><Select value={ownerFilter || 'all'} onValueChange={(value) => setOwnerFilter(value === 'all' ? '' : value)}><SelectTrigger id="dashboard-owner"><SelectValue placeholder="All representatives" /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="all">All representatives</SelectItem>{(data?.representatives || []).filter((row) => row.id !== 'unassigned').map((row) => <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>)}</SelectGroup></SelectContent></Select></div>
             <div className="flex flex-col justify-end"><p className="text-xs text-muted-foreground">{from || to ? 'Custom range (UTC)' : 'Default range: last 30 days'}</p></div>
           </div>
-          <Badge variant="outline" className="w-fit">{data?.role === 'rep' ? 'My records' : 'Team reporting'}</Badge>
+          <Badge variant="outline" className="w-fit">{data?.role === 'rep' ? 'My records' : data?.role === 'manager' ? 'Assigned team' : 'All-team reporting'}</Badge>
         </section>
 
         {notice && <Alert><AlertTitle>Update complete</AlertTitle><AlertDescription>{notice}</AlertDescription></Alert>}

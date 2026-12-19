@@ -12,6 +12,7 @@ const schema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ROLES, default: 'rep' },
+  supervisorId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   active: { type: Boolean, default: true },
   territories: [{ type: String, trim: true }],
   languages: [{ type: String, lowercase: true, trim: true }],

@@ -5,6 +5,7 @@ import Lead from '../models/Lead.js';
 import CRMRecord from '../models/CRMRecord.js';
 import WebhookEvent from '../models/WebhookEvent.js';
 import AdSpend from '../models/AdSpend.js';
+import User from '../models/User.js';
 import { requireRole } from '../middleware/session.js';
 import nodemailer from 'nodemailer';
 
@@ -40,9 +41,17 @@ function dateRange(query) {
   return { from, to };
 }
 
-async function loadLeads(req, range) {
+async function reportOwnerIds(req) {
+  if (req.user.role === 'admin') return null;
+  if (req.user.role === 'rep') return [req.user.id];
+  const representatives = await User.find({ supervisorId: req.user.id, role: 'rep' }).select('_id').lean();
+  return [req.user.id, ...representatives.map((user) => String(user._id))];
+}
+
+async function loadLeads(req, range, ownerIds) {
   const filter = { created_at: { $gte: range.from, $lte: range.to } };
-  if (req.user.role === 'rep') filter.owner = req.user.id;
+  const visibleOwnerIds = ownerIds ?? await reportOwnerIds(req);
+  if (visibleOwnerIds) filter.owner = { $in: visibleOwnerIds };
   return Lead.find(filter)
     .select(reportFields.join(' '))
     .populate({ path: 'owner', select: 'name email' })
@@ -71,11 +80,13 @@ router.get('/dashboard', async (req, res) => {
   const range = dateRange(req.query);
   if (!range) return res.status(400).json({ error: 'Invalid date range' });
   const model = req.query.model === 'first' ? 'first' : 'last';
-  const [loadedLeads, opportunities, events] = await Promise.all([
-    loadLeads(req, range),
-    CRMRecord.find({ kind: 'opportunity', $or: [{ createdAt: { $gte: range.from, $lte: range.to } }, { status: 'won', updatedAt: { $gte: range.from, $lte: range.to } }], ...(req.user.role === 'rep' ? { owner: req.user.id } : {}) }).select('status value owner campaign source sourceSnapshot createdAt updatedAt').populate({ path: 'owner', select: 'name' }).limit(20000).lean(),
-    req.user.role === 'rep' ? Promise.resolve([]) : WebhookEvent.find({ createdAt: { $gte: range.from, $lte: range.to } }).select('provider status leadId').limit(50000).lean(),
+  const ownerIds = await reportOwnerIds(req);
+  const ownerFilter = ownerIds ? { owner: { $in: ownerIds } } : {};
+  const [loadedLeads, opportunities] = await Promise.all([
+    loadLeads(req, range, ownerIds),
+    CRMRecord.find({ kind: 'opportunity', $or: [{ createdAt: { $gte: range.from, $lte: range.to } }, { status: 'won', updatedAt: { $gte: range.from, $lte: range.to } }], ...ownerFilter }).select('status value owner campaign source sourceSnapshot createdAt updatedAt').populate({ path: 'owner', select: 'name' }).limit(20000).lean(),
   ]);
+  const events = req.user.role === 'rep' ? [] : await WebhookEvent.find({ createdAt: { $gte: range.from, $lte: range.to }, ...(req.user.role === 'manager' ? { leadId: { $in: loadedLeads.map((lead) => lead._id) } } : {}) }).select('provider status leadId').limit(50000).lean();
   let leads = loadedLeads;
   if (req.query.campaign) leads = leads.filter((lead) => String(attributionValue(lead, 'campaign', model)).toLowerCase() === String(req.query.campaign).toLowerCase());
   if (req.query.owner && req.user.role !== 'rep') leads = leads.filter((lead) => String(lead.owner?._id || '') === String(req.query.owner));
