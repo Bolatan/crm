@@ -9,6 +9,7 @@ import {enabled} from './policy.js';
 import {audit} from './models.js';
 import {runInTransaction} from '../services/tx.js';
 import {websiteLeadFields} from './websiteLeadFields.js';
+import {secretList} from './webhookSecrets.js';
 
 const matches = (given, expected) => {
   if (!given || !expected) return false;
@@ -25,17 +26,17 @@ export async function websiteLeadIntake(req,res) {
   // New endpoint uses a dedicated secret. The old generic URL can retain its
   // existing connector secret; never allow the generic adapter's open mode.
   const legacyGeneric=/\/webhooks\/generic(?:\/|$)/.test(req.path);
-  let expected=process.env.CRM_LEAD_WEBHOOK_SECRET?.trim() || process.env.GENERIC_WEBHOOK_SECRET?.trim();
+  let expected=secretList(process.env.CRM_LEAD_WEBHOOK_SECRET?.trim() || process.env.GENERIC_WEBHOOK_SECRET?.trim(),process.env.CRM_LEAD_WEBHOOK_SECRETS_EXTRA);
   if (legacyGeneric) {
     await connectDB();
     const connector=req.params.webhookKey
       ? await Connector.findOne({provider:'generic',webhookKey:req.params.webhookKey})
       : await Connector.findOne({provider:'generic'}).sort({createdAt:1});
     if(req.params.webhookKey && !connector) return res.status(404).json({error:'Unknown webhook'});
-    if(connector?.webhookSecret) expected=decryptSecret(connector.webhookSecret);
+    if(connector?.webhookSecret) expected=[decryptSecret(connector.webhookSecret)];
   }
-  if (!expected) return res.status(503).json({error:'Website lead webhook secret is not configured'});
-  if (!matches(given,expected)) return res.status(401).json({error:'Invalid webhook authentication'});
+  if (!expected.length) return res.status(503).json({error:'Website lead webhook secret is not configured'});
+  if (!expected.some(s=>matches(given,s))) return res.status(401).json({error:'Invalid webhook authentication'});
   await connectDB();
   const filter={platform:'website',platform_lead_id:mapped.platform_lead_id};
   const existing=await Lead.findOne(filter).select('_id');

@@ -7,6 +7,7 @@ import {allowed,fail,load,role} from './access.js';
 import {create} from './workflow.js';
 import {websiteImportBlockReason,websiteUnitInput} from './websiteUnitImportRules.js';
 import {normalizeWebsiteProperty,validSignature,validSourceId,isNewRevision} from './websitePropertyRules.js';
+import {secretList} from './webhookSecrets.js';
 
 const schema=new mongoose.Schema({
  _id:{type:String,required:true},revision:{type:Number,required:true},removed:{type:Boolean,default:false},
@@ -17,9 +18,9 @@ const WebsiteListing=mongoose.models.WebsiteListing||mongoose.model('WebsiteList
 export async function websitePropertyIntake(req,res,next){
  try{
   res.set('Cache-Control','no-store');
-  const secret=process.env.CRM_PROPERTY_WEBHOOK_SECRET?.trim();
-  if(!secret||secret.length<32)return res.status(503).json({error:'Website property secret is not configured'});
-  if(!validSignature(req.rawBody,req.get('x-oik-signature'),secret))return res.status(401).json({error:'Invalid webhook signature'});
+  const secrets=secretList(process.env.CRM_PROPERTY_WEBHOOK_SECRET,process.env.CRM_PROPERTY_WEBHOOK_SECRETS_EXTRA).filter(x=>x.length>=32);
+  if(!secrets.length)return res.status(503).json({error:'Website property secret is not configured'});
+  if(!secrets.some(x=>validSignature(req.rawBody,req.get('x-oik-signature'),x)))return res.status(401).json({error:'Invalid webhook signature'});
   const event=normalizeWebsiteProperty(req.body);
   if(!event)return res.status(422).json({error:'Invalid website property snapshot'});
   await connectDB();
