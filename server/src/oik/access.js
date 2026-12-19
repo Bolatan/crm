@@ -1,4 +1,5 @@
 import User from '../models/User.js';
+import {reportingTeamQuery} from './reportingTeamRules.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import {websiteLeadDetails} from './websiteLeadFields.js';
@@ -42,9 +43,9 @@ export async function scoped(req,m,session=null,action='read'){
   if(m==='resale'){delete filter['details.clientId'];filter.$or=[{'details.clientId':String(req.user.clientId)},{'details.buyerId':String(req.user.clientId),status:{$in:['offered','settled','transferred']}}];}
  }else if(p.scope!=='all'){
   let owners=[req.user.id];
-  if(p.scope==='team'&&req.user.team){
-   const teammates=await User.find({team:req.user.team}).select('_id').session(session).lean();
-   owners=teammates.map(x=>String(x._id));
+  if(p.scope==='team'){
+   const teammates=await User.find(reportingTeamQuery(req.user.id,req.user.team)).select('_id role').session(session).lean();
+   owners=[req.user.id,...teammates.filter(x=>m==='lead'||x.role!=='agent').map(x=>String(x._id))];
   }
   if(m==='lead')filter.owner={$in:owners};
   else filter.$or=[{'details.ownerId':{$in:owners}},{'details.ownerId':{$exists:false},createdBy:{$in:owners}}];

@@ -13,6 +13,7 @@ const schema = new Schema({
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ROLES, default: 'rep' },
   team: {type:String,trim:true,default:''},
+  supervisorId: {type:Schema.Types.ObjectId,ref:'User'}, // undefined preserves legacy team; null explicitly unassigned
   clientId: {type:Schema.Types.ObjectId,ref:'EnterpriseRecord',default:null},
   sessionVersion: {type:Number,default:0},
   mfaSecret: {type:String,select:false},
@@ -38,6 +39,7 @@ const schema = new Schema({
   workingHours: { type: Schema.Types.Mixed, default: null },
   savedLeadViews: { type: [savedViewSchema], default: [] },
 }, { timestamps: true });
+schema.index({supervisorId:1,role:1});
 schema.index({resetHash:1},{sparse:true});
 schema.index({inviteHash:1},{sparse:true});
 schema.set('toJSON', {
