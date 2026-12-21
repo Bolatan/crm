@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {reportingAssignmentError,reportingTeamQuery,reportMembers,summarizeAgentPerformance} from '../src/oik/reportingTeamRules.js';
+import {reportingAssignmentError,reportingTeamQuery,reportingPerformanceQuery,REPORT_ROLES,reportMembers,summarizeAgentPerformance} from '../src/oik/reportingTeamRules.js';
 const supervisor={id:'s',active:true,role:'telesales_supervisor'};
 test('only sales agents can report to active supervisors or managers',()=>{
  for(const role of ['rep','telesales','field_sales','agent'])assert.equal(reportingAssignmentError({id:'a',role},supervisor),null);
@@ -20,4 +20,10 @@ test('metrics distinguish current owners and external referral attribution with 
  const result=summarizeAgentPerformance(members,[{_id:{owner:'a',referral:'b',status:'converted'},count:2},{_id:{owner:'b',referral:'b',status:'new'},count:1},{_id:{owner:'a',status:'qualified'},count:3}], [{_id:{owner:'a',status:'won'},amount:50000,count:1}], [{_id:{owner:'a',status:'attended'},count:2}]);
  assert.equal(result[0].leads,5);assert.equal(result[0].qualified,5);assert.equal(result[0].converted,2);assert.equal(result[0].wonMinor,50000);assert.equal(result[0].attended,2);
  assert.equal(result[1].leads,3);assert.equal(result[1].converted,2);assert.equal(result[2].leads,0);
+});
+
+test('administrators can report across all sales agents without a team or supervisor filter',()=>{
+ for(const role of ['admin','super_admin'])assert.deepEqual(reportingPerformanceQuery(role,'admin-id','North'),{role:{$in:REPORT_ROLES}});
+ for(const role of ['manager','sales_head','telesales_supervisor'])assert.deepEqual(reportingPerformanceQuery(role,'s','North'),reportingTeamQuery('s','North'));
+ for(const role of ['rep','telesales','field_sales','agent','buyer','board','finance','legal','compliance'])assert.equal(reportingPerformanceQuery(role,'u','North'),null);
 });
