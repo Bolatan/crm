@@ -3,14 +3,15 @@ import User from '../models/User.js';
 import Lead from '../models/Lead.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import {permissions,scoped,role,fail} from './access.js';
-import {reportingTeamQuery,reportMembers,summarizeAgentPerformance} from './reportingTeamRules.js';
+import {reportingPerformanceQuery,reportMembers,summarizeAgentPerformance} from './reportingTeamRules.js';
 
 export async function reportingPerformance(req,days){
- if(!['telesales_supervisor','sales_head'].includes(role(req)))fail(403,'Sales manager or supervisor access required');
+ const memberQuery=reportingPerformanceQuery(role(req),req.user.id,req.user.team);
+ if(!memberQuery)fail(403,'Administrator, sales manager or supervisor access required');
  if(![7,30,90,0].includes(days))fail(422,'Choose 7, 30, 90 days or all time');
  const p=await permissions(req);
  if(!['team','all'].includes(p.reports.scope))fail(403,'Team reporting permission required');
- const members=reportMembers(await User.find(reportingTeamQuery(req.user.id,req.user.team)).select('name role active').sort({name:1}).lean(),req.user.id);
+ const members=reportMembers(await User.find(memberQuery).select('name role active').sort({name:1}).lean(),req.user.id);
  const ids=members.map(m=>m._id),strings=ids.map(String);
  const from=days?new Date(Date.now()-days*86400000):null;
  const leadAllowed=['team','all'].includes(p.lead.scope),opportunityAllowed=['team','all'].includes(p.opportunity.scope),inspectionAllowed=['team','all'].includes(p.inspection.scope);

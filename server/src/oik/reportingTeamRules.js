@@ -14,6 +14,12 @@ export function reportingAssignmentError(member,supervisor){
 export function reportingTeamQuery(id,team){
  return {$or:[{supervisorId:id,role:{$in:REPORT_ROLES}},...(team?[{team,supervisorId:{$exists:false}}]:[])]};
 }
+// Administrator roles may inspect all sales agents, including those without a supervisor.
+export function reportingPerformanceQuery(role,id,team){
+ if(['admin','super_admin'].includes(role))return {role:{$in:REPORT_ROLES}};
+ if(isSupervisorRole(role))return reportingTeamQuery(id,team);
+ return null;
+}
 export function reportMembers(rows,selfId){
  return rows.filter(u=>String(u._id)!==String(selfId)&&isReportRole(u.role));
 }
