@@ -35,7 +35,8 @@ const schema=z.object({
  templateId:z.string().regex(/^\d{1,64}$/).optional(),templateFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
 async function consent(req,recipients,session=null){
- const filter=await scoped(req,'lead',session);
+ // The Social Media Manager can validate explicitly entered recipient numbers without browsing lead records.
+ const filter=role(req)==='social_media_manager'?{deletedAt:null}:await scoped(req,'lead',session);
  const rows=await Lead.find({...filter,consent_whatsapp:true,$and:[{$or:[{normalised_phone:{$in:recipients}},{phone:{$in:recipients}}]}]}).select('phone normalised_phone').session(session).lean();
  const numbers=new Set(rows.flatMap(l=>[l.phone,l.normalised_phone].filter(Boolean).map(v=>String(v).replace(/\D/g,''))));
  if(recipients.some(n=>!numbers.has(n.replace(/\D/g,''))))fail(422,'Every WhatsApp recipient must be an accessible active CRM lead with recorded WhatsApp consent');

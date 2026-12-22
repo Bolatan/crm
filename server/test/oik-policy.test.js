@@ -42,3 +42,15 @@ test('standard TOTP vector, replay protection and generated key shape',()=>{
  assert.equal(matchStep(secret,'000000',59000),null);
  assert.match(newSecret(),/^[A-Z2-7]{32}$/);
 });
+
+test('Social Media Manager has full social workflow permissions with least-privilege reference access',()=>{
+ const role='social_media_manager';
+ assert.equal(ROLES[role],'Social Media Manager');
+ assert.deepEqual(ceiling(role,'marketing_item'),{scope:'all',create:true,edit:true,delete:false,export:false,approve:true});
+ for(const module of ['estate','property_unit','dashboard'])assert.equal(ceiling(role,module).create,false);
+ for(const module of Object.keys(MODULES).filter(m=>!['estate','property_unit','dashboard','marketing_item'].includes(m)))assert.equal(ceiling(role,module).scope,'none');
+ const override={scope:'all',create:true,edit:true,delete:true,export:true,approve:true};
+ assert.equal(effective(role,'users',override).scope,'none');
+ assert.equal(effective(role,'marketing_item',override).delete,false);
+ assert.equal(effective(role,'marketing_item',{...override,approve:false}).approve,false);
+});

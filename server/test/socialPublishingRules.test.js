@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES,SOCIAL_PUBLISH_ROLES,SOCIAL_REVIEW_ROLES,marketingReviewAuthority,socialPublisherAuthority} from '../src/oik/socialPublishingRules.js';
+import {destinations,sameDestination,publicationStatus,PUBLISH_ROLES,SOCIAL_PUBLISH_ROLES,SOCIAL_REVIEW_ROLES,marketingReviewAuthority,socialPublisherAuthority,permitsOwnMarketingReview} from '../src/oik/socialPublishingRules.js';
 
 const connectors=[
  {_id:'meta1',provider:'meta',status:'connected',name:'Business',accessToken:'SECRET',pages:[
@@ -46,10 +46,22 @@ test('System Administrator override is available only for integrated social appr
  for(const role of ['sales_head','telesales','field_sales','board','finance','buyer','agent','cx']){
   assert.equal(marketingReviewAuthority(role,integrated),null);
  }
- assert.deepEqual(SOCIAL_REVIEW_ROLES,['admin','compliance']);
+ assert.deepEqual(SOCIAL_REVIEW_ROLES,['admin','compliance','social_media_manager']);
  assert.equal(SOCIAL_PUBLISH_ROLES.includes('admin'),true);
  assert.equal(socialPublisherAuthority('admin'),'admin_override');
  assert.equal(socialPublisherAuthority('sales_head'),'sales');
  assert.equal(SOCIAL_PUBLISH_ROLES.includes('compliance'),false);
  assert.equal(socialPublisherAuthority('compliance'),null);
+});
+
+test('Social Media Manager has integrated publishing and review authority but no generic marketing approval',()=>{
+ assert.equal(marketingReviewAuthority('social_media_manager',{}),'social_media_manager');
+ assert.equal(marketingReviewAuthority('social_media_manager',undefined),null);
+ assert.equal(marketingReviewAuthority('social_media_manager',null),null);
+ assert.ok(SOCIAL_REVIEW_ROLES.includes('social_media_manager'));
+ assert.ok(SOCIAL_PUBLISH_ROLES.includes('social_media_manager'));
+ assert.equal(socialPublisherAuthority('social_media_manager'),'social_media_manager');
+ assert.ok(permitsOwnMarketingReview('social_media_manager'));
+ assert.equal(permitsOwnMarketingReview('compliance'),false);
+ assert.equal(PUBLISH_ROLES.includes('social_media_manager'),false);
 });
