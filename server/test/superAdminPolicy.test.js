@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ROLES,MODULES,ceiling,effective,roleFor,accountRoleFor,isSuperAdmin,departmentAllowed} from '../src/oik/policy.js';
 import {canInviteRole,canManageUser,removesLastSuper} from '../src/oik/superAdminPolicy.js';
-test('super admin has unrestricted module permissions, retaining a distinct account identity',()=>{
+test('super admin has all-scope module permissions within supported workflow actions, retaining a distinct account identity',()=>{
  assert.equal(ROLES.super_admin,'Super Administrator');
  assert.equal(roleFor('super_admin'),'admin');assert.equal(accountRoleFor('super_admin'),'super_admin');
  assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'super_admin'}}),true);
  assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'admin'}}),false);
  for(const m of Object.keys(MODULES)){
-  assert.deepEqual(ceiling('super_admin',m),{scope:'all',create:true,edit:true,delete:true,export:true,approve:true});
+  const expected=m==='website_listing'?{scope:'all',create:false,edit:true,delete:false,export:false,approve:false}:m==='teams'?{scope:'all',create:true,edit:false,delete:false,export:false,approve:false}:{scope:'all',create:true,edit:true,delete:true,export:true,approve:true};
+  assert.deepEqual(ceiling('super_admin',m),expected);
   assert.deepEqual(effective('super_admin',m,{scope:'none'}),ceiling('super_admin',m));
  }
 });

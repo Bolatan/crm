@@ -27,3 +27,12 @@ test('administrators can report across all sales agents without a team or superv
  for(const role of ['manager','sales_head','telesales_supervisor'])assert.deepEqual(reportingPerformanceQuery(role,'s','North'),reportingTeamQuery('s','North'));
  for(const role of ['rep','telesales','field_sales','agent','buyer','board','finance','legal','compliance'])assert.equal(reportingPerformanceQuery(role,'u','North'),null);
 });
+
+test('inviting a new user supports lean MongoDB supervisors with _id but no id virtual',()=>{
+ const leanSupervisor={_id:{toString:()=> '507f1f77bcf86cd799439011'},active:true,role:'sales_head'};
+ assert.equal(reportingAssignmentError({role:'telesales'},leanSupervisor),null);
+ assert.equal(reportingAssignmentError({id:'different-id',role:'telesales'},leanSupervisor),null);
+ assert.equal(reportingAssignmentError({_id:'507f1f77bcf86cd799439011',role:'telesales'},leanSupervisor),'A user cannot report to themselves');
+ assert.equal(reportingAssignmentError({id:'507f1f77bcf86cd799439011',role:'agent'},leanSupervisor),'A user cannot report to themselves');
+ assert.ok(reportingAssignmentError({role:'telesales'},{role:'sales_head',active:true}));
+});
