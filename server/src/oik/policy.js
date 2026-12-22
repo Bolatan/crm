@@ -3,7 +3,7 @@ export const enabled = () => process.env.OIK_BLUEPRINT_MODE === 'true';
 export const ROLES = {
  admin:'System Administrator', super_admin:'Super Administrator', board:'Executive / Director', sales_head:'Head of Sales & Marketing',
  telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer', social_media_manager:'Social Media Manager',
- finance:'Finance Officer', legal:'Legal & Documentation', cx:'Client Experience Officer',
+ finance:'Finance Officer', legal:'Legal & Documentation', cx:'Customer Care Officer',
  facility:'Property / Facility Manager', compliance:'Compliance Officer', agent:'External Agent',
  buyer:'Client Portal',
 };
