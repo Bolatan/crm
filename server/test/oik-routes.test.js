@@ -70,3 +70,18 @@ test('lead evidence upload, download and assignee list require authenticated acc
  for(const path of ['/records/lead/'+id+'/assignees','/records/lead/'+id+'/files/'+id+'/download'])assert.equal((await fetch(base+'/backend/v1/oik'+path)).status,401);
  for(const [method,path,body] of [['PATCH','/records/lead/'+id,{details:{consentBasis:'consent',consentDate:'2026-12-20'},consentMode:'file',consentAttachment:{name:'evidence.pdf',base64:'abc'}}],['POST','/records/lead/'+id+'/assign',{userId:id}],['POST','/records/lead/'+id+'/files',{category:'consent_evidence'}]])assert.equal((await fetch(base+'/backend/v1/oik'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).status,401);
 });
+
+test('controlled social lead intake verifies provider signature, scheduler and admin routes remain gated',async()=>{
+ process.env.META_VERIFY_TOKEN='lead-test-token';process.env.META_APP_SECRET='lead-test-secret';
+ const challenge=await fetch(base+'/backend/webhooks/meta?hub.mode=subscribe&hub.verify_token=lead-test-token&hub.challenge=1234');
+ assert.equal(challenge.status,200);assert.equal(await challenge.text(),'1234');
+ for(const endpoint of ['/backend/webhooks/meta','/backend/webhooks/linkedin'])assert.equal((await fetch(base+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
+ const {createHmac}=await import('node:crypto');const body=JSON.stringify({entry:[]});
+ const signature='sha256='+createHmac('sha256',process.env.META_APP_SECRET).update(body).digest('hex');
+ assert.equal((await fetch(base+'/backend/webhooks/meta',{method:'POST',headers:{'Content-Type':'application/json','x-hub-signature-256':signature},body})).status,200);
+ delete process.env.META_VERIFY_TOKEN;delete process.env.META_APP_SECRET;
+ process.env.CRON_SECRET='test-cron';
+ for(const endpoint of ['/backend/jobs/oik-lead-sync','/backend/jobs/poll-connectors','/backend/jobs/oik-lead-automation','/backend/jobs/oik-social-publish'])assert.equal((await fetch(base+endpoint)).status,401);
+ delete process.env.CRON_SECRET;
+ for(const endpoint of ['/backend/v1/oik/lead-automation','/backend/v1/oik/social-connections'])assert.equal((await fetch(base+endpoint)).status,401);
+});

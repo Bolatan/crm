@@ -38,6 +38,9 @@ import { enabled } from './oik/policy.js';
 import { drainMail } from './oik/mailer.js';
 import { drainMarketing } from './oik/emailMarketingWorker.js';
 import { runBlueprintJobs } from './oik/jobs.js';
+import { controlledSocialWebhook,runSocialLeadSync } from './oik/socialLeadIntake.js';
+import {runLeadAutomation} from './oik/leadAutomation.js';
+import {runScheduledSocialPosts} from './oik/socialPublishing.js';
 import { connectDB } from './db.js';
 import oikRouter from './oik/routes.js';
 import {controlledOAuthCallback} from './oik/socialConnections.js';
@@ -70,6 +73,12 @@ app.get(at('/jobs/oik-email'), (req,res,next)=>{
 app.use(at('/v1/oik/chat/visitor'),botpressVisitorRouter);
 app.use(at('/v1/oik/chat'),botpressChatRouter);
 app.get(at('/v1/connectors/:provider/oauth/callback'),(req,res,next)=>enabled()?next():next('route'),requireAuth,controlledOAuthCallback);
+// Controlled social lead intake is signature-verified and does not dispatch legacy automation.
+app.use(at('/webhooks/meta'),controlledSocialWebhook('meta'));
+app.use(at('/webhooks/linkedin'),controlledSocialWebhook('linkedin'));
+app.get([...at('/jobs/oik-lead-sync'),...at('/jobs/poll-connectors')],(req,res,next)=>enabled()?requireCronSecret(req,res,next):next('route'),async(req,res)=>{await connectDB();res.json(await runSocialLeadSync());});
+app.get(at('/jobs/oik-lead-automation'),(req,res,next)=>enabled()?requireCronSecret(req,res,next):res.sendStatus(404),async(req,res)=>{await connectDB();res.json(await runLeadAutomation());});
+app.get(at('/jobs/oik-social-publish'),(req,res,next)=>enabled()?requireCronSecret(req,res,next):res.sendStatus(404),async(req,res)=>{await connectDB();res.json(await runScheduledSocialPosts(new Date()));});
 // Signed website intake only; the rest of the legacy API remains gated.
 app.post(at('/v1/oik/public/website-leads'), websiteLeadIntake);
 app.post(at('/v1/oik/public/website-properties'), websitePropertyIntake);

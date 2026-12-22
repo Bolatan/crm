@@ -1,0 +1,150 @@
+import {Router} from 'express';
+import Lead from '../models/Lead.js';
+import Connector from '../models/Connector.js';
+import WebhookEvent from '../models/WebhookEvent.js';
+import FieldMapping from '../models/FieldMapping.js';
+import {getConnectorAdapter} from '../connectors/registry.js';
+import {linkedinChallenge} from '../connectors/linkedin.js';
+import {verifyHmacSignature} from '../services/crypto.js';
+import {recordWebhookEvent} from '../services/ingestion.js';
+import {normaliseEmail,normalisePhone} from '../services/normalize.js';
+import {findDuplicate} from '../services/duplicates.js';
+import {connectDB} from '../db.js';
+import {runInTransaction} from '../services/tx.js';
+import {audit} from './models.js';
+import {enabled} from './policy.js';
+import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,controlledLeadFields,leadEventIdentity} from './socialLeadRules.js';
+const system={user:{role:'system'},ip:null};
+const prefix='oik:';
+const active={status:{$in:['connected','expiring']},accessToken:{$ne:null}};
+const eventFilter={provider:{$in:LEAD_PROVIDERS},externalId:/^oik:/};
+const hookFor=(provider,id,pageId,formId)=>provider==='meta'?{leadgen_id:id,page_id:pageId,form_id:formId}:{linkedinResponseId:id,pageId,formId};
+async function persistEvent(connector,identity){
+ const {id,pageId,formId}=identity;
+ const event=await recordWebhookEvent({provider:connector.provider,externalId:prefix+id,payload:{...hookFor(connector.provider,id,pageId,formId),id,pageId,formId},connectorId:connector._id,formId,eventType:'lead'});
+ if(event.status!=='processed'&&String(event.connectorId)!==String(connector._id)&&event.payload?.pageId===pageId&&event.payload?.formId===formId){
+  return await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'},connectorId:event.connectorId},{$set:{connectorId:connector._id,attempts:0,deadLetter:false,nextRetryAt:null,status:'received'}},{new:true})||await WebhookEvent.findById(event._id);
+ }
+ return event;
+}
+async function processEvent(event,rawOverride=null){
+ if(event.status==='processed')return 'duplicate';
+ let outcome='duplicate';
+ try{
+  const identity={id:event.payload.id,pageId:event.payload.pageId,formId:event.payload.formId};
+  const connector=await Connector.findById(event.connectorId);
+  const binding=selectedLeadForm(connector,identity.pageId,identity.formId);
+  if(!binding)throw Error('LEAD_FORM_NOT_ENABLED');
+  const adapter=getConnectorAdapter(connector.provider);
+  const {page,form}=binding;
+  const raw=rawOverride||await adapter.fetchLead({externalId:identity.id,connector,payload:hookFor(connector.provider,identity.id,identity.pageId,identity.formId)});
+  if(String(raw?.id)!==identity.id||connector.provider==='meta'&&raw.form_id&&String(raw.form_id)!==identity.formId)throw Error('LEAD_IDENTITY_MISMATCH');
+  let mapping=null;
+  if(form.mappingId)mapping=await FieldMapping.findById(form.mappingId);
+  if(!mapping)mapping=await FieldMapping.findOne({provider:connector.provider,formId:identity.formId});
+  if(!mapping&&connector.defaultMappingId)mapping=await FieldMapping.findById(connector.defaultMappingId);
+  const hook={...hookFor(connector.provider,identity.id,identity.pageId,identity.formId),pageId:identity.pageId,formId:identity.formId,pageName:page.pageName,formName:form.formName};
+  const mapped=adapter.mapLead(raw,{hook,mapping});
+  const data=controlledLeadFields(mapped,connector.provider,identity.id,page,form);
+  const em=normaliseEmail(data.email),ph=normalisePhone(data.phone);
+  const duplicate=await findDuplicate({email:em,phone:ph});
+  await runInTransaction(async session=>{
+   outcome='duplicate';
+   // Serialize receipt and lead creation for the same provider identity.
+   const locked=await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'}},{$inc:{attempts:1}},{new:true,session});
+   if(!locked)return;
+   const current=await Connector.findById(event.connectorId).session(session);
+   if(!selectedLeadForm(current,identity.pageId,identity.formId))throw Error('LEAD_FORM_NOT_ENABLED');
+   const old=await Lead.findOne({platform:{$in:connector.provider==='meta'?['facebook','instagram']:['linkedin']},platform_lead_id:identity.id}).session(session);
+   let lead=old;
+   if(!lead){
+    lead=new Lead({...data,email:em,phone:ph||data.phone,normalised_email:em,normalised_phone:ph,validation_flags:[...(data.email&&!em?['invalid_email']:[]),...(data.phone&&!ph?['invalid_phone']:[])],is_duplicate:Boolean(duplicate),duplicate_of:duplicate?._id||null,duplicate_resolution:duplicate?'pending':null});
+    lead.$locals.skipAutomation=true;await lead.save({session});
+    await audit(system,'social_lead_received','lead',lead.id,{after:{provider:connector.provider,pageId:identity.pageId,formId:identity.formId}},session);
+    outcome='created';
+   }
+   await WebhookEvent.updateOne({_id:event._id},{$set:{status:'processed',leadId:lead._id,processedAt:new Date(),deadLetter:false,nextRetryAt:null},$unset:{error:1}},{session});
+  });
+  return outcome;
+ }catch(error){
+  const code=['LEAD_IDENTITY_MISMATCH','LEAD_FORM_NOT_ENABLED'].includes(error.message)?error.message:'SOCIAL_LEAD_SYNC_FAILED';
+  const latest=await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'}},{$inc:{attempts:1},$set:{status:'failed',error:code,lastAttemptAt:new Date(),nextRetryAt:new Date(Date.now()+5*60*1000)}},{new:true});
+  if(latest?.attempts>=6)await WebhookEvent.updateOne({_id:event._id,status:'failed'},{$set:{deadLetter:true,nextRetryAt:null}});
+  return latest?'failed':'duplicate';
+ }
+}
+export function controlledSocialWebhook(provider){
+ const router=Router();
+ router.use((req,res,next)=>enabled()?next():next('router'));
+ router.get('/',(req,res)=>{
+  if(provider==='meta')return process.env.META_VERIFY_TOKEN&&req.query['hub.mode']==='subscribe'&&req.query['hub.verify_token']===process.env.META_VERIFY_TOKEN?res.type('text/plain').send(String(req.query['hub.challenge']||'')):res.sendStatus(403);
+  const response=linkedinChallenge(req.query.challengeCode,req.query.applicationId);return response?res.json(response):res.sendStatus(400);
+ });
+ router.post('/',async(req,res)=>{
+  const adapter=getConnectorAdapter(provider);
+  const verified=provider==='meta'?Boolean(process.env.META_APP_SECRET&&verifyHmacSignature(req.rawBody,req.get('x-hub-signature-256'),process.env.META_APP_SECRET,{prefix:'sha256='})):adapter.verifyWebhook(req);
+  if(!verified)return res.sendStatus(401);
+  const items=adapter.parseWebhookEvents(req.body);if(!items.length)return res.sendStatus(200);
+  await connectDB();const events=[];
+  for(const item of items){
+   const identity=leadEventIdentity(provider,item);if(!identity)continue;
+   const connectors=await Connector.find({provider,...active,pages:{$elemMatch:{pageId:identity.pageId,enabled:true,forms:{$elemMatch:{formId:identity.formId,enabled:true}}}}}).sort({updatedAt:-1}).limit(20);
+   const c=connectors.find(c=>selectedLeadForm(c,identity.pageId,identity.formId));if(!c)continue;
+   events.push(await persistEvent(c,identity));
+  }
+  // Persist the entire signed batch first; the scheduled worker handles the remainder.
+  if(events.length)await processEvent(events[0]);
+  res.status(200).json({ok:true,queued:events.length});
+ });
+ return router;
+}
+const stats=()=>({created:0,duplicate:0,failed:0,fetched:0});
+export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date()}={}){
+ const binding=selectedLeadForm(connector,pageId,formId);if(!binding)throw Error('Lead form is not enabled or account is disconnected');
+ const {page,form}=binding;
+ const since=days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
+ const result={...stats(),queued:0};
+ await Connector.updateOne({_id:connector._id,...active},{$set:{'pages.$[p].forms.$[f].lastAttemptAt':now}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+ const items=await getConnectorAdapter(connector.provider).pollLeads({connector,page,form,since,strictComplete:true});
+ // Store verified identifiers in bulk so a large provider response cannot starve on its first items.
+ const accepted=[];
+ for(const item of items){
+  const identity=leadEventIdentity(connector.provider,{...item,payload:{linkedinResponseId:item.externalId}});
+  if(!identity||identity.pageId!==pageId||identity.formId!==formId){result.failed++;continue;}
+  accepted.push({identity,raw:item.raw});
+ }
+ result.fetched=accepted.length;
+ if(accepted.length){
+  const keys=accepted.map(({identity})=>prefix+identity.id);
+  const operations=accepted.map(({identity:{id,pageId,formId}})=>({updateOne:{filter:{provider:connector.provider,externalId:prefix+id},update:{$setOnInsert:{provider:connector.provider,externalId:prefix+id,payload:{...hookFor(connector.provider,id,pageId,formId),id,pageId,formId},connectorId:connector._id,formId,eventType:'lead',status:'received',attempts:0,deadLetter:false,nextRetryAt:null}},upsert:true}}));
+  try{await WebhookEvent.bulkWrite(operations,{ordered:false});}catch(error){if(!error.writeErrors?.length||error.writeErrors.some(e=>e.code!==11000))throw error;}
+  const events=await WebhookEvent.find({provider:connector.provider,externalId:{$in:keys}});
+  const byId=new Map(events.map(event=>[event.externalId,event]));
+  const deadline=Date.now()+8000;
+  for(const {identity,raw} of accepted){
+   let event=byId.get(prefix+identity.id);
+   if(!event||event.payload?.pageId!==identity.pageId||event.payload?.formId!==identity.formId){result.failed++;continue;}
+   if(event.status==='processed'){result.duplicate++;continue;}
+   if(String(event.connectorId)!==String(connector._id))event=await persistEvent(connector,identity);
+   if(Date.now()>deadline){result.queued++;continue;}
+   result[await processEvent(event,raw)]++;
+  }
+ }
+ // An advanced cursor means every result was durably stored, not necessarily processed yet.
+ if(!result.failed)await Connector.updateOne({_id:connector._id,...active,'pages.pageId':pageId},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+ return result;
+}
+export async function runSocialLeadSync(now=new Date()){
+ const total={...stats(),queued:0,forms:0,errors:0,retried:0};
+ const start=Date.now();
+ const events=await WebhookEvent.find({...eventFilter,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
+ for(const event of events){if(Date.now()-start>12000)break;total[await processEvent(event)]++;total.retried++;}
+ const connectors=await Connector.find({provider:{$in:LEAD_PROVIDERS},...active}).limit(100);
+ const due=connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
+ for(const {c,p,f} of due.slice(0,3)){
+  if(Date.now()-start>15000)break;
+  try{const result=await syncLeadForm(c,p.pageId,f.formId,{now});for(const k of ['created','duplicate','failed','fetched','queued'])total[k]+=result[k];total.forms++;if(result.incomplete)total.errors++;}
+  catch{total.errors++;}
+ }
+ return total;
+}

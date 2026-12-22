@@ -24,6 +24,7 @@ const leadFormSchema = new Schema(
     mappingId: { type: Schema.Types.ObjectId, ref: 'FieldMapping', default: null },
     questions: { type: [formQuestionSchema], default: [] },
     lastSyncedAt: { type: Date, default: null },
+    lastAttemptAt: { type: Date, default: null },
     lastBackfillAt: { type: Date, default: null },
   },
   { _id: false },

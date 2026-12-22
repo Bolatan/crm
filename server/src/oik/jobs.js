@@ -9,6 +9,7 @@ import {queueClient,queueMail} from './queue.js';
 import {queueTransaction} from './transactionNotices.js';
 import {drainMail} from './mailer.js';
 import {drainMarketing} from './emailMarketingWorker.js';
+import {runLeadAutomation} from './leadAutomation.js';
 import {DAY,arrearsBand} from './policy.js';
 import {touchEstate} from './workflow.js';
 const system={user:{role:'system'},ip:null};
@@ -78,7 +79,8 @@ export async function runBlueprintJobs(now=new Date()){
  });
  const socialPublishing=await runScheduledSocialPosts(now);
  const mediaDraftsRemoved=await cleanupDraftMedia(now);
+ let leadAutomation;try{leadAutomation=await runLeadAutomation(now);}catch{leadAutomation={error:'LEAD_AUTOMATION_ERROR'};}
  const mail=await drainMail(now);
  let emailMarketing;try{emailMarketing=await drainMarketing();}catch{emailMarketing={error:'MARKETING_WORKER_ERROR'};}
- return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,emailMarketing,socialPublishing,mediaDraftsRemoved};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,leadAutomation,emailMarketing,socialPublishing,mediaDraftsRemoved};
 }
