@@ -36,7 +36,7 @@ export function ceiling(role,module){
  role=roleFor(role);
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
  if(module==='website_listing')return role==='admin'?grant('all','edit'):['board','sales_head','telesales_supervisor','telesales','field_sales','finance','legal','cx','facility','compliance'].includes(role)?grant('all'):none();
- if(module==='teams')return role==='admin'?grant('all','create'):none();
+ if(module==='teams')return role==='admin'?grant('all','create edit'):none();
  if(role==='admin')return grant('all','create edit delete export approve');
  if(['users','permissions','migration'].includes(module))return none();
  if(module==='document_template')return role==='legal'?grant('all','create approve'):none();

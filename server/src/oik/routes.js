@@ -29,7 +29,7 @@ import {queueCredential} from './credentialMail.js';
 import {queueInspection} from './transactionNotices.js';
 import {adminResetRequest,adminResetPlan} from './passwordResetRules.js';
 import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRole} from './reportingTeamRules.js';
-import {teamInput,teamNameExists,teamDirectory,selectableTeam} from './teamRules.js';
+import {teamInput,teamNameExists,teamDirectory,selectableTeam,teamEditPlan} from './teamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
 
@@ -330,6 +330,27 @@ router.post('/teams',async(req,res)=>{
   await audit(req,'team_created','teams',null,{after:created},session);return created;
  });
  res.status(201).json({team});
+});
+router.patch('/teams',async(req,res)=>{
+ hardRole(req,'admin');
+ const result=await atomic(async session=>{
+  await lockUserAdministration(req,session);
+  const plan=teamEditPlan(await listTeams(session),req.body);
+  if(plan.error)fail(plan.status,plan.error);
+  let membersUpdated=0;
+  if(plan.membershipUpdate){
+   // Membership is an exact team-name key; rename everyone in the same
+   // transaction, preserving role, supervisorId, sessions and account state.
+   const {filter,update}=plan.membershipUpdate;
+   const changed=await User.updateMany(filter,update,{session,collation:{locale:'simple'}});
+   if(changed.matchedCount!==plan.previous.members)fail(409,'Team membership changed; refresh and try again');
+   membersUpdated=changed.modifiedCount;
+  }
+  await saveTeams(plan.teams,session);
+  await audit(req,'team_updated','teams',null,{before:plan.previous,after:{...plan.team,membersUpdated}},session);
+  return {team:plan.team,membersUpdated};
+ });
+ res.json(result);
 });
 router.get('/users',async(req,res)=>{
  hardRole(req,'admin');
