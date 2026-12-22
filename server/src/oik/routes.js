@@ -26,7 +26,7 @@ import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,va
 import {invitation,hashToken} from './auth.js';
 import {queueCredential} from './credentialMail.js';
 import {queueInspection} from './transactionNotices.js';
-import {RESET_TTL_MS} from './onboarding.js';
+import {adminResetRequest,adminResetPlan} from './passwordResetRules.js';
 import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRole} from './reportingTeamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
@@ -293,9 +293,9 @@ async function lockUserAdministration(req,session){
 }
 router.get('/users',async(req,res)=>{
  hardRole(req,'admin');
- const users=await User.find().sort({name:1});
+ const users=await User.find({}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
- res.json({users:users.map(safeUser),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1});
+ res.json({users:users.map(safeUser),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured()});
 });
 router.post('/users',async(req,res)=>{
  hardRole(req,'admin');const {name,email,role:r,team,clientId,supervisorId}=req.body||{};
@@ -317,21 +317,30 @@ router.post('/users',async(req,res)=>{
 });
 router.patch('/users/:id',async(req,res)=>{
  hardRole(req,'admin');const {id}=req.params;if(!idValid(id)||id===req.user.id)fail(422,'You cannot change your own account here');
- const p=req.body||{};if(Object.keys(p).some(k=>!['role','team','active','clientId','resetPassword','supervisorId'].includes(k)))fail(422,'Unknown user setting');
+ const p=req.body||{};if(Object.keys(p).some(k=>!['role','team','active','clientId','resetPassword','resetDelivery','supervisorId'].includes(k)))fail(422,'Unknown user setting');
  if(p.role!==undefined&&!Object.hasOwn(ROLES,p.role))fail(422,'Invalid role');
  if(p.active!==undefined&&typeof p.active!=='boolean')fail(422,'Invalid active state');
- const token=p.resetPassword===true?invitation():null;
- if(token&&Object.keys(p).length!==1)fail(422,'Reset password separately from other account changes');
+ let resetDelivery;try{resetDelivery=adminResetRequest(p);}catch(e){fail(422,e.message);}
+ const token=resetDelivery?invitation():null;
  let mailKey,inviteReset=false;
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
   const u=await User.findById(id).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);if(!u)fail(404,'User not found');
   const nextRole=p.role??u.role,nextActive=p.active??u.active;
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
-  if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token&&Object.keys(p).length===1}))fail(403,'Only a Super Administrator can manage privileged accounts');
+  if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token}))fail(403,'Only a Super Administrator can manage privileged accounts');
   const activeSuperCount=await User.countDocuments({role:'super_admin',active:true}).session(session);
   if(removesLastSuper({role:u.role,active:u.active,nextRole,nextActive,activeSuperCount}))fail(409,'The last active Super Administrator cannot be suspended or demoted');
   const before=safeUser(u);
+  if(token){
+   const plan=adminResetPlan(u,resetDelivery,smtpConfigured(),hashToken(token));
+   if(plan.error)fail(plan.status,plan.error);
+   inviteReset=plan.kind==='invite';
+   Object.assign(u,plan.changes);
+   if(resetDelivery==='email')mailKey=await queueCredential(u,plan.kind,token,plan.expiresAt,session);
+   u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});
+   await audit(req,'password_reset_requested','users',id,{before,after:{...safeUser(u),resetDelivery}},session);return u;
+  }
   if(Object.hasOwn(p,'supervisorId')){
    if(p.supervisorId!==null){if(!idValid(p.supervisorId)||String(p.supervisorId)===String(u._id))fail(422,'Invalid supervisor reference');const manager=await User.findById(p.supervisorId).session(session).lean();const error=reportingAssignmentError({id:u.id,role:nextRole},manager);if(error)fail(422,error);}
    u.supervisorId=p.supervisorId;
@@ -342,14 +351,9 @@ router.patch('/users/:id',async(req,res)=>{
   }
   if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
   if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
-  if(token){
-   if(!u.active)fail(409,'Restore this suspended account before resetting its password');
-   inviteReset=u.mustSetPassword===true;
-   if(inviteReset){u.inviteHash=hashToken(token);u.inviteExpiresAt=new Date(Date.now()+DAY);mailKey=await queueCredential(u,'invite',token,u.inviteExpiresAt,session);}
-   else{if(!smtpConfigured())fail(503,'Enable SMTP before resetting an existing user password');u.passwordResetRequired=true;u.resetHash=hashToken(token);u.resetExpiresAt=new Date(Date.now()+RESET_TTL_MS);u.inviteHash=undefined;u.inviteExpiresAt=undefined;mailKey=await queueCredential(u,'reset',token,u.resetExpiresAt,session);}
-  }else if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
-  u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,token?'password_reset_requested':Object.hasOwn(p,'supervisorId')?'reporting_assignment_changed':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
- });const emailDelivery=await deliverAccountMail(mailKey);res.json({user:safeUser(user),emailDelivery,...(token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{})});
+  if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
+  u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,Object.hasOwn(p,'supervisorId')?'reporting_assignment_changed':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
+ });const emailDelivery=mailKey?await deliverAccountMail(mailKey):undefined;res.json({user:safeUser(user),emailDelivery,...(token&&resetDelivery==='manual'?{resetToken:token}:token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
 router.get('/migration',async(req,res)=>{
  hardRole(req,'admin');
