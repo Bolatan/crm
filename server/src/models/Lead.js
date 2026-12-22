@@ -120,6 +120,7 @@ schema.index({ normalised_email: 1 });
 schema.index({ normalised_phone: 1 });
 schema.index({ status: 1, created_at: -1 });
 schema.index({ owner: 1, status: 1, created_at: -1 });
+schema.index({ owner: 1, 'custom_fields.nextActionDate': 1 });
 schema.index({ name: 1, company: 1 });
 schema.index({ sla_due_at: 1, first_response_at: 1, sla_breached: 1 });
 
