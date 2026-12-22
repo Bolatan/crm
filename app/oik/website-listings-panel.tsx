@@ -1,7 +1,7 @@
 'use client';
 import {useCallback,useEffect,useState,type FormEvent} from 'react';
 import {apiFetch} from '@/lib/api';
-type Snapshot={title:string;listingId?:string;location?:string;state?:string;type:string;status:string;listingStatus:string;priceMinor:number;priceLabel?:string;description?:string;bedrooms?:number;bathrooms?:number;parkingSpaces?:number;areaSqm?:number;featured?:boolean;verified?:boolean;verificationStatus?:string;image?:string;images?:string[];virtualTourUrl?:string;media?:{id:string;type:string;name?:string;url:string}[]};
+type Snapshot={title:string;listingId?:string;location?:string;state?:string;type:string;status:string;listingStatus:string;priceMinor:number;priceLabel?:string;description?:string;bedrooms?:number;bqRooms?:number;bathrooms?:number;parkingSpaces?:number;areaSqm?:number;featured?:boolean;verified?:boolean;verificationStatus?:string;image?:string;images?:string[];virtualTourUrl?:string;media?:{id:string;type:string;name?:string;url:string}[]};
 type Listing={id:string;revision:number;removed:boolean;snapshot:Snapshot|null;unitId?:string|null;importedUnitId?:string|null;importBlockReason?:string|null;receivedAt:string};
 type Unit={id:string;title:string;status:string;details?:{estateId?:string;blockCode?:string;unitCount?:number;code?:string}};
 const base='/backend/v1/oik';
@@ -81,6 +81,7 @@ export default function WebsiteListingsPanel({canLink}:{canLink:boolean}){
    <div className="flex flex-wrap justify-between gap-2"><h2 className="font-semibold">{p?.title||'Removed website listing'}</h2><span className="rounded-full bg-slate-100 px-3 py-1 text-xs">{row.removed?'Removed':p?.listingStatus}</span></div>
    {p&&<><p className="text-sm text-slate-600">{[p.location,p.state,p.type,p.status].filter(Boolean).join(' · ')}</p><p className="font-semibold">{money(p.priceMinor)} {p.priceLabel||''}</p>
     <p className="text-sm">{p.areaSqm??'—'} m² · {p.bedrooms??'—'} beds · {p.bathrooms??'—'} baths · {p.parkingSpaces??'—'} parking</p>
+    <p className="text-sm">Boys’ Quarters (BQ): {p.bqRooms==null?'Not specified':p.bqRooms===0?'None':p.bqRooms+' room'+(p.bqRooms===1?'':'s')}</p>
     <p className="text-sm">Website verification: {p.verificationStatus||(p.verified?'verified':'not verified')}{p.featured?' · Featured':''}</p>
     <p className="text-sm whitespace-pre-wrap">{p.description}</p>
     {!row.removed&&<div className="flex flex-wrap gap-3 text-sm">{p.image&&<Link href={p.image} label="Cover image"/>}{p.images?.map((href,i)=><Link key={i} href={href} label={'Gallery '+(i+1)}/>)}{p.media?.map(m=><Link key={m.id} href={m.url} label={m.name||m.type}/>)}{p.virtualTourUrl&&<Link href={p.virtualTourUrl} label="Virtual tour"/>}</div>}</>}
