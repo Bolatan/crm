@@ -54,3 +54,9 @@ test('Social Media Manager has full social workflow permissions with least-privi
  assert.equal(effective(role,'marketing_item',override).delete,false);
  assert.equal(effective(role,'marketing_item',{...override,approve:false}).approve,false);
 });
+
+test('Customer Care Officer retains the existing cx role and permissions',()=>{
+ assert.equal(ROLES.cx,'Customer Care Officer');
+ assert.equal(roleFor('cx'),'cx');
+ assert.equal(ceiling('cx','ticket').edit,true);
+});
