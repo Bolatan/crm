@@ -8,6 +8,7 @@ import {unpaidSchedule} from './artifacts.js';
 import {queueClient,queueMail} from './queue.js';
 import {queueTransaction} from './transactionNotices.js';
 import {drainMail} from './mailer.js';
+import {drainMarketing} from './emailMarketingWorker.js';
 import {DAY,arrearsBand} from './policy.js';
 import {touchEstate} from './workflow.js';
 const system={user:{role:'system'},ip:null};
@@ -78,5 +79,6 @@ export async function runBlueprintJobs(now=new Date()){
  const socialPublishing=await runScheduledSocialPosts(now);
  const mediaDraftsRemoved=await cleanupDraftMedia(now);
  const mail=await drainMail(now);
- return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,socialPublishing,mediaDraftsRemoved};
+ let emailMarketing;try{emailMarketing=await drainMarketing();}catch{emailMarketing={error:'MARKETING_WORKER_ERROR'};}
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,emailMarketing,socialPublishing,mediaDraftsRemoved};
 }

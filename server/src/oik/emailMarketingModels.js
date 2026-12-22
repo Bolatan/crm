@@ -1,0 +1,13 @@
+import mongoose from 'mongoose';
+const {Schema}=mongoose;
+const id=Schema.Types.ObjectId,mixed=Schema.Types.Mixed;
+const model=(name,schema)=>mongoose.models[name]||mongoose.model(name,schema);
+const campaign=new Schema({category:{type:String,enum:['property_advertisement','general'],required:true},estateId:String,name:{type:String,required:true},content:{type:mixed,required:true},audience:{type:mixed,required:true},createdBy:{type:id,required:true},status:{type:String,enum:['draft','submitted','approved','rejected','scheduled','sending','completed','cancelled'],default:'draft',index:true},approvedBy:id,approvedAt:Date,rejectionReason:String,scheduledBy:id,scheduledAt:Date,completedAt:Date,recipientCount:{type:Number,default:0}},{timestamps:true});
+const template=new Schema({name:{type:String,required:true},content:{type:mixed,required:true},createdBy:{type:id,required:true}},{timestamps:true});
+const delivery=new Schema({campaign:{type:id,required:true,index:true},leadId:{type:id,required:true},email:{type:String,required:true,index:true},status:{type:String,enum:['pending','sending','sent','failed','bounced','skipped','cancelled'],default:'pending'},scheduledAt:{type:Date,required:true},lockId:String,lockedUntil:Date,sentAt:Date,bouncedAt:Date,unsubscribedAt:Date,lastError:String,messageId:String},{timestamps:true});
+delivery.index({campaign:1,email:1},{unique:true});delivery.index({status:1,scheduledAt:1});delivery.index({messageId:1},{unique:true,sparse:true});
+const suppression=new Schema({email:{type:String,required:true,unique:true},active:{type:Boolean,default:true},blockedAt:Date,reason:String,clearedAt:Date,revision:{type:Number,default:0}},{timestamps:true});
+export const EmailCampaign=model('OikEmailCampaign',campaign);
+export const EmailTemplate=model('OikEmailTemplate',template);
+export const EmailDelivery=model('OikEmailDelivery',delivery);
+export const EmailSuppression=model('OikEmailSuppression',suppression);

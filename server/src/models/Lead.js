@@ -74,6 +74,7 @@ const schema = new Schema(
     referralAgent: {type:Schema.Types.ObjectId,ref:'User'},
     consent_marketing: { type: Boolean, default: false },
     consent_email: { type: Boolean, default: false },
+    emailMarketingConsent: { email:String, evidence:String, consentedAt:Date, recordedAt:Date, recordedBy:Schema.Types.ObjectId },
     consent_sms: { type: Boolean, default: false },
     consent_whatsapp: { type: Boolean, default: false },
     consent_phone: { type: Boolean, default: false },
