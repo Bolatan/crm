@@ -10,6 +10,8 @@ import {randomUUID} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
+import LeadActivity from '../models/LeadActivity.js';
+import {contactCommentInput,publicContactComment,leadFollowupChanges} from './leadInteractionRules.js';
 import User from '../models/User.js';
 import {requireAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
@@ -123,6 +125,29 @@ router.post('/records/:module',async(req,res)=>{
  const doc=await atomic(session=>create(req,m,req.body||{},session));
  res.status(201).json({record:serialize(req,m,doc)});
 });
+// Contact comments are append-only and inherit the lead's role/assignment scope.
+router.get('/records/lead/:id/contact-comments',async(req,res)=>{
+ if(['agent','buyer'].includes(role(req)))fail(403,'Contact comments are internal');
+ const lead=await load(req,'lead',req.params.id);
+ const before=req.query.before;
+ if(before!==undefined&&!idValid(before))fail(400,'Invalid comment cursor');
+ const comments=await LeadActivity.find({lead:lead._id,type:'contact_comment',...(before?{_id:{$lt:before}}:{})}).sort({_id:-1}).limit(21).lean();
+ res.json({comments:comments.slice(0,20).map(publicContactComment),nextCursor:comments.length>20?String(comments[19]._id):null});
+});
+router.post('/records/lead/:id/contact-comments',async(req,res)=>{
+ if(['agent','buyer'].includes(role(req)))fail(403,'Contact comments are internal');
+ const details=contactCommentInput(req.body);
+ const activity=await atomic(async session=>{
+  const lead=await load(req,'lead',req.params.id,session,'edit');
+  const user=await User.findById(req.user.id).select('name').session(session).lean();
+  // A write to the lead serializes this operation against concurrent reassignment.
+  await Lead.updateOne({_id:lead._id},{$set:{updated_at:new Date()}},{session});
+  const [comment]=await LeadActivity.create([{lead:lead._id,actor:req.user.id,type:'contact_comment',details:{...details,authorName:user?.name||'Staff member'}}],{session});
+  await audit(req,'contact_comment_added','lead',lead.id,{after:{interactionId:comment.id}},session);
+  return comment;
+ });
+ res.status(201).json({comment:publicContactComment(activity)});
+});
 router.patch('/records/:module/:id',async(req,res)=>{
  const {module:m,id}=req.params;
  // Locked workflow records have no generic patch endpoint. Changes use transition endpoints.
@@ -134,7 +159,7 @@ router.patch('/records/:module/:id',async(req,res)=>{
   if(m!=='lead'&&(req.body?.consentMode!==undefined||req.body?.consentAttachment!==undefined))fail(422,'Consent attachments are only supported for lead edits');
   let notifyInspection=false;
   if(m==='lead'){
-   const permit=['interest','nextAction','nextActionDate','value','consentBasis','consentDate','consentEvidence'];
+   const permit=['interest','nextAction','nextActionDate','nextActionTime','value','consentBasis','consentDate','consentEvidence'];
    if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'Lead identity and source cannot be modified here');
    const d=await validateFields(req,m,input,session,true);
    // Empty submitted consent fields are still an attempted update; do not silently discard them.
@@ -148,7 +173,7 @@ router.patch('/records/:module/:id',async(req,res)=>{
     }
     doc.consent_basis=plan.basis;doc.consent_date=plan.date;doc.consent_text=plan.text;doc.consent_evidence_file=fileId;doc.consent_evidence_file_name=fileName;
    }
-   doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>['interest','nextAction','nextActionDate'].includes(k)))};if(d.value!==undefined)doc.value=d.value;
+   doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>k==='interest')),...leadFollowupChanges(doc.custom_fields,input)};if(d.value!==undefined)doc.value=d.value;
   }else{
    const permit={
     estate:['class','lifecycle','location','lga','state','grossArea','netArea','priceBasis','titleRoute','launchDate','layoutReference','accessRoad'],
