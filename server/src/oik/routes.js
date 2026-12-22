@@ -1,4 +1,5 @@
 import {Router} from 'express';
+import emailMarketingRouter from './emailMarketingRoutes.js';
 import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
@@ -37,6 +38,7 @@ const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
 router.use(requireAuth);
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
+router.use('/email-marketing',emailMarketingRouter);
 router.use('/social-publishing',socialPublishingRouter);
 router.use('/website-listings',websiteListingsRouter);
 router.use('/social-connections',socialConnectionsRouter);

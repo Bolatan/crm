@@ -17,7 +17,7 @@ import {deliverTestMessage} from './smtpTestRules.js';
 export function smtpConfigured(){
  return process.env.OIK_SMTP_ENABLED==='true'&&Boolean(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS&&(process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER));
 }
-async function transport(fast=false){
+export async function transport(fast=false){
  const port=Number(process.env.SMTP_PORT||587);
  if(![465,587,2525,25].includes(port))throw Object.assign(Error('Invalid SMTP port'),{code:'INVALID_SMTP_PORT'});
  const {default:nodemailer}=await import('nodemailer');

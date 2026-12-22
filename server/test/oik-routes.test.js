@@ -47,3 +47,20 @@ test('media upload and preview require authentication, malformed public capabili
  assert.equal((await fetch(basePath+'/social-publishing/media/'+id+'/preview')).status,401);
  assert.equal((await fetch(basePath+'/public/social-media/bad.mp4')).status,404);
 });
+
+test('marketing campaigns, consent changes and cron are protected',async()=>{
+ for(const path of ['/backend/v1/oik/email-marketing','/backend/v1/oik/email-marketing/consents'])assert.equal((await fetch(base+path)).status,401);
+ for(const path of ['/backend/v1/oik/email-marketing/campaigns','/backend/v1/oik/email-marketing/consents/64b000000000000000000001','/backend/v1/oik/email-marketing/campaigns/64b000000000000000000001/send'])assert.equal((await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
+ assert.equal((await fetch(base+'/backend/v1/oik/public/email-unsubscribe/invalid')).status,404);
+ assert.equal((await fetch(base+'/backend/v1/oik/public/email-unsubscribe/invalid',{method:'POST'})).status,404);
+ process.env.OIK_EMAIL_BOUNCE_WEBHOOK_SECRET='test-secret-'.repeat(4);
+ assert.equal((await fetch(base+'/backend/v1/oik/public/email-bounce',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
+ delete process.env.OIK_EMAIL_BOUNCE_WEBHOOK_SECRET;
+ process.env.CRON_SECRET='test-cron-secret';
+ assert.equal((await fetch(base+'/backend/jobs/oik-email-marketing')).status,401);
+ delete process.env.CRON_SECRET;
+ const {unsubscribeToken}=await import('../src/oik/emailMarketingRules.js');
+ const token=unsubscribeToken('64b000000000000000000001',process.env.JWT_SECRET);
+ const landing=await fetch(base+'/backend/v1/oik/public/email-unsubscribe/'+token);
+ assert.equal(landing.status,200);assert.match(await landing.text(),/Confirm unsubscribe/);
+});

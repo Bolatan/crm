@@ -18,7 +18,7 @@ export const MODULES = {
  referral:'Referral Partners', referral_commission:'Referral Commissions', export_request:'Export Requests', inspection:'Inspections', subscription:'Subscriptions & Allocations',
  payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
  client_document:'Client Documents',document_template:'Document Templates', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
- maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals',
+ maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals', email_marketing:'Email Marketing',
  privacy_request:'Privacy & Compliance Requests', governance:'Compliance Readiness', dashboard:'Dashboard', reports:'Reports', users:'Users', teams:'Teams',
  permissions:'Roles & Permissions', audit:'Audit Trail', migration:'Migration Readiness'
 };
@@ -37,6 +37,7 @@ export function ceiling(role,module){
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
  if(module==='website_listing')return role==='admin'?grant('all','edit'):['board','sales_head','telesales_supervisor','telesales','field_sales','finance','legal','cx','facility','compliance'].includes(role)?grant('all'):none();
  if(module==='teams')return role==='admin'?grant('all','create edit'):none();
+ if(module==='email_marketing')return role==='admin'?grant('all','create edit approve'):role==='sales_head'?grant('all','create edit'):role==='compliance'?grant('all','approve'):none();
  if(role==='admin')return grant('all','create edit delete export approve');
  if(['users','permissions','migration'].includes(module))return none();
  if(module==='document_template')return role==='legal'?grant('all','create approve'):none();
