@@ -23,7 +23,20 @@ export function leadConsentPlan(details,mode,attachment,existing={},now=new Date
 }
 export const ASSIGNABLE_MODULES=['lead','client','inspection','subscription','opportunity','ticket','maintenance'];
 export function eligibleAssignee(user,module,overrides={}){
- if(!user||user.active!==true||user.mustSetPassword===true||['buyer','agent','board'].includes(roleFor(user.role))||!ASSIGNABLE_MODULES.includes(module))return false;
+ if(!user||user.active!==true||user.mustSetPassword===true||user.passwordResetRequired===true||['buyer','agent','board'].includes(roleFor(user.role))||!ASSIGNABLE_MODULES.includes(module))return false;
  const r=roleFor(user.role);
  return effective(r,module,overrides?.[r]?.[module]).scope!=='none';
+}
+
+// Treat legacy representatives as internal Telesales Executives too. Never include external agents.
+export const isInternalTelesales=user=>roleFor(user?.role)==='telesales';
+export function telesalesAvailability(users,overrides={}){
+ const counts={eligible:0,inactive:0,setupRequired:0,permissionDenied:0};
+ for(const user of users.filter(isInternalTelesales)){
+  if(user.active!==true)counts.inactive++;
+  else if(user.mustSetPassword===true||user.passwordResetRequired===true)counts.setupRequired++;
+  else if(eligibleAssignee(user,'lead',overrides))counts.eligible++;
+  else counts.permissionDenied++;
+ }
+ return counts;
 }

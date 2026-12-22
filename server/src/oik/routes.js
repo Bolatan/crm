@@ -17,7 +17,7 @@ import {OikConfig,OikSession,OikAudit,OikNotice,OikRecoveryRate,audit} from './m
 import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
-import {leadConsentPlan,hasConsentFields,ASSIGNABLE_MODULES,eligibleAssignee} from './leadConsentRules.js';
+import {leadConsentPlan,hasConsentFields,ASSIGNABLE_MODULES,eligibleAssignee,isInternalTelesales,telesalesAvailability} from './leadConsentRules.js';
 import {titleOverrideInput,hasUnitTitleOverride} from './unitTitleOverrideRules.js';
 import {create,transition,validateFields,checkEstate,checkUnitTitle,touchEstate} from './workflow.js';
 import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment,requireEvidence} from './files.js';
@@ -210,8 +210,15 @@ router.get('/records/:module/:id/assignees',async(req,res)=>{
  if(!ASSIGNABLE_MODULES.includes(m))fail(422,'Record cannot be reassigned');
  await load(req,m,id,null,'edit');
  const config=await OikConfig.findOne({key:'permissions'}).lean();
- const users=await User.find({active:true,mustSetPassword:{$ne:true},...assignmentScope(req)}).select('name role team active mustSetPassword').sort({name:1,_id:1}).lean();
- res.json({users:users.filter(u=>eligibleAssignee(u,m,config?.value)).map(u=>({id:String(u._id),name:u.name,role:accountRoleFor(u.role),team:u.team||''}))});
+ const users=await User.find({active:true,mustSetPassword:{$ne:true},...assignmentScope(req)}).select('name role team active mustSetPassword passwordResetRequired').sort({name:1,_id:1}).lean();
+ const eligible=users.filter(u=>eligibleAssignee(u,m,config?.value));
+ // Only count in-scope executives; do not expose information about excluded staff.
+ let telesales;
+ if(m==='lead'&&!eligible.some(isInternalTelesales)){
+  const executives=await User.find({role:{$in:['telesales','rep']},...assignmentScope(req)}).select('role active mustSetPassword passwordResetRequired').lean();
+  telesales=telesalesAvailability(executives,config?.value);
+ }
+ res.json({users:eligible.map(u=>({id:String(u._id),name:u.name,role:accountRoleFor(u.role),team:u.team||''})),...(telesales?{telesales}:{})});
 });
 router.post('/records/:module/:id/assign',async(req,res)=>{
  const {module:m,id}=req.params;hardRole(req,'admin','sales_head','telesales_supervisor');
