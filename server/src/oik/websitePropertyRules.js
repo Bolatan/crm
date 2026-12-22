@@ -5,6 +5,7 @@ export function validSignature(raw,signature,secret){
 }
 const trim=(v,n)=>typeof v==='string'?v.trim().slice(0,n):undefined;
 const num=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:undefined;
+const roomCount=v=>Number.isInteger(v)&&v>=0&&v<=1000?v:undefined;
 const enumOf=(v,choices)=>choices.includes(v)?v:undefined;
 export const validSourceId=v=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v);
 function link(v){
@@ -29,7 +30,7 @@ export function normalizeWebsiteProperty(body){
  return {sourceId,revision,operation,snapshot:{
   title,type,status,listingStatus,listingId:trim(p.listingId,200),location:trim(p.location,200),state:trim(p.state,100),
   priceMinor:p.priceMinor,currency:'NGN',priceLabel:trim(p.priceLabel,100),description:trim(p.description,6000),
-  bedrooms:num(p.bedrooms),bathrooms:num(p.bathrooms),parkingSpaces:num(p.parkingSpaces),areaSqm:num(p.areaSqm),
+  bedrooms:num(p.bedrooms),bqRooms:roomCount(p.bqRooms),bathrooms:num(p.bathrooms),parkingSpaces:num(p.parkingSpaces),areaSqm:num(p.areaSqm),
   featured:p.featured===true,verified:p.verified===true,verificationStatus:enumOf(p.verificationStatus,['pending','verified','rejected']),
   image:link(p.image),images:Array.isArray(p.images)?p.images.slice(0,50).map(link).filter(Boolean):[],virtualTourUrl:link(p.virtualTourUrl),media,
  }};
