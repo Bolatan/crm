@@ -1,4 +1,4 @@
-import {CONSENT,effective,roleFor} from './policy.js';
+import {CONSENT,effective,roleFor,operationalRoles} from './policy.js';
 import {DomainError} from '../services/domainError.js';
 const fail=message=>{throw new DomainError(422,message);};
 const consentKeys=['consentBasis','consentDate','consentEvidence'];
@@ -23,13 +23,12 @@ export function leadConsentPlan(details,mode,attachment,existing={},now=new Date
 }
 export const ASSIGNABLE_MODULES=['lead','client','inspection','subscription','opportunity','ticket','maintenance'];
 export function eligibleAssignee(user,module,overrides={}){
- if(!user||user.active!==true||user.mustSetPassword===true||user.passwordResetRequired===true||['buyer','agent','board'].includes(roleFor(user.role))||!ASSIGNABLE_MODULES.includes(module))return false;
- const r=roleFor(user.role);
- return effective(r,module,overrides?.[r]?.[module]).scope!=='none';
+ if(!user||user.active!==true||user.mustSetPassword===true||user.passwordResetRequired===true||['buyer','agent'].includes(roleFor(user.role))||!ASSIGNABLE_MODULES.includes(module))return false;
+ return operationalRoles(user).some(r=>!['buyer','agent','board','hr'].includes(r)&&effective(r,module,overrides?.[r]?.[module]).scope!=='none');
 }
 
 // Treat legacy representatives as internal Telesales Executives too. Never include external agents.
-export const isInternalTelesales=user=>roleFor(user?.role)==='telesales';
+export const isInternalTelesales=user=>operationalRoles(user).includes('telesales');
 export function telesalesAvailability(users,overrides={}){
  const counts={eligible:0,inactive:0,setupRequired:0,permissionDenied:0};
  for(const user of users.filter(isInternalTelesales)){

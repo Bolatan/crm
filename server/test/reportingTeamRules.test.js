@@ -23,7 +23,7 @@ test('metrics distinguish current owners and external referral attribution with 
 });
 
 test('administrators can report across all sales agents without a team or supervisor filter',()=>{
- for(const role of ['admin','super_admin','board'])assert.deepEqual(reportingPerformanceQuery(role,'admin-id','North'),{role:{$in:REPORT_ROLES}});
+ for(const role of ['admin','super_admin','board'])assert.deepEqual(reportingPerformanceQuery(role,'admin-id','North'),{$or:[{role:{$in:REPORT_ROLES}},{assignedRoles:{$in:REPORT_ROLES}}]});
  for(const role of ['manager','sales_head','telesales_supervisor'])assert.deepEqual(reportingPerformanceQuery(role,'s','North'),reportingTeamQuery('s','North'));
  for(const role of ['rep','telesales','field_sales','agent','buyer','finance','legal','compliance'])assert.equal(reportingPerformanceQuery(role,'u','North'),null);
 });

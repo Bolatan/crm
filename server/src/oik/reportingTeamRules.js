@@ -1,11 +1,13 @@
+import {operationalRoles} from './policy.js';
 // Direct reporting relationships do not grant additional roles or module permissions.
 export const SUPERVISOR_ROLES=['manager','sales_head','telesales_supervisor'];
 export const REPORT_ROLES=['rep','telesales','field_sales','agent'];
-export const isSupervisorRole=role=>SUPERVISOR_ROLES.includes(role);
-export const isReportRole=role=>REPORT_ROLES.includes(role);
+const matchesRoles=(value,roles)=>typeof value==='string'?roles.includes(value):operationalRoles(value).some(r=>roles.includes(r));
+export const isSupervisorRole=role=>matchesRoles(role,SUPERVISOR_ROLES);
+export const isReportRole=role=>matchesRoles(role,REPORT_ROLES);
 export function reportingAssignmentError(member,supervisor){
- if(!isReportRole(member.role))return 'Only sales representatives, telesales, field sales and external agents can be assigned';
- if(!supervisor||!supervisor.active||!isSupervisorRole(supervisor.role))return 'Select an active sales manager or telesales supervisor';
+ if(!isReportRole(member))return 'Only sales representatives, telesales, field sales and external agents can be assigned';
+ if(!supervisor||!supervisor.active||!isSupervisorRole(supervisor))return 'Select an active sales manager or telesales supervisor';
  // MongoDB lean documents expose _id rather than the Mongoose id virtual.
  // A not-yet-created member has no identifier and cannot be the supervisor.
  const memberId=member._id??member.id,supervisorId=supervisor._id??supervisor.id;
@@ -16,16 +18,16 @@ export function reportingAssignmentError(member,supervisor){
 // Non-null and explicitly cleared assignments take precedence over the legacy team.
 // Users without the field retain their original same-team association.
 export function reportingTeamQuery(id,team){
- return {$or:[{supervisorId:id,role:{$in:REPORT_ROLES}},...(team?[{team,supervisorId:{$exists:false}}]:[])]};
+ return {$or:[{supervisorId:id,$or:[{role:{$in:REPORT_ROLES}},{assignedRoles:{$in:REPORT_ROLES}}]},...(team?[{team,supervisorId:{$exists:false}}]:[])]};
 }
 // Administrator roles may inspect all sales agents, including those without a supervisor.
 export function reportingPerformanceQuery(role,id,team){
- if(['admin','super_admin','board'].includes(role))return {role:{$in:REPORT_ROLES}};
+ if(['admin','super_admin','board'].includes(role))return {$or:[{role:{$in:REPORT_ROLES}},{assignedRoles:{$in:REPORT_ROLES}}]};
  if(isSupervisorRole(role))return reportingTeamQuery(id,team);
  return null;
 }
 export function reportMembers(rows,selfId){
- return rows.filter(u=>String(u._id)!==String(selfId)&&isReportRole(u.role));
+ return rows.filter(u=>String(u._id)!==String(selfId)&&isReportRole(u));
 }
 export const leadProgress=status=>['qualified','nurturing','converted','won'].includes(status);
 export const leadConverted=status=>['converted','won'].includes(status);

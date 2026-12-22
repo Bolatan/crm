@@ -12,7 +12,26 @@ export const accountRoleFor = role => ({manager:'sales_head',rep:'telesales'}[ro
 export const roleFor = role => role === 'super_admin' ? 'admin' : accountRoleFor(role);
 export const isSuperAdmin = req => req.user?.role === 'admin' && req.user?.accountRole === 'super_admin';
 export const INSPECTION_OUTCOME_ROLES=['field_sales','facility','telesales'];
-export const departmentAllowed=(req,roles)=>roles.includes(roleFor(req.user?.role))||(isSuperAdmin(req)&&roles.some(r=>!['buyer','agent'].includes(r)));
+// The primary role remains backward-compatible; the validated assigned list is authoritative in controlled mode.
+export const EXCLUSIVE_ROLES=['admin','super_admin','agent','buyer'];
+export function accountRolesFor(user){
+ const primary=accountRoleFor(user?.accountRole||user?.role);
+ if(!Object.hasOwn(ROLES,primary))return [];
+ if(EXCLUSIVE_ROLES.includes(primary))return [primary];
+ return [...new Set([primary,...(Array.isArray(user?.assignedRoles)?user.assignedRoles.map(accountRoleFor):[])])].filter(r=>Object.hasOwn(ROLES,r)&&!EXCLUSIVE_ROLES.includes(r));
+}
+export const operationalRoles=user=>accountRolesFor(user).map(roleFor);
+export const hasAnyRole=(user,roles)=>operationalRoles(user).some(r=>roles.includes(r));
+export const departmentAllowed=(req,roles)=>hasAnyRole(req.user,roles)||(isSuperAdmin(req)&&roles.some(r=>!['buyer','agent'].includes(r)));
+export function parseAssignedRoles(input,primary){
+ const requested=input===undefined?[primary]:input;
+ if(!Array.isArray(requested)||!requested.length||requested.length>Object.keys(ROLES).length||requested.some(r=>typeof r!=='string'||!Object.hasOwn(ROLES,r)))throw Error('Select at least one valid user role');
+ const roles=[...new Set(requested)];
+ if(roles.length>1&&roles.some(r=>EXCLUSIVE_ROLES.includes(r)))throw Error('Administrator and external account roles must remain separate');
+ // HR remains the primary identity whenever assigned so delegated account-administration safeguards cannot be bypassed.
+ const first=roles.includes('hr')?'hr':roles.includes(primary)?primary:roles[0];
+ return {role:first,assignedRoles:[first,...roles.filter(r=>r!==first)]};
+}
 export const MODULES = {
  estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', website_listing:'Website Listings', due_diligence:'Due Diligence',
  title_document:'Title Documents', lead:'Leads', client:'Clients', company:'Company Accounts', opportunity:'Sales Pipeline',
@@ -91,6 +110,17 @@ export function ceiling(role,module){
  return none();
 }
 const rank={none:0,own:1,team:2,all:3};
+export const PERMISSION_ACTIONS=['create','edit','delete','export','approve'];
+export function roleGrants(user,module,overrides={},action='read',requiredRoles){
+ const roles=operationalRoles(user);
+ const permitted=requiredRoles?(isSuperAdmin({user})&&requiredRoles.some(r=>!['buyer','agent'].includes(r))?roles:roles.filter(r=>requiredRoles.includes(r))):roles;
+ return permitted.map(role=>({role,...effective(role,module,overrides?.[role]?.[module])})).filter(p=>p.scope!=='none'&&(action==='read'||p[action]===true));
+}
+export function combineGrants(grants){
+ const highest=grants.reduce((best,g)=>rank[g.scope]>rank[best]?g.scope:best,'none');
+ return {...none(),scope:highest,...Object.fromEntries(PERMISSION_ACTIONS.map(a=>[a,grants.some(g=>g[a]===true)]))};
+}
+export const strongestGrant=grants=>grants.reduce((best,g)=>!best||rank[g.scope]>rank[best.scope]?g:best,null);
 export function effective(role,module,override){
  const cap=ceiling(role,module);
  if(!override||roleFor(role)==='admin')return cap;

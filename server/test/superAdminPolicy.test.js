@@ -8,7 +8,7 @@ test('super admin has all-scope module permissions within supported workflow act
  assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'super_admin'}}),true);
  assert.equal(isSuperAdmin({user:{role:'admin',accountRole:'admin'}}),false);
  for(const m of Object.keys(MODULES)){
-  const expected=m==='website_listing'?{scope:'all',create:false,edit:true,delete:false,export:false,approve:false}:m==='teams'?{scope:'all',create:true,edit:true,delete:false,export:false,approve:false}:m==='email_marketing'?{scope:'all',create:true,edit:true,delete:false,export:false,approve:true}:{scope:'all',create:true,edit:true,delete:true,export:true,approve:true};
+  const expected=m==='activity'?{scope:'all',create:false,edit:false,delete:false,export:false,approve:false}:m==='website_listing'?{scope:'all',create:false,edit:true,delete:false,export:false,approve:false}:m==='teams'?{scope:'all',create:true,edit:true,delete:false,export:false,approve:false}:m==='email_marketing'?{scope:'all',create:true,edit:true,delete:false,export:false,approve:true}:{scope:'all',create:true,edit:true,delete:true,export:true,approve:true};
   assert.deepEqual(ceiling('super_admin',m),expected);
   assert.deepEqual(effective('super_admin',m,{scope:'none'}),ceiling('super_admin',m));
  }

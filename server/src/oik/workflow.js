@@ -15,12 +15,12 @@ import Lead from '../models/Lead.js';
 import {normaliseEmail,normalisePhone} from '../services/normalize.js';
 import {audit} from './models.js';
 import {FIELDS} from './fields.js';
-import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts} from './access.js';
+import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts,grants,permittedRole} from './access.js';
 import {queueClient} from './queue.js';
 import {queueInspection,queueTransaction} from './transactionNotices.js';
 import {completedAgreement} from './signatures.js';
 import {requireEvidence} from './files.js';
-import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin,INSPECTION_OUTCOME_ROLES} from './policy.js';
+import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin,INSPECTION_OUTCOME_ROLES,operationalRoles} from './policy.js';
 
 const requiredText=(value,label,max=4000)=>{
  if(typeof value!=='string'||!value.trim()||value.length>max)fail(422,label+' is required');
@@ -92,9 +92,17 @@ const createRecord=async(req,m,title,details,status,session,amountMinor=0)=>{
  return doc;
 };
 const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(409,'Current state does not permit that action');};
+const createDepartments={due_diligence:['legal'],title_document:['legal'],document_template:['legal'],referral_commission:['sales_head'],subscription:['telesales','telesales_supervisor'],purchase_receipt:['telesales','telesales_supervisor','sales_head','facility'],allocation:['sales_head'],client_document:['legal'],tenancy:['facility']};
+const transitionDepartments={inspection:INSPECTION_OUTCOME_ROLES,client:['legal'],subscription:['telesales','telesales_supervisor'],purchase_receipt:['finance'],title_document:['legal'],client_document:['legal'],tenancy:['facility'],maintenance:['facility'],document_template:['legal'],referral_commission:['finance'],export_request:['admin']};
+function actionDepartments(m,action){
+ if(m==='resale')return ['resale_cancel','list','resale_offer'].includes(action)?['sales_head']:action==='resale_settle'?['finance']:['legal'];
+ if(m==='marketing_item')return action==='publish'?['sales_head','telesales','telesales_supervisor','field_sales']:['admin','compliance','social_media_manager'];
+ return transitionDepartments[m];
+}
+
 export async function create(req,m,body,session,socialPublication=null){
- await allowed(req,m,'create');
- if(m==='marketing_item'&&role(req)==='social_media_manager'&&!socialPublication)fail(403,'Use Social Media Publishing to submit integrated posts');
+ const departments=m==='marketing_item'&&!socialPublication?operationalRoles(req.user).filter(r=>r!=='social_media_manager'):createDepartments[m];
+ await allowed(req,m,'create',departments);
  const title=requiredText(body.title,'Title',200);
  const scope=m==='marketing_item'?marketingScope(socialPublication?.category,body.details?.estateId,body.details?.unitId):null;
  if(scope?.error)fail(422,scope.error);
@@ -156,7 +164,7 @@ export async function create(req,m,body,session,socialPublication=null){
  if(m==='export_request'){
   if(!Object.hasOwn(FIELDS,details.requestedModule)||details.requestedModule==='export_request')fail(422,'Select a record module');
   const permission=await allowed(req,details.requestedModule);
-  if(!exportRequestAllowed(role(req),permission))fail(403,'Only internal staff without export rights may request an export of their accessible module');
+  if(!exportRequestAllowed(await permittedRole(req,'export_request','create'),permission))fail(403,'Only internal staff without export rights may request an export of their accessible module');
   details.requesterId=req.user.id;status='requested';
  }
  if(m==='opportunity'){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');status='enquiry';amount=details.valueMinor;}
@@ -228,10 +236,10 @@ export async function create(req,m,body,session,socialPublication=null){
  return created;
 }
 export async function transition(req,m,id,action,input,session){
- const doc=await load(req,m,id,session);
- const before={status:doc.status,details:doc.details?structuredClone(doc.details):undefined};
  const approve=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer','commission_approve','commission_paid','export_review','export_deny','export_fulfill','template_approve'].includes(action);
- await allowed(req,m,approve?'approve':'edit');
+ const permissionAction=approve?'approve':'edit';
+ const doc=await load(req,m,id,session,permissionAction,actionDepartments(m,action));
+ const before={status:doc.status,details:doc.details?structuredClone(doc.details):undefined};
  const proof=()=>requiredText(input,'Evidence / reference');
  const now=new Date();
  if(m==='lead'){
@@ -358,7 +366,11 @@ export async function transition(req,m,id,action,input,session){
   else if(action==='rate'){state(doc,['resolved']);const v=Number(input);if(!Number.isInteger(v)||v<1||v>5)fail(422,'Rating must be 1–5');x.satisfaction=v;}else fail(422,'Invalid ticket action');
  }else if(m==='marketing_item'){
   if(action==='approve'||action==='reject'){
-   const authority=isSuperAdmin(req)&&!x.socialPublication?'super_admin':marketingReviewAuthority(role(req),x.socialPublication);
+   let authority=isSuperAdmin(req)&&!x.socialPublication?'super_admin':null;
+   if(!authority)for(const candidate of ['admin','social_media_manager','compliance']){
+    const current=marketingReviewAuthority(candidate,x.socialPublication);if(!current||!(await grants(req,m,'approve',[candidate])).some(g=>g.role===candidate))continue;
+    try{await load(req,m,id,session,'approve',[candidate]);authority=current;break;}catch(e){if(e.status!==404&&e.status!==403)throw e;}
+   }
    if(!authority)fail(403,'This workflow step belongs to a different department');
    if(!permitsOwnMarketingReview(authority))different(req,doc);
    state(doc,['submitted']);

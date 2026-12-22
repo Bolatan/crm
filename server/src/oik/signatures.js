@@ -6,7 +6,7 @@ import {storedFile,fileBytes} from './files.js';
 import {digest,signatureSeal,verifySeal,readKey} from './artifacts.js';
 import {verifySigningIdentity} from './auth.js';
 import {queueClient,queueMail} from './queue.js';
-import {DAY,isSuperAdmin} from './policy.js';
+import {DAY,isSuperAdmin,hasAnyRole} from './policy.js';
 import {buildSimplePdf} from '../services/simplePdf.js';
 const text=s=>String(s??'');
 const types={subscription:['subscription_form','purchase_contract'],tenancy:['tenancy_agreement']};
@@ -31,8 +31,8 @@ function checkStage(parent,m,kind,renewalEnd){
  }else if(parent.status!=='offer')fail(409,'The lease must be at offer stage');
 }
 async function accessible(req,m,id){
- if(!Object.hasOwn(types,m)||!['legal','admin','buyer'].includes(role(req)))fail(403,'Signing agreements are restricted');
- return load(req,m,id);
+ if(!Object.hasOwn(types,m)||!hasAnyRole(req.user,['legal','admin','buyer']))fail(403,'Signing agreements are restricted');
+ return load(req,m,id,null,'read',['legal','admin','buyer']);
 }
 export async function listSignatures(req,m,id){
  await accessible(req,m,id);
@@ -40,9 +40,9 @@ export async function listSignatures(req,m,id){
  return rows.map(meta);
 }
 export async function requestSignature(req,m,id,input,session){
- hardRole(req,'legal');await allowed(req,'client_document','create');
+ hardRole(req,'legal');await allowed(req,'client_document','create',['legal']);
  if(!Object.hasOwn(types,m)||!types[m]?.includes(input?.kind))fail(422,'Unsupported agreement type');
- const parent=await load(req,m,id,session);
+ const parent=await load(req,m,id,session,'read',['legal']);
  if(!parent.details.clientId)fail(409,'No client linked');
  const renewalEnd=m==='tenancy'&&input.renewalEnd?normalizeDate(input.renewalEnd):null;
  checkStage(parent,m,input.kind,renewalEnd);
@@ -58,8 +58,8 @@ export async function requestSignature(req,m,id,input,session){
 }
 async function envelope(req,m,id,sigId,session=null){
  if(!idValid(sigId)||!types[m])fail(404,'Agreement not found');
- if(!['legal','admin','buyer'].includes(role(req)))fail(403,'Signing agreements are restricted');
- const parent=await load(req,m,id,session);
+ if(!hasAnyRole(req.user,['legal','admin','buyer']))fail(403,'Signing agreements are restricted');
+ const parent=await load(req,m,id,session,'read',['legal','admin','buyer']);
  const doc=await OikSignature.findOne({_id:sigId,module:m,recordId:id}).session(session);
  if(!doc||!same(doc.clientId,parent.details.clientId))fail(404,'Agreement not found');
  if(role(req)==='buyer'&&!same(doc.clientId,req.user.clientId))fail(403,'Agreement belongs to another client');
@@ -75,8 +75,8 @@ export async function signingDocument(req,m,id,sigId){
 }
 export async function signAgreement(req,m,id,sigId,input,atomic){
  const {doc}=await envelope(req,m,id,sigId);
- if(!isSuperAdmin(req)&&!['buyer','legal'].includes(role(req)))fail(403,'Only designated signers can sign');
- if((role(req)==='buyer'&&doc.status!=='awaiting_client')||((role(req)==='legal'||isSuperAdmin(req))&&(doc.status!=='awaiting_company'||same(doc.createdBy,req.user.id))))fail(403,'This signing step is not assigned to you');
+ if(!isSuperAdmin(req)&&!hasAnyRole(req.user,['buyer','legal']))fail(403,'Only designated signers can sign');
+ if((role(req)==='buyer'&&doc.status!=='awaiting_client')||((hasAnyRole(req.user,['legal'])||isSuperAdmin(req))&&(doc.status!=='awaiting_company'||same(doc.createdBy,req.user.id))))fail(403,'This signing step is not assigned to you');
  if(input?.documentHash!==doc.fileSha256)fail(409,'Review the current document version before signing');
  const signer=await verifySigningIdentity(req,input);
  return atomic(async session=>{
@@ -91,7 +91,7 @@ export async function signAgreement(req,m,id,sigId,input,atomic){
    current.clientSignature=signer;current.status='awaiting_company';
    const officers=await User.find({active:true,role:{$in:['legal','super_admin']},_id:{$ne:current.createdBy}}).select('_id').session(session);for(const u of officers)await queueMail({key:'sign-company:'+current.id+':'+u.id,recipientType:'user',recipientId:u.id,kind:'signature_request',module:m,recordId:id,subject:'Agreement awaiting company signature',text:'A client has electronically signed an agreement. Sign in to review the document and countersign if authorized.',reminder:{type:'signature',signatureId:current.id,status:'awaiting_company'}},session);
   }else{
-   await allowed(req,'client_document','approve');
+   await allowed(req,'client_document','approve',['legal']);
    if(current.status!=='awaiting_company'||same(current.createdBy,signer.userId)||same(current.clientSignature?.userId,signer.userId))fail(403,'A different authorized company signatory must countersign');
    current.companySignature=signer;current.completedAt=new Date();current.status='completed';current.seal=signatureSeal(sealPayload(current));
   }
@@ -102,7 +102,7 @@ export async function signAgreement(req,m,id,sigId,input,atomic){
  });
 }
 export async function cancelSignature(req,m,id,sigId,session){
- hardRole(req,'legal');await allowed(req,'client_document','create');
+ hardRole(req,'legal');await allowed(req,'client_document','create',['legal']);
  const {doc}=await envelope(req,m,id,sigId,session);
  if(!['awaiting_client','awaiting_company'].includes(doc.status))fail(409,'Only unsigned or partly signed requests can be cancelled');
  doc.status='cancelled';await doc.save({session});await audit(req,'signature_cancelled',m,id,{after:{signatureId:doc.id}},session);return meta(doc);

@@ -1,4 +1,4 @@
-import {ROLES,accountRoleFor} from './policy.js';
+import {ROLES,accountRoleFor,accountRolesFor} from './policy.js';
 export const ROLE_TUTORIALS=Object.freeze({
  admin:['Open Administration > Users to invite named users and review access.','Use Roles & Permissions, Audit Trail and Migration Readiness to monitor controls.','Review dashboards and lead assignments; departmental evidence and approval rules still apply.'],
  super_admin:['Open Administration > Users to manage privileged and regular accounts.','Review Roles & Permissions and the audit trail; manage all departmental modules using their normal workflows.','Maintain independent verification, actual payment evidence and MFA; never share an administrator account.'],
@@ -24,10 +24,10 @@ export function accountOrigin(env=process.env){
  return url.origin;
 }
 export function onboardingMessage(user,origin=accountOrigin()){
- const role=accountRoleFor(user.role);
- const steps=ROLE_TUTORIALS[role];
- if(!steps||!ROLES[role])throw Error('Unknown onboarding role');
- return ['Welcome '+user.name+' to OiK Investments CRM.','Your role: '+ROLES[role],
+ const roles=accountRolesFor(user),role=roles[0];
+ const steps=roles.flatMap(r=>ROLE_TUTORIALS[r]||[]);
+ if(!steps.length||!ROLES[role])throw Error('Unknown onboarding role');
+ return ['Welcome '+user.name+' to OiK Investments CRM.',(roles.length>1?'Your roles: ':'Your role: ')+roles.map(r=>ROLES[r]).join(', '),
  'Getting started:','1. Open the single-use invitation link below within 24 hours and choose a strong password.',
  '2. Sign in at '+origin+'/login and enroll your authenticator app when prompted.',
  '3. Enter the six-digit MFA code and open '+origin+'/oik.',

@@ -13,9 +13,10 @@ import {instagramVideo,instagramContinuation} from '../services/instagramVideoPu
 import {audit} from './models.js';
 import {mediaTypes,mediaError,MAX_CHUNK_BASE64,mediaPreviewPath,galleryError,FACEBOOK_GALLERY_LIMIT} from './socialMediaUpload.js';
 import {startMedia,appendMedia,finishMedia,readyMedia,bindMedia,approvedMedia,previewMedia} from './socialMediaStorage.js';
-import {allowed,scoped,load,fail,hardRole,role,serialize} from './access.js';
+import {allowed,scoped,load,fail,hardRole,role,serialize,grants,permittedRole} from './access.js';
 import {create,checkMarketingProperty} from './workflow.js';
 import {dispatchPlan,scheduledSnapshotFilter} from './socialDispatchRules.js';
+import {accountRolesFor,roleFor,accountRoleFor} from './policy.js';
 import {CONTENT_CATEGORIES,PROPERTY_CATEGORY,marketingScope} from './marketingContentRules.js';
 import {getSocialChannelSettings} from './socialConnections.js';
 import {enabledDestinations} from './socialConnectionRules.js';
@@ -34,9 +35,9 @@ const schema=z.object({
  recipients:z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(50).optional(),
  templateId:z.string().regex(/^\d{1,64}$/).optional(),templateFingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict();
-async function consent(req,recipients,session=null){
+async function consent(req,recipients,session=null,action='edit'){
  // The Social Media Manager can validate explicitly entered recipient numbers without browsing lead records.
- const filter=role(req)==='social_media_manager'?{deletedAt:null}:await scoped(req,'lead',session);
+ const filter=(await grants(req,'marketing_item',action,['social_media_manager'])).some(g=>g.role==='social_media_manager')?{deletedAt:null}:await scoped(req,'lead',session);
  const rows=await Lead.find({...filter,consent_whatsapp:true,$and:[{$or:[{normalised_phone:{$in:recipients}},{phone:{$in:recipients}}]}]}).select('phone normalised_phone').session(session).lean();
  const numbers=new Set(rows.flatMap(l=>[l.phone,l.normalised_phone].filter(Boolean).map(v=>String(v).replace(/\D/g,''))));
  if(recipients.some(n=>!numbers.has(n.replace(/\D/g,''))))fail(422,'Every WhatsApp recipient must be an accessible active CRM lead with recorded WhatsApp consent');
@@ -77,7 +78,7 @@ router.get('/',async(req,res)=>{
  const filter=await scoped(req,'marketing_item');
  const rows=await EnterpriseRecord.find({...filter,'details.socialPublication':{$exists:true}}).sort({createdAt:-1}).limit(100);
  const choices=await activeConnectors(),channels=await getSocialChannelSettings();
- res.json({mediaUploadEnabled:p.create,contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,canReview:p.approve&&SOCIAL_REVIEW_ROLES.includes(role(req)),canPublish:p.edit&&SOCIAL_PUBLISH_ROLES.includes(role(req))});
+ res.json({mediaUploadEnabled:p.create,contentCategories:CONTENT_CATEGORIES,records:rows.map(row=>serialize(req,'marketing_item',row)),channels,destinations:enabledDestinations(destinations(choices),channels).map(({version,...d})=>d),role:role(req),canManageConnections:role(req)==='admin',canSubmit:p.create,assignedRoles:accountRolesFor(req.user),canReview:(await grants(req,'marketing_item','approve',SOCIAL_REVIEW_ROLES)).length>0,canPublish:(await grants(req,'marketing_item','edit',SOCIAL_PUBLISH_ROLES)).length>0});
 });
 router.post('/media-upload',async(req,res)=>{
  await allowed(req,'marketing_item','create');
@@ -113,7 +114,7 @@ router.post('/',async(req,res)=>{
  const galleryProblem=galleryError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset,v.mediaAssets);if(galleryProblem)fail(422,galleryProblem);
  const error=mediaError(d.platform,v.mediaType,v.mediaUrl,v.mediaAsset?.assetId||v.mediaAssets?.[0]?.assetId,content);if(error)fail(422,error);
  const row=await atomic(async session=>{
-  if(d.platform==='whatsapp')await consent(req,recipients,session);
+  if(d.platform==='whatsapp')await consent(req,recipients,session,'create');
   const attachments=[];
   for(const a of v.mediaAssets|| (v.mediaAsset?[v.mediaAsset]:[]))attachments.push(await readyMedia(req,a.assetId,d,v.mediaType,session));
   const asset=attachments[0];
@@ -129,7 +130,7 @@ router.post('/',async(req,res)=>{
 });
 async function checkReady(req,id,session,mode,scheduleAt,snapshot=null){
  hardRole(req,...SOCIAL_PUBLISH_ROLES);
- const doc=await load(req,'marketing_item',id,session,'edit');
+ const doc=await load(req,'marketing_item',id,session,'edit',SOCIAL_PUBLISH_ROLES);
  const x=doc.details,s=x.socialPublication;
  if(!s||!x.approvalReference||!x.reviewerId)fail(409,'A current compliance approval is required');
  if(mode==='due'&&(!snapshot||String(s.publisherId)!==String(snapshot.details.socialPublication.publisherId)||s.scheduledAt!==snapshot.details.socialPublication.scheduledAt||+doc.updatedAt!==+snapshot.updatedAt))fail(409,'Scheduled post changed; the next due batch will recheck it');
@@ -151,7 +152,7 @@ async function claim(req,id,mode='legacy',scheduleAt=null,snapshot=null){
   const {doc,plan}=await checkReady(req,id,session,mode,scheduleAt,snapshot);
   const s=doc.details.socialPublication;
   const before={status:doc.status,scheduledAt:s.scheduledAt||null,publisherAuthority:s.publisherAuthority||null};
-  doc.status=plan.status;s.scheduledAt=plan.scheduledAt;s.publisherId=req.user.id;s.publisherAuthority=socialPublisherAuthority(role(req));s.requestedAt=new Date().toISOString();
+  doc.status=plan.status;s.scheduledAt=plan.scheduledAt;s.publisherId=req.user.id;s.publisherAuthority=socialPublisherAuthority(await permittedRole(req,'marketing_item','edit',SOCIAL_PUBLISH_ROLES));s.requestedAt=new Date().toISOString();
   doc.updatedBy=req.user.id;doc.markModified('details');await doc.save({session});
   await audit(req,plan.action,'marketing_item',id,{before,after:{status:doc.status,scheduledAt:s.scheduledAt,destination:s.destination.key,publisherAuthority:s.publisherAuthority}},session);
   return doc;
@@ -216,10 +217,10 @@ router.post('/:id/schedule',async(req,res)=>{
 router.post('/:id/cancel',async(req,res)=>{
  const row=await atomic(async session=>{
   hardRole(req,...SOCIAL_PUBLISH_ROLES);
-  const doc=await load(req,'marketing_item',req.params.id,session,'edit');
+  const doc=await load(req,'marketing_item',req.params.id,session,'edit',SOCIAL_PUBLISH_ROLES);
   if(!doc.details.socialPublication||doc.status!=='scheduled')fail(409,'Only scheduled posts can be cancelled');
   doc.status='cancelled';doc.updatedBy=req.user.id;await doc.save({session});
-  await audit(req,'social_cancel','marketing_item',doc.id,{after:{status:'cancelled',publisherAuthority:socialPublisherAuthority(role(req))}},session);
+  await audit(req,'social_cancel','marketing_item',doc.id,{after:{status:'cancelled',publisherAuthority:socialPublisherAuthority(await permittedRole(req,'marketing_item','edit',SOCIAL_PUBLISH_ROLES))}},session);
   return doc;
  });
  res.json({record:serialize(req,'marketing_item',row)});
@@ -231,7 +232,7 @@ export async function runScheduledSocialPosts(now=new Date()){
   try{
    const staff=await User.findOne({_id:row.details.socialPublication.publisherId,active:true,mustSetPassword:{$ne:true}});
    if(!staff)fail(403,'Scheduling staff account is no longer active');
-   const req={user:{id:staff.id,role:staff.role,team:staff.team,clientId:staff.clientId},ip:null};
+   const req={user:{id:staff.id,role:roleFor(staff.role),accountRole:accountRoleFor(staff.role),assignedRoles:accountRolesFor(staff),team:staff.team,clientId:staff.clientId},ip:null};
    await deliver(req,await claim(req,row.id,'due',null,row));processed++;
   }catch(e){
    if(e.status&&e.status<500){
