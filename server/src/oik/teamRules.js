@@ -1,5 +1,5 @@
 // Team names are exact membership keys used by existing access scopes.
-// Do not silently merge, rename, or change the casing of legacy team names.
+// Rename only explicitly, without merging or silently changing legacy team names.
 const nameKey=name=>name.trim().toLowerCase();
 export function teamInput(body){
  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['name','description'].includes(k)))throw Error('Provide a team name and optional description');
@@ -23,4 +23,22 @@ export function selectableTeam(value,teams){
  if(typeof value!=='string')throw Error('Select a registered team or No team');
  if(value===''||teams.some(t=>t.name===value))return value;
  throw Error('Select an existing team or create one in Administration > Teams');
+}
+
+// Team edits identify the precise existing name (not a case-folded name). The
+// caller persists the catalogue and the optional membership update atomically.
+export function teamEditPlan(teams,body){
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['currentName','name','description'].includes(k))||typeof body.currentName!=='string'||!body.currentName.trim()||(!Object.hasOwn(body,'name')&&!Object.hasOwn(body,'description')))return {status:422,error:'Choose a team and provide its new name or description'};
+ const previous=teams.find(t=>t.name===body.currentName);
+ if(!previous)return {status:404,error:'Team not found or already renamed; refresh the team directory'};
+ let next;
+ try{
+  // Validate the new data, but keep the exact old name for description-only edits.
+  next=teamInput({name:Object.hasOwn(body,'name')?body.name:previous.name,description:Object.hasOwn(body,'description')?body.description:previous.description||''});
+ }catch(e){return {status:422,error:e.message};}
+ if(!Object.hasOwn(body,'name'))next.name=previous.name;
+ const renamed=next.name!==previous.name;
+ if(renamed&&teamNameExists(teams.filter(t=>t.name!==previous.name),next.name))return {status:409,error:'A team with this name already exists'};
+ const team={...previous,...next,registered:true};
+ return {previous,team,teams:teams.map(t=>t.name===previous.name?team:t),membershipUpdate:renamed?{filter:{team:previous.name},update:{$set:{team:team.name}}}:null};
 }
