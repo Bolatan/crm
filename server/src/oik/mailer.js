@@ -12,15 +12,22 @@ import {internal} from './access.js';
 import {decryptSecret} from '../services/crypto.js';
 import {accountOrigin,credentialLink} from './onboarding.js';
 import {tokenDigest} from './credentialMail.js';
+import {deliverTestMessage} from './smtpTestRules.js';
 
 export function smtpConfigured(){
  return process.env.OIK_SMTP_ENABLED==='true'&&Boolean(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS&&(process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER));
 }
 async function transport(fast=false){
  const port=Number(process.env.SMTP_PORT||587);
- if(![465,587,2525,25].includes(port))throw Error('Invalid SMTP port');
+ if(![465,587,2525,25].includes(port))throw Object.assign(Error('Invalid SMTP port'),{code:'INVALID_SMTP_PORT'});
  const {default:nodemailer}=await import('nodemailer');
  return nodemailer.createTransport({host:process.env.SMTP_HOST,port,secure:port===465,requireTLS:port!==465,auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS},connectionTimeout:fast?2000:7000,greetingTimeout:fast?2000:7000,socketTimeout:fast?3000:10000,tls:{rejectUnauthorized:true},disableFileAccess:true,disableUrlAccess:true});
+}
+// A diagnostic is deliberately synchronous and never enters the retry queue.
+export async function sendSmtpTest(recipient){
+ const smtp=await transport(true);
+ try{return await deliverTestMessage(smtp,process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,recipient);}
+ finally{smtp.close();}
 }
 async function recipient(job){
  if(job.credential?.kind){

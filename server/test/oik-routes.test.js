@@ -9,8 +9,9 @@ let server,base;
 before(async()=>{server=app.listen(0);await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port;});
 after(()=>server.close());
 test('controlled routes require authentication; legacy alternate endpoints cannot bypass gates',async()=>{
- for(const path of ['/v1/oik/meta','/v1/oik/teams','/backend/v1/oik/records/property_unit','/v1/oik/permissions','/v1/oik/records/purchase_receipt','/v1/oik/reports','/v1/oik/reports/export','/v1/oik/governance'])assert.equal((await fetch(base+path)).status,401);
+ for(const path of ['/v1/oik/meta','/v1/oik/teams','/backend/v1/oik/records/property_unit','/backend/v1/oik/mail','/v1/oik/permissions','/v1/oik/records/purchase_receipt','/v1/oik/reports','/v1/oik/reports/export','/v1/oik/governance'])assert.equal((await fetch(base+path)).status,401);
  assert.equal((await fetch(base+'/backend/v1/oik/teams',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Sales'})})).status,401);
+ assert.equal((await fetch(base+'/backend/v1/oik/mail/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recipient:'test@example.com'})})).status,401);
  for(const path of ['/v1/enterprise','/backend/v1/sales','/v1/marketing/posts','/v1/inventory/units/import','/v1/leads/capture','/v1/portal/records','/webhooks/meta','/v1/payment-gateways']){
   assert.equal((await fetch(base+path)).status,403,path);
  }
