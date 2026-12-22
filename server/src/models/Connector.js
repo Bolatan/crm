@@ -26,6 +26,10 @@ const leadFormSchema = new Schema(
     lastSyncedAt: { type: Date, default: null },
     lastAttemptAt: { type: Date, default: null },
     lastBackfillAt: { type: Date, default: null },
+    recoveryBackfillVersion: { type: Number, default: 0 },
+    recoveryBackfillAttemptAt: { type: Date, default: null },
+    recoveryBackfillAt: { type: Date, default: null },
+    recoveryInterestsRestored: { type: Number, default: 0 },
   },
   { _id: false },
 );
