@@ -1,3 +1,4 @@
+import {unitReferenceForId} from '../services/unitReference.js';
 import {nextBlockCode} from './blockCodes.js';
 import {unitTitleStatus} from './unitTitleOverrideRules.js';
 import {validateTemplate} from './templateRules.js';
@@ -82,8 +83,10 @@ async function setUnit(unit,status,session,extra={}){
  const result=await EnterpriseRecord.updateOne({_id:unit._id,status:unit.status,deletedAt:null},{$set:{status,'details.availability':status,...extra}},{session});if(!result.matchedCount)fail(409,'Unit changed; retry the operation');
 }
 const createRecord=async(req,m,title,details,status,session,amountMinor=0)=>{
- const [doc]=await EnterpriseRecord.create([{kind:kindOf(m),title,status,details,amountMinor,createdBy:req.user.id,updatedBy:req.user.id}],{session});
- await audit(req,'create',m,doc.id,{after:{status,details}},session);
+ const doc=new EnterpriseRecord({kind:kindOf(m),title,status,details,amountMinor,createdBy:req.user.id,updatedBy:req.user.id});
+ if(m==='property_unit'){doc.details.unitNumber=unitReferenceForId(doc._id);doc.markModified('details');}
+ await doc.save({session});
+ await audit(req,'create',m,doc.id,{after:{status,details:doc.details}},session);
  return doc;
 };
 const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(409,'Current state does not permit that action');};
@@ -112,7 +115,7 @@ export async function create(req,m,body,session,socialPublication=null){
  }
  if(m==='property_unit'){
   const estate=await touchEstate(details.estateId,session);
-  details.estateName=estate.title;details.unitNumber=details.unitNumber.toUpperCase();if(details.areaSqm<=0||details.priceMinor<=0)fail(422,'Size and price must be positive');
+  details.estateName=estate.title;if(details.areaSqm<=0||details.priceMinor<=0)fail(422,'Size and price must be positive');
   if(details.blockId){const block=await internal('block',details.blockId,session);if(block.details.estateId!==details.estateId)fail(422,'Block does not belong to estate');
    if(!Number.isSafeInteger(block.details.unitCount)||block.details.unitCount<1)fail(409,'Verify the registered block unit count first');
    const recorded=await EnterpriseRecord.countDocuments({kind:'property_unit',deletedAt:null,'details.blockId':block.id}).session(session);
