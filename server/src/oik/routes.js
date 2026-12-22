@@ -1,6 +1,6 @@
 import {Router} from 'express';
 import emailMarketingRouter from './emailMarketingRoutes.js';
-import {leadAutomationRouter} from './leadAutomation.js';
+import {leadAutomationRouter,sendNearTermLeadReminder} from './leadAutomation.js';
 import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
@@ -123,6 +123,7 @@ router.post('/records/:module',async(req,res)=>{
  const m=req.params.module;
  if(!Object.hasOwn(FIELDS,m))fail(400,'Unsupported record');
  const doc=await atomic(session=>create(req,m,req.body||{},session));
+ if(m==='lead')await sendNearTermLeadReminder(doc._id);
  res.status(201).json({record:serialize(req,m,doc)});
 });
 // Contact comments are append-only and inherit the lead's role/assignment scope.
@@ -195,6 +196,7 @@ router.patch('/records/:module/:id',async(req,res)=>{
   }
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});if(notifyInspection)await queueInspection(doc,session,true);await audit(req,'edit',m,id,{before,after:serialize(req,m,doc)},session);return doc;
  });
+ if(m==='lead'&&['nextAction','nextActionDate','nextActionTime'].some(k=>Object.hasOwn(req.body?.details||{},k)))await sendNearTermLeadReminder(doc._id);
  res.json({record:serialize(req,m,doc)});
 });
 // A unit-only administrative override: independent from legal title verification.
@@ -269,7 +271,7 @@ router.post('/records/:module/:id/assign',async(req,res)=>{
   const old=m==='lead'?doc.owner:doc.details.ownerId;
   if(m==='lead'){doc.owner=uid;doc.assigned_at=new Date();doc.assignment_method='manual';doc.assignment_queue='assigned';}else{doc.details.ownerId=uid;doc.markModified('details');}
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
- });res.json({ok:true});
+ });if(m==='lead')await sendNearTermLeadReminder(id);res.json({ok:true});
 });
 // Compatibility for existing staff directory callers; record assignment uses the scoped endpoint above.
 router.get('/assignees',async(req,res)=>{
