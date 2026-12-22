@@ -79,6 +79,8 @@ const schema = new Schema(
     consent_whatsapp: { type: Boolean, default: false },
     consent_phone: { type: Boolean, default: false },
     consent_text: String,
+    consent_evidence_file: {type:Schema.Types.ObjectId,ref:'OikFile'},
+    consent_evidence_file_name: String,
     consent_policy_url: String,
     consent_form_version: String,
     consent_captured_at: Date,

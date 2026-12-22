@@ -16,9 +16,10 @@ import {OikConfig,OikSession,OikAudit,OikNotice,OikRecoveryRate,audit} from './m
 import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
+import {leadConsentPlan,hasConsentFields,ASSIGNABLE_MODULES,eligibleAssignee} from './leadConsentRules.js';
 import {titleOverrideInput,hasUnitTitleOverride} from './unitTitleOverrideRules.js';
 import {create,transition,validateFields,checkEstate,checkUnitTitle,touchEstate} from './workflow.js';
-import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from './files.js';
+import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment,requireEvidence} from './files.js';
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
@@ -116,12 +117,23 @@ router.patch('/records/:module/:id',async(req,res)=>{
   const doc=await load(req,m,id,session,'edit');
   const before=serialize(req,m,doc);
   const input=req.body?.details||{};
+  if(m!=='lead'&&(req.body?.consentMode!==undefined||req.body?.consentAttachment!==undefined))fail(422,'Consent attachments are only supported for lead edits');
   let notifyInspection=false;
   if(m==='lead'){
    const permit=['interest','nextAction','nextActionDate','value','consentBasis','consentDate','consentEvidence'];
    if(Object.keys(input).some(k=>!permit.includes(k)))fail(422,'Lead identity and source cannot be modified here');
    const d=await validateFields(req,m,input,session,true);
-   if(d.consentBasis||d.consentDate||d.consentEvidence){if(!d.consentBasis||!d.consentDate||!d.consentEvidence)fail(422,'Record the complete lawful basis and evidence');doc.consent_basis=d.consentBasis;doc.consent_date=d.consentDate;doc.consent_text=d.consentEvidence;}
+   // Empty submitted consent fields are still an attempted update; do not silently discard them.
+   const attempted=hasConsentFields(input)||req.body?.consentMode!==undefined||req.body?.consentAttachment!==undefined;
+   if(attempted){
+    const plan=leadConsentPlan(d,req.body?.consentMode===undefined?'text':req.body.consentMode,req.body?.consentAttachment,doc);
+    let fileId=null,fileName=null;
+    if(plan.mode==='file'){
+     if(plan.attachment){const file=await uploadFile(req,'lead',id,{...plan.attachment,category:'consent_evidence'},session,{leadConsent:true});fileId=file.id;fileName=file.name;}
+     else{fileId=await requireEvidence(plan.existingId,'lead',id,['consent_evidence'],session);fileName=doc.consent_evidence_file_name;}
+    }
+    doc.consent_basis=plan.basis;doc.consent_date=plan.date;doc.consent_text=plan.text;doc.consent_evidence_file=fileId;doc.consent_evidence_file_name=fileName;
+   }
    doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>['interest','nextAction','nextActionDate'].includes(k)))};if(d.value!==undefined)doc.value=d.value;
   }else{
    const permit={
@@ -188,23 +200,35 @@ router.post('/records/:module/:id/archive',async(req,res)=>{
   doc.deletedAt=new Date();if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'archive',m,id,{before:{status:doc.status},after:{deletedAt:doc.deletedAt}},session);
  });res.json({ok:true});
 });
+function assignmentScope(req){
+ return role(req)==='telesales_supervisor'?{$or:[{_id:req.user.id},...reportingTeamQuery(req.user.id,req.user.team).$or]}:{};
+}
+router.get('/records/:module/:id/assignees',async(req,res)=>{
+ const {module:m,id}=req.params;hardRole(req,'admin','sales_head','telesales_supervisor');
+ if(!ASSIGNABLE_MODULES.includes(m))fail(422,'Record cannot be reassigned');
+ await load(req,m,id,null,'edit');
+ const config=await OikConfig.findOne({key:'permissions'}).lean();
+ const users=await User.find({active:true,mustSetPassword:{$ne:true},...assignmentScope(req)}).select('name role team active mustSetPassword').sort({name:1,_id:1}).lean();
+ res.json({users:users.filter(u=>eligibleAssignee(u,m,config?.value)).map(u=>({id:String(u._id),name:u.name,role:accountRoleFor(u.role),team:u.team||''}))});
+});
 router.post('/records/:module/:id/assign',async(req,res)=>{
  const {module:m,id}=req.params;hardRole(req,'admin','sales_head','telesales_supervisor');
- if(!['lead','client','inspection','subscription','opportunity','ticket','maintenance'].includes(m))fail(422,'Record cannot be reassigned');
+ if(!ASSIGNABLE_MODULES.includes(m))fail(422,'Record cannot be reassigned');
  const uid=req.body?.userId;if(!idValid(uid))fail(422,'Invalid staff member');
  await atomic(async session=>{
-  const assignee=await User.findOne({_id:uid,active:true,...(role(req)==='telesales_supervisor'&&uid!==req.user.id?reportingTeamQuery(req.user.id,req.user.team):{})}).session(session).lean();
-  if(!assignee||['buyer','agent','board'].includes(roleFor(assignee.role)))fail(422,'Select an eligible active staff member in your scope');
-  if(ceiling(assignee.role,m).scope==='none')fail(422,'Staff member cannot access this module');
   const doc=await load(req,m,id,session,'edit');
+  const config=await OikConfig.findOne({key:'permissions'}).session(session).lean();
+  const assignee=await User.findOne({_id:uid,active:true,mustSetPassword:{$ne:true},...assignmentScope(req)}).session(session).lean();
+  if(!eligibleAssignee(assignee,m,config?.value))fail(422,'Select an eligible active staff member in your scope');
   const old=m==='lead'?doc.owner:doc.details.ownerId;
   if(m==='lead')doc.owner=uid;else{doc.details.ownerId=uid;doc.markModified('details');}
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
  });res.json({ok:true});
 });
+// Compatibility for existing staff directory callers; record assignment uses the scoped endpoint above.
 router.get('/assignees',async(req,res)=>{
  hardRole(req,'admin','sales_head','telesales_supervisor');
- const users=await User.find({active:true,...(role(req)==='telesales_supervisor'?{$or:[{_id:req.user.id},...reportingTeamQuery(req.user.id,req.user.team).$or]}:{})}).select('name role team').lean();
+ const users=await User.find({active:true,...assignmentScope(req)}).select('name role team').lean();
  res.json({users:users.filter(u=>!['buyer','agent','board'].includes(roleFor(u.role))).map(u=>({id:String(u._id),name:u.name,role:roleFor(u.role)}))});
 });
 router.get('/reporting-team/performance',async(req,res)=>res.json(await reportingPerformance(req,Number(req.query.days??30))));

@@ -9,6 +9,7 @@ const permits=(roles,r)=>r==='super_admin'||roles.includes(r);
 
 const legal=['legal','admin','compliance'];
 const rules={
+ lead:{consent_evidence:{write:['admin','sales_head','telesales_supervisor','telesales','field_sales'],read:['admin','sales_head','telesales_supervisor','telesales','field_sales','compliance']}},
  client:{kyc:{write:['admin','legal'],read:legal}},
  estate:{property_image:{write:['admin'],read:['admin','legal','compliance','sales_head','telesales_supervisor','telesales','field_sales','facility','finance','board']},survey_plan:{write:['legal','admin'],read:legal},title:{write:['legal','admin'],read:legal},due_diligence:{write:['legal'],read:legal}},
  property_unit:{property_image:{write:['admin','facility'],read:['admin','legal','compliance','sales_head','telesales_supervisor','telesales','field_sales','facility','finance','board','buyer']},survey_plan:{write:['legal','admin'],read:legal}},
@@ -23,12 +24,13 @@ const rules={
 };
 const rule=(m,c)=>Object.hasOwn(rules,m)&&Object.hasOwn(rules[m],c)?rules[m][c]:null;
 const aad=f=>JSON.stringify([String(f._id),f.module,f.recordId,f.category,f.sha256]);
-export function fileCapabilities(r,m){return Object.fromEntries(Object.entries(rules[m]||{}).filter(([,a])=>permits(a.read,r)||permits(a.write,r)).map(([k,a])=>[k,{read:permits(a.read,r),write:permits(a.write,r)}]));}
+export function fileCapabilities(r,m){return Object.fromEntries(Object.entries(rules[m]||{}).filter(([,a])=>permits(a.read,r)||permits(a.write,r)).map(([k,a])=>[k,{read:permits(a.read,r),write:m!=='lead'&&permits(a.write,r)}]));}
 export const fileMeta=f=>({id:String(f._id),module:f.module,recordId:f.recordId,category:f.category,name:f.name,mime:f.mime,size:f.size,sha256:f.sha256,createdAt:f.createdAt});
-export async function uploadFile(req,m,id,input,session){
+export async function uploadFile(req,m,id,input,session,{leadConsent=false}={}){
+ if(m==='lead'&&!leadConsent)fail(403,'Upload consent evidence through Edit Leads so it is linked to the lawful basis');
  const r=fileRole(req),category=input?.category,a=rule(m,category);
  if(!a||!permits(a.write,r))fail(403,'File type is restricted to an authorized department');
- const parent=await load(req,m,id,session);
+ const parent=await load(req,m,id,session,m==='lead'?'edit':'read');
  if(m==='client_document'&&parent.status!=='draft')fail(409,'Issued documents cannot be altered');
  if(m==='title_document'&&parent.status!=='pending')fail(409,'Verified title documents cannot be altered');
  if(m==='purchase_receipt'){await allowed(req,m,'approve');if(parent.status!=='claimed')fail(409,'Bank evidence must be attached before receipt confirmation');}

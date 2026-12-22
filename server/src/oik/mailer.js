@@ -1,5 +1,5 @@
 import {randomUUID,createHash} from 'node:crypto';
-import {OikMail,OikSignature} from './artifactModels.js';
+import {OikMail,OikSignature,OikFile} from './artifactModels.js';
 import {roleFor} from './policy.js';
 import {normaliseEmail} from '../services/normalize.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
@@ -51,8 +51,10 @@ async function recipient(job){
  }
  if(job.recipientType==='lead'){
   if(job.kind!=='inspection_notice'||job.module!=='inspection')return null;
-  const lead=await Lead.findOne({_id:job.recipientId,deletedAt:null}).select('email consent_basis consent_date consent_text').lean();
-  return lead&&hasRecordedBasis(lead.consent_basis,lead.consent_date,lead.consent_text)?normaliseEmail(lead.email):null;
+  const lead=await Lead.findOne({_id:job.recipientId,deletedAt:null}).select('email consent_basis consent_date consent_text consent_evidence_file').lean();
+  if(!lead)return null;
+  const uploaded=lead.consent_evidence_file&&await OikFile.exists({_id:lead.consent_evidence_file,module:'lead',recordId:String(lead._id),category:'consent_evidence'});
+  return hasRecordedBasis(lead.consent_basis,lead.consent_date,lead.consent_text||(uploaded?'Verified stored evidence reference':null))?normaliseEmail(lead.email):null;
  }
  const client=await EnterpriseRecord.findOne({_id:job.recipientId,kind:'client',deletedAt:null}).select('details.email details.consentBasis details.consentDate details.consentEvidence').lean();
  if(job.kind==='transaction_notice'&&!hasRecordedBasis(client?.details?.consentBasis,client?.details?.consentDate,client?.details?.consentEvidence))return null;
