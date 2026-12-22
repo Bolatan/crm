@@ -34,6 +34,7 @@ export async function scoped(req,m,session=null,action='read'){
  const p=await allowed(req,m,action);
  const filter=m==='lead'?{deletedAt:null}:{kind:kindOf(m),deletedAt:null};
  const r=role(req);
+ if(r==='social_media_manager'&&m==='marketing_item')filter['details.socialPublication']={$exists:true,$ne:null};
  if(r==='agent'){
   if(m==='lead')filter.referralAgent=req.user.id;
   if(m==='property_unit')filter.status='available';

@@ -8,7 +8,7 @@ import {getDeskTicket,validTicketId} from '../services/botpressDesk.js';
 import {earnedCommission,exportRequestAllowed} from './completionRules.js';
 import {randomUUID} from 'node:crypto';
 import {marketingScope,marketingReviewEvidence} from './marketingContentRules.js';
-import {marketingReviewAuthority} from './socialPublishingRules.js';
+import {marketingReviewAuthority,permitsOwnMarketingReview} from './socialPublishingRules.js';
 import {validateResaleOffer,verifiedResaleSettlement} from './resaleControls.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -94,6 +94,7 @@ const createRecord=async(req,m,title,details,status,session,amountMinor=0)=>{
 const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(409,'Current state does not permit that action');};
 export async function create(req,m,body,session,socialPublication=null){
  await allowed(req,m,'create');
+ if(m==='marketing_item'&&role(req)==='social_media_manager'&&!socialPublication)fail(403,'Use Social Media Publishing to submit integrated posts');
  const title=requiredText(body.title,'Title',200);
  const scope=m==='marketing_item'?marketingScope(socialPublication?.category,body.details?.estateId,body.details?.unitId):null;
  if(scope?.error)fail(422,scope.error);
@@ -359,7 +360,7 @@ export async function transition(req,m,id,action,input,session){
   if(action==='approve'||action==='reject'){
    const authority=isSuperAdmin(req)&&!x.socialPublication?'super_admin':marketingReviewAuthority(role(req),x.socialPublication);
    if(!authority)fail(403,'This workflow step belongs to a different department');
-   if(authority!=='admin_override')different(req,doc);
+   if(!permitsOwnMarketingReview(authority))different(req,doc);
    state(doc,['submitted']);
    if(x.socialPublication)x.reviewAuthority=authority;
    if(action==='approve'){
