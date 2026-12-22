@@ -7,6 +7,10 @@ const inter = Inter({ subsets: ['latin'] });
 export const metadata: Metadata = {
   title: 'OIK Investments | CRM & Operations',
   description: 'OIK Investments CRM and operations workspace for property sales, finance, contracts and customer accounts.',
+  icons: {
+    icon: '/favicon.ico',
+    apple: '/oik-emblem.png',
+  },
   openGraph: {
     title: 'OIK Investments | CRM & Operations',
     description: 'OIK Investments CRM and operations workspace for property sales, finance, contracts and customer accounts.',

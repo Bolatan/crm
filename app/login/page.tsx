@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Eye, EyeOff, Users } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
+import Image from 'next/image';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -56,7 +57,7 @@ export default function LoginPage() {
     finally{setBusy(false);}
   };
   return <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4"><Card className="w-full max-w-sm">
-    <CardHeader className="items-center space-y-3"><div className="h-10 w-10 rounded-lg bg-slate-900 flex items-center justify-center"><Users className="h-5 w-5 text-white"/></div><CardTitle className="text-lg">OIK Investments CRM</CardTitle><p className="text-sm text-slate-500">{mode==='forgot'?'Recover your account':choosing?'Choose a new password':'Sign in to your workspace'}</p></CardHeader>
+    <CardHeader className="items-center space-y-3"><Image src="/oik-logo.webp" alt="OiK Investment Limited" width={1280} height={652} className="h-auto w-56 max-w-full object-contain" priority unoptimized/><CardTitle className="text-lg">OIK Investments CRM</CardTitle><p className="text-sm text-slate-500">{mode==='forgot'?'Recover your account':choosing?'Choose a new password':'Sign in to your workspace'}</p></CardHeader>
     <CardContent><form onSubmit={submit} className="grid gap-4">
       {notice&&<p role="status" className="text-sm text-emerald-700">{notice}</p>}
       {!choosing&&<div className="grid gap-1.5"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)}/></div>}
