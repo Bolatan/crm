@@ -30,6 +30,7 @@ const schema = new Schema({
   superAdminBootstrapPending: {type:Boolean,default:false},
   passwordHistory: {type:[String],select:false,default:[]},
   active: { type: Boolean, default: true },
+  deletedAt: { type: Date, default: null },
   territories: [{ type: String, trim: true }],
   languages: [{ type: String, lowercase: true, trim: true }],
   campaigns: [{ type: String, trim: true }],
