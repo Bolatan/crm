@@ -20,7 +20,7 @@ export function reportingTeamQuery(id,team){
 }
 // Administrator roles may inspect all sales agents, including those without a supervisor.
 export function reportingPerformanceQuery(role,id,team){
- if(['admin','super_admin'].includes(role))return {role:{$in:REPORT_ROLES}};
+ if(['admin','super_admin','board'].includes(role))return {role:{$in:REPORT_ROLES}};
  if(isSupervisorRole(role))return reportingTeamQuery(id,team);
  return null;
 }
