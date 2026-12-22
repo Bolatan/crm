@@ -13,7 +13,7 @@ import {connectDB} from '../db.js';
 import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
-import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,controlledLeadFields,leadEventIdentity} from './socialLeadRules.js';
+import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
 const active={status:{$in:['connected','expiring']},accessToken:{$ne:null}};
@@ -27,6 +27,19 @@ async function persistEvent(connector,identity){
  }
  return event;
 }
+async function formMapping(connector,form,formId){
+ let mapping=null;
+ if(form.mappingId)mapping=await FieldMapping.findById(form.mappingId);
+ if(!mapping)mapping=await FieldMapping.findOne({provider:connector.provider,formId});
+ if(!mapping&&connector.defaultMappingId)mapping=await FieldMapping.findById(connector.defaultMappingId);
+ return mapping;
+}
+function mapVerifiedLead(connector,identity,page,form,raw,mapping){
+ if(String(raw?.id)!==identity.id||connector.provider==='meta'&&raw.form_id&&String(raw.form_id)!==identity.formId)throw Error('LEAD_IDENTITY_MISMATCH');
+ const hook={...hookFor(connector.provider,identity.id,identity.pageId,identity.formId),pageId:identity.pageId,formId:identity.formId,pageName:page.pageName,formName:form.formName};
+ const mapped=getConnectorAdapter(connector.provider).mapLead(raw,{hook,mapping});
+ return controlledLeadFields(mapped,connector.provider,identity.id,page,form);
+}
 async function processEvent(event,rawOverride=null){
  if(event.status==='processed')return 'duplicate';
  let outcome='duplicate';
@@ -38,14 +51,8 @@ async function processEvent(event,rawOverride=null){
   const adapter=getConnectorAdapter(connector.provider);
   const {page,form}=binding;
   const raw=rawOverride||await adapter.fetchLead({externalId:identity.id,connector,payload:hookFor(connector.provider,identity.id,identity.pageId,identity.formId)});
-  if(String(raw?.id)!==identity.id||connector.provider==='meta'&&raw.form_id&&String(raw.form_id)!==identity.formId)throw Error('LEAD_IDENTITY_MISMATCH');
-  let mapping=null;
-  if(form.mappingId)mapping=await FieldMapping.findById(form.mappingId);
-  if(!mapping)mapping=await FieldMapping.findOne({provider:connector.provider,formId:identity.formId});
-  if(!mapping&&connector.defaultMappingId)mapping=await FieldMapping.findById(connector.defaultMappingId);
-  const hook={...hookFor(connector.provider,identity.id,identity.pageId,identity.formId),pageId:identity.pageId,formId:identity.formId,pageName:page.pageName,formName:form.formName};
-  const mapped=adapter.mapLead(raw,{hook,mapping});
-  const data=controlledLeadFields(mapped,connector.provider,identity.id,page,form);
+  const mapping=await formMapping(connector,form,identity.formId);
+  const data=mapVerifiedLead(connector,identity,page,form,raw,mapping);
   const em=normaliseEmail(data.email),ph=normalisePhone(data.phone);
   const duplicate=await findDuplicate({email:em,phone:ph});
   await runInTransaction(async session=>{
@@ -103,7 +110,7 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
  const binding=selectedLeadForm(connector,pageId,formId);if(!binding)throw Error('Lead form is not enabled or account is disconnected');
  const {page,form}=binding;
  const since=days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
- const result={...stats(),queued:0};
+ const result={...stats(),queued:0,interestUpdated:0};
  await Connector.updateOne({_id:connector._id,...active},{$set:{'pages.$[p].forms.$[f].lastAttemptAt':now}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
  const items=await getConnectorAdapter(connector.provider).pollLeads({connector,page,form,since,strictComplete:true});
  // Store verified identifiers in bulk so a large provider response cannot starve on its first items.
@@ -120,6 +127,26 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
   try{await WebhookEvent.bulkWrite(operations,{ordered:false});}catch(error){if(!error.writeErrors?.length||error.writeErrors.some(e=>e.code!==11000))throw error;}
   const events=await WebhookEvent.find({provider:connector.provider,externalId:{$in:keys}});
   const byId=new Map(events.map(event=>[event.externalId,event]));
+  // Repeated Meta backfills may repair previously processed leads without reopening events.
+  // Batch exact-identity updates and never create or overwrite a lead.
+  if(connector.provider==='meta'&&days){
+   const mapping=await formMapping(connector,form,formId);
+   const repairs=[];
+   for(const {identity,raw} of accepted){
+    const event=byId.get(prefix+identity.id);
+    if(event?.status!=='processed'||!event.leadId||event.payload?.pageId!==identity.pageId||event.payload?.formId!==identity.formId)continue;
+    if(String(raw?.id)!==identity.id||(raw.form_id&&String(raw.form_id)!==identity.formId))continue;
+    const data=mapVerifiedLead(connector,identity,page,form,raw,mapping);
+    const repair=metaInterestRepair(identity,data.custom_fields.interest,event.leadId);
+    if(repair)repairs.push(repair);
+   }
+   if(repairs.length)await runInTransaction(async session=>{
+    const current=await Connector.findById(connector._id).session(session);
+    if(!selectedLeadForm(current,pageId,formId))throw Error('LEAD_FORM_NOT_ENABLED');
+    const repaired=await Lead.bulkWrite(repairs,{ordered:false,session});
+    result.interestUpdated=repaired.modifiedCount||0;
+   });
+  }
   const deadline=Date.now()+8000;
   for(const {identity,raw} of accepted){
    let event=byId.get(prefix+identity.id);
