@@ -1,3 +1,4 @@
+import {leadFollowupChanges} from './leadInteractionRules.js';
 import {unitReferenceForId} from '../services/unitReference.js';
 import {nextBlockCode} from './blockCodes.js';
 import {unitTitleStatus} from './unitTitleOverrideRules.js';
@@ -36,6 +37,7 @@ export async function validateFields(req,m,input,session,partial=false,allowMiss
   if(f.type==='boolean'){if(typeof v!=='boolean')fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='number'){if(typeof v!=='number'||!Number.isFinite(v)||v<0||v>Number.MAX_SAFE_INTEGER||(f.integer&&!Number.isSafeInteger(v)))fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='select'){if(!f.options.includes(v))fail(422,f.label+' is invalid');out[k]=v;}
+  else if(f.type==='time'){if(typeof v!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v))fail(422,f.label+' is invalid');out[k]=v;}
   else if(f.type==='date'){if(typeof v!=='string'||Number.isNaN(Date.parse(v)))fail(422,f.label+' is invalid');out[k]=new Date(v).toISOString();}
   else if(f.type==='reference'){await load(req,f.module,v,session);out[k]=v;}
   else if(f.type==='bank'){const account=bankAccounts().find(a=>a.id===v);if(!account)fail(422,'Select a configured company bank account');out[k]=account.id;}
@@ -100,7 +102,7 @@ export async function create(req,m,body,session,socialPublication=null){
  details.ownerId=req.user.id;
  if(m==='lead'){
   if(!details.email&&!details.phone)fail(422,'At least one contact method is required');
-  const doc=new Lead({name:title,email:details.email,phone:details.phone,normalised_email:details.email,normalised_phone:details.phone,source:details.source,owner:req.user.id,referralAgent:role(req)==='agent'?req.user.id:undefined,value:details.value,consent_basis:details.consentBasis,consent_date:details.consentDate,consent_text:details.consentEvidence,custom_fields:{interest:details.interest,nextAction:details.nextAction,nextActionDate:details.nextActionDate}});doc.$locals.skipAutomation=true;await doc.save({session});
+  const doc=new Lead({name:title,email:details.email,phone:details.phone,normalised_email:details.email,normalised_phone:details.phone,source:details.source,owner:req.user.id,referralAgent:role(req)==='agent'?req.user.id:undefined,value:details.value,consent_basis:details.consentBasis,consent_date:details.consentDate,consent_text:details.consentEvidence,custom_fields:{interest:details.interest,...leadFollowupChanges({},body.details)}});doc.$locals.skipAutomation=true;await doc.save({session});
   await audit(req,'create','lead',doc.id,{after:{source:doc.source,consentBasis:doc.consent_basis}},session);return doc;
  }
  if(m==='estate'){details.code=details.code.toUpperCase();if(details.netArea>details.grossArea)fail(422,'Net area cannot exceed gross area');status=details.lifecycle;}

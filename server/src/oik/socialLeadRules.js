@@ -68,7 +68,7 @@ export function controlledLeadFields(mapped,provider,id,page,form,now=new Date()
  const source=provider==='linkedin'?'linkedin':mapped.platform==='instagram'?'instagram':'facebook';
  const answers=safeFields(mapped.answers),custom=safeFields(mapped.custom_fields);
  // Never accept mapped workflow, owner, status, notes or consent controls.
- delete custom.nextAction;delete custom.nextActionDate;
+ delete custom.nextAction;delete custom.nextActionDate;delete custom.nextActionTime;
  const interest=provider==='meta'?metaLeadInterest(mapped):txt(custom.interest||mapped.message||answers.interest||answers.property_title,1000);
  const data={name:txt(mapped.name,200)||'Social enquiry',email:txt(mapped.email,320),phone:txt(mapped.phone,80),company:txt(mapped.company,200),message:txt(mapped.message,5000),source,platform:source,platform_lead_id:id,page_id:String(page.pageId),page_name:txt(page.pageName,200),form_id:String(form.formId),form_name:txt(form.formName,200),answers,custom_fields:{...custom,...(interest?{interest}:{})},status:'new',consent_marketing:false,consent_email:false,owner:null};
  for(const k of ['campaign_id','campaign','adset_id','ad_set','ad_id','ad_name','utm_source','utm_medium','utm_campaign','utm_content','utm_term'])if(mapped[k]!=null)data[k]=txt(mapped[k]);

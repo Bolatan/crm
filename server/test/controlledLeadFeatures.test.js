@@ -11,8 +11,8 @@ test('controlled lead acquisition requires a discovered enabled connected page a
  assert.equal(selectedLeadForm(c,'111','999',now),null);
 });
 test('lead payloads cannot set owner, workflow status or promotional consent',()=>{
- const d=controlledLeadFields({platform:'instagram',name:'Customer',owner:'some-owner',status:'converted',consent_email:true,consent_marketing:true,consent_basis:'consent',custom_fields:{nextAction:'malicious',interest:'Product'}},'meta','123',page,page.forms[0],now);
- assert.equal(d.platform,'instagram');assert.equal(d.status,'new');assert.equal(d.owner,null);assert.equal(d.consent_marketing,false);assert.equal(d.consent_email,false);assert.equal(d.consent_basis,undefined);assert.equal(d.custom_fields.nextAction,undefined);assert.equal(d.custom_fields.interest,'Product');
+ const d=controlledLeadFields({platform:'instagram',name:'Customer',owner:'some-owner',status:'converted',consent_email:true,consent_marketing:true,consent_basis:'consent',custom_fields:{nextAction:'malicious',nextActionDate:'2026-12-25',nextActionTime:'12:00',interest:'Product'}},'meta','123',page,page.forms[0],now);
+ assert.equal(d.platform,'instagram');assert.equal(d.status,'new');assert.equal(d.owner,null);assert.equal(d.consent_marketing,false);assert.equal(d.consent_email,false);assert.equal(d.consent_basis,undefined);assert.equal(d.custom_fields.nextAction,undefined);assert.equal(d.custom_fields.nextActionDate,undefined);assert.equal(d.custom_fields.nextActionTime,undefined);assert.equal(d.custom_fields.interest,'Product');
 });
 test('LinkedIn event identity deduplicates notification timestamps and rejects malformed identifiers',()=>{
  assert.deepEqual(leadEventIdentity('linkedin',{externalId:'abc@123',pageId:'111',formId:'222'}),{id:'abc',pageId:'111',formId:'222'});
