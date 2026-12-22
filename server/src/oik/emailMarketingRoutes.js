@@ -29,7 +29,7 @@ router.post('/templates',async(req,res)=>{await permit(req,'create');const input
 router.patch('/templates/:id',async(req,res)=>{await permit(req,'edit');const input=valid(templateInput,req.body);let template;await runInTransaction(async session=>{template=await EmailTemplate.findByIdAndUpdate(id(req),{$set:input},{new:true,session});if(!template)fail(404,'Template not found');await audit(req,'email_template_updated','email_marketing',template.id,{},session);});res.json({template});});
 router.post('/audience/preview',async(req,res)=>{await permit(req,'read','read');const audience=valid(audienceInput,req.body);res.json({count:(await audienceRecipients(audience)).length,maxRecipients:MAX_CAMPAIGN_RECIPIENTS});});
 router.get('/estates',async(req,res)=>{await permit(req,'read','read');res.json({estates:await EnterpriseRecord.find({kind:'estate',deletedAt:null}).select('title').sort({title:1}).limit(500).lean()});});
-router.get('/staff',async(req,res)=>{await permit(req,'read','read');res.json({users:await User.find({active:true,role:{$in:['admin','super_admin','sales_head','manager','telesales_supervisor','telesales','rep','field_sales']}}).select('name role').sort({name:1}).lean()});});
+router.get('/staff',async(req,res)=>{await permit(req,'read','read');res.json({users:await User.find({active:true,$or:[{role:{$in:['admin','super_admin','sales_head','manager','telesales_supervisor','telesales','rep','field_sales']}},{assignedRoles:{$in:['sales_head','telesales_supervisor','telesales','field_sales']}}]}).select('name role assignedRoles').sort({name:1}).lean()});});
 router.get('/consents',async(req,res)=>{
  await permit(req,'edit','edit');
  const q=String(req.query.q||'').trim().slice(0,200);if(!q)return res.json({leads:[]});

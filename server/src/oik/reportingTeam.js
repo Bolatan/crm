@@ -2,16 +2,20 @@ import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Lead from '../models/Lead.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
-import {permissions,scoped,role,fail} from './access.js';
+import {operationalRoles} from './policy.js';
+import {permissions,scoped,role,fail,grants} from './access.js';
 import {reportingPerformanceQuery,reportMembers,summarizeAgentPerformance} from './reportingTeamRules.js';
 
 export async function reportingPerformance(req,days){
- const memberQuery=reportingPerformanceQuery(role(req),req.user.id,req.user.team);
+ const candidates=operationalRoles(req.user).filter(r=>['admin','board','sales_head','telesales_supervisor'].includes(r));
+ const authorized=(await grants(req,'reports','read',candidates)).filter(g=>['team','all'].includes(g.scope));
+ const reader=authorized.find(g=>g.scope==='all'&&['admin','board'].includes(g.role))||authorized.find(g=>g.role!=='board');
+ const memberQuery=reader&&reportingPerformanceQuery(reader.role,req.user.id,req.user.team);
  if(!memberQuery)fail(403,'Administrator, executive, sales manager or supervisor access required');
  if(![7,30,90,0].includes(days))fail(422,'Choose 7, 30, 90 days or all time');
  const p=await permissions(req);
- if(!['team','all'].includes(p.reports.scope)||(role(req)==='board'&&p.reports.scope!=='all'))fail(403,'Team reporting permission required');
- const members=reportMembers(await User.find(memberQuery).select('name role active').sort({name:1}).lean(),req.user.id);
+ if(!['team','all'].includes(p.reports.scope)||(reader?.role==='board'&&p.reports.scope!=='all'))fail(403,'Team reporting permission required');
+ const members=reportMembers(await User.find(memberQuery).select('name role assignedRoles active').sort({name:1}).lean(),req.user.id);
  const ids=members.map(m=>m._id),strings=ids.map(String);
  const from=days?new Date(Date.now()-days*86400000):null;
  const leadAllowed=['team','all'].includes(p.lead.scope),opportunityAllowed=['team','all'].includes(p.opportunity.scope),inspectionAllowed=['team','all'].includes(p.inspection.scope);

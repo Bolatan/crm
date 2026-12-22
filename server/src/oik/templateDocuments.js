@@ -6,9 +6,9 @@ import {audit} from './models.js';
 const modules=['subscription','tenancy','client_document','allocation'];
 async function parentFor(req,module,id){
  hardRole(req,'legal');
- await allowed(req,'document_template');
+ await allowed(req,'document_template','read',['legal']);
  if(!modules.includes(module))fail(422,'Unsupported transaction type');
- return load(req,module,id);
+ return load(req,module,id,null,'read',['legal']);
 }
 export async function draftTemplates(req,module,id){
  const parent=await parentFor(req,module,id);
@@ -16,7 +16,7 @@ export async function draftTemplates(req,module,id){
  return rows.filter(row=>templateCompatible(row.details.templateKind,module,parent)).map(row=>({id:String(row._id),title:row.title,version:row.details.version,kind:row.details.templateKind}));
 }
 export async function renderDraft(req,templateId,module,id){
- const parent=await parentFor(req,module,id),template=await load(req,'document_template',templateId);
+ const parent=await parentFor(req,module,id),template=await load(req,'document_template',templateId,null,'read',['legal']);
  if(template.status!=='approved'||!templateCompatible(template.details.templateKind,module,parent))fail(409,'An approved template for this transaction type is required');
  const source=module==='client_document'||module==='allocation'?await internal('subscription',parent.details.subscriptionId):parent;
  const client=await internal('client',source.details.clientId),unit=await internal('property_unit',source.details.unitId),estate=await internal('estate',unit.details.estateId);

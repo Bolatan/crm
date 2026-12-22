@@ -60,7 +60,7 @@ router.patch('/:id', async (req, res) => {
     if (activeAdmins <= 1) return res.status(409).json({ error: 'The last active administrator cannot be removed or demoted' });
   }
   if (parsed.data.name !== undefined) target.name = parsed.data.name;
-  if (parsed.data.role !== undefined) target.role = parsed.data.role;
+  if (parsed.data.role !== undefined) {target.role = parsed.data.role;target.assignedRoles=undefined;}
   if (parsed.data.active !== undefined) target.active = parsed.data.active;
   if(parsed.data.active!==undefined||parsed.data.role!==undefined)target.sessionVersion=(target.sessionVersion||0)+1;
   await target.save();

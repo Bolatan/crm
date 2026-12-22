@@ -1,10 +1,9 @@
-import {effective,roleFor} from './policy.js';
+import {effective,roleFor,operationalRoles} from './policy.js';
 export const INBOUND_SOURCES=['website','facebook','instagram','linkedin','tiktok','generic'];
 export const SALES_ROLES=['sales_head','telesales_supervisor','telesales','field_sales'];
 export const openLead=lead=>!lead.deletedAt&&['new','contacted','qualified','nurturing'].includes(lead.status);
 export function eligibleSalesStaff(user,overrides={}){
- const role=roleFor(user?.role);
- return Boolean(user?.active===true&&user.mustSetPassword!==true&&SALES_ROLES.includes(role)&&effective(role,'lead',overrides?.[role]?.lead).scope!=='none'&&effective(role,'lead',overrides?.[role]?.lead).edit);
+ return Boolean(user?.active===true&&user.mustSetPassword!==true&&user.passwordResetRequired!==true&&operationalRoles(user).some(role=>SALES_ROLES.includes(role)&&effective(role,'lead',overrides?.[role]?.lead).scope!=='none'&&effective(role,'lead',overrides?.[role]?.lead).edit));
 }
 export function nextStaff(ids,last,eligible){
  const pool=ids.filter(id=>eligible.has(String(id)));if(!pool.length)return null;

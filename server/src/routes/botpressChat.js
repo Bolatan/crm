@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { connectDB } from '../db.js';
 import { requireAuth } from '../middleware/session.js';
-import { enabled } from '../oik/policy.js';
-import { allowed } from '../oik/access.js';
+import { enabled,hasAnyRole } from '../oik/policy.js';
+import { allowed,permittedRole } from '../oik/access.js';
 import { audit } from '../oik/models.js';
 import { ChatThread } from '../models/BotpressChat.js';
 import { bridgeAuthorized,bridgeConfigured,historyConfigured,fail,getVisitor,visitorSend,refreshBridge,readMessages,withLease,record,importHistoryPage,importMessagePage,probeHistory,nativeSyncStatus,reconcileNative,historySource,discoverHistory,selectHistorySource,edgeReplyMode,isEdgeThread,edgeHandoffInfo,claimEdgeThread,sendEdgeReply,refreshEdgeRecent,checkEdgeReply,deskConfigured,deskReplyMode,inspectDesk,deskTicketForThread,sendDeskReply,deskHandoffMode,deskMember,performDeskHandoff,findDeskConversation } from '../services/botpressChat.js';
@@ -53,8 +53,9 @@ router.use(async(req,res,next)=>{
   await connectDB();
   if(enabled()){
     // Reuse the controlled workspace's Client Care permission; no access for external agents/buyers.
-    if(!['admin','cx'].includes(req.user.role))fail(403,'Client Care access required');
-    const p=await allowed(req,'ticket','edit');
+    if(!hasAnyRole(req.user,['admin','cx']))fail(403,'Client Care access required');
+    const p=await allowed(req,'ticket','edit',['admin','cx']);
+    req.chatRole=await permittedRole(req,'ticket','edit',['admin','cx']);
     if(p.scope!=='all')fail(403,'Full Client Care scope required');
   }else if(!['admin','manager','rep'].includes(req.user.role))fail(403,'Staff access required');
   next();
@@ -86,7 +87,7 @@ router.get('/desk/inbox/:ticketId/activities',async(req,res)=>{
 });
 router.post('/desk/inbox/:ticketId/operation',async(req,res)=>{
  const {id,action,confirmed}=req.body||{};
- const result=await deskInboxMutation(req.params.ticketId,req.user.id,req.user.role,{id,action,confirmed,text:action==='reply'?validMessage(req.body):undefined});
+ const result=await deskInboxMutation(req.params.ticketId,req.user.id,(req.chatRole||req.user.role),{id,action,confirmed,text:action==='reply'?validMessage(req.body):undefined});
  if(enabled()&&!result.duplicate)await audit(req,'desk_inbox_'+action,'ticket',req.params.ticketId,{after:{requestId:id,status:result.status}});
  res.json(result);
 });
@@ -157,14 +158,14 @@ router.get('/:id/desk-ticket',async(req,res)=>{
 router.post('/:id/desk-handoff',async(req,res)=>{
   const {id,action,confirmed}=req.body||{};
   if(!['assign','close'].includes(action)||typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))fail(400,'Invalid Desk handoff request');
-  const result=await performDeskHandoff(req.params.id,req.user.id,req.user.role,id,action,confirmed);
+  const result=await performDeskHandoff(req.params.id,req.user.id,(req.chatRole||req.user.role),id,action,confirmed);
   if(enabled()&&!result.duplicate)await audit(req,'desk_handoff','ticket',req.params.id,{after:{requestId:id,action,status:result.status}});
   res.json({status:result.status,message:result.message,duplicate:result.duplicate});
 });
 router.post('/:id/desk-reply',async(req,res)=>{
   const text=validMessage(req.body),id=req.body?.id;
   if(typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))fail(400,'Invalid message request ID');
-  const result=await sendDeskReply(req.params.id,req.user.id,req.user.role,id,text,req.body?.confirmed);
+  const result=await sendDeskReply(req.params.id,req.user.id,(req.chatRole||req.user.role),id,text,req.body?.confirmed);
   if(enabled()&&!result.duplicate)await audit(req,'desk_reply','ticket',req.params.id,{after:{messageId:id,status:result.status}});
   res.json(result);
 });
@@ -181,14 +182,14 @@ router.get('/:id/edge-handoff',async(req,res)=>{
 });
 router.post('/:id/edge-claim',async(req,res)=>{
   if(typeof req.body?.release!=='boolean')fail(400,'Expected claim or release');
-  await claimEdgeThread(req.params.id,req.user.id,req.user.role,req.body.release);
+  await claimEdgeThread(req.params.id,req.user.id,(req.chatRole||req.user.role),req.body.release);
   if(enabled())await audit(req,'edge_crm_claim','ticket',req.params.id,{after:{released:req.body.release}});
   res.json({thread:safeThread(await ChatThread.findById(req.params.id))});
 });
 router.post('/:id/edge-reply',async(req,res)=>{
   const text=validMessage(req.body),id=req.body?.id;
   if(typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))fail(400,'Invalid message request ID');
-  const result=await sendEdgeReply(req.params.id,req.user.id,req.user.role,id,text,req.body?.confirmed);
+  const result=await sendEdgeReply(req.params.id,req.user.id,(req.chatRole||req.user.role),id,text,req.body?.confirmed);
   if(enabled()&&!result.duplicate)await audit(req,'edge_reply','ticket',req.params.id,{after:{messageId:id,status:result.status}});
   res.json(result);
 });

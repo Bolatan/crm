@@ -17,7 +17,7 @@ export async function getLeadAutomation(session=null){
 }
 async function staff(session=null){
  const config=await OikConfig.findOne({key:'permissions'}).session(session).lean();
- const users=await User.find({active:true,mustSetPassword:{$ne:true},role:{$in:[...SALES_ROLES,'manager','rep']}}).select('name role team active mustSetPassword').sort({name:1,_id:1}).session(session).lean();
+ const users=await User.find({active:true,mustSetPassword:{$ne:true},$or:[{role:{$in:[...SALES_ROLES,'manager','rep']}},{assignedRoles:{$in:SALES_ROLES}}]}).select('name role assignedRoles team active mustSetPassword passwordResetRequired').sort({name:1,_id:1}).session(session).lean();
  return users.filter(u=>eligibleSalesStaff(u,config?.value));
 }
 export const leadAutomationRouter=Router();
@@ -49,7 +49,7 @@ export async function queueLeadFollowupReminder(leadId,now=new Date()){
   const current=await Lead.findById(leadId).session(session);const due=followupReminder(current,now);
   if(!due)return;
   const permissions=await OikConfig.findOne({key:'permissions'}).session(session).lean();
-  const user=await User.findById(current.owner).select('role active mustSetPassword passwordResetRequired').session(session).lean();
+  const user=await User.findById(current.owner).select('role assignedRoles active mustSetPassword passwordResetRequired').session(session).lean();
   if(!eligibleSalesStaff(user,permissions?.value))return;
   const owner=String(current.owner);
   const key='lead-followup:'+current._id+':'+createHash('sha256').update(JSON.stringify([owner,due.dueAt,due.action])).digest('hex');

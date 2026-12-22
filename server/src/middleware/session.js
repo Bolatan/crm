@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { connectDB } from '../db.js';
 import { OikSession } from '../oik/models.js';
-import { enabled, roleFor, accountRoleFor } from '../oik/policy.js';
+import { enabled, roleFor, accountRoleFor, accountRolesFor, operationalRoles } from '../oik/policy.js';
 
 export const COOKIE_NAME = 'crm_session';
 const MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -85,16 +85,16 @@ async function authenticate(req, res, next, touchSession) {
   if(!payload.sid)return res.status(401).json({error:'MFA sign-in required'});
   try {
     await connectDB();
-    const user=await User.findOne({_id:payload.sub,active:true}).select('role team clientId sessionVersion mustSetPassword passwordResetRequired');
-    if(!user||user.mustSetPassword||user.passwordResetRequired||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
+    const user=await User.findOne({_id:payload.sub,active:true}).select('role assignedRoles team clientId sessionVersion mustSetPassword passwordResetRequired deletedAt');
+    if(!user||user.deletedAt||user.mustSetPassword||user.passwordResetRequired||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
     if(enabled()){
-      const idle=['admin','finance'].includes(roleFor(user.role))?15:60;
+      const idle=operationalRoles(user).some(r=>['admin','finance','hr'].includes(r))?15:60;
       const now=new Date();
       const filter={_id:payload.sid,user:user._id,version:user.sessionVersion||0,expiresAt:{$gt:now},lastSeen:{$gt:new Date(+now-idle*60000)}};
       const live=touchSession?await OikSession.findOneAndUpdate(filter,{$set:{lastSeen:now}}):await OikSession.exists(filter);
       if(!live)return res.status(401).json({error:'Session expired. Sign in again.'});
     }
-    req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,accountRole:accountRoleFor(user.role),sessionVersion:user.sessionVersion||0,team:user.team,clientId:user.clientId,sid:payload.sid};
+    req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,accountRole:accountRoleFor(user.role),assignedRoles:accountRolesFor(user),sessionVersion:user.sessionVersion||0,team:user.team,clientId:user.clientId,sid:payload.sid};
     next();
   }catch(error){next(error);}
 }
