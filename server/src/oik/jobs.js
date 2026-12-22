@@ -80,7 +80,8 @@ export async function runBlueprintJobs(now=new Date()){
  const socialPublishing=await runScheduledSocialPosts(now);
  const mediaDraftsRemoved=await cleanupDraftMedia(now);
  let leadAutomation;try{leadAutomation=await runLeadAutomation(now);}catch{leadAutomation={error:'LEAD_AUTOMATION_ERROR'};}
+ const leadFollowupMail=await drainMail(now,25,null,'lead_followup');
  const mail=await drainMail(now);
  let emailMarketing;try{emailMarketing=await drainMarketing();}catch{emailMarketing={error:'MARKETING_WORKER_ERROR'};}
- return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,leadAutomation,emailMarketing,socialPublishing,mediaDraftsRemoved};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,leadAutomation,leadFollowupMail,emailMarketing,socialPublishing,mediaDraftsRemoved};
 }

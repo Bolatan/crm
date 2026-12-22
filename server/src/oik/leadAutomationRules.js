@@ -16,7 +16,11 @@ export function followupDue(lead,now=new Date()){
  if(!lead||!lead.owner||!openLead(lead)||typeof action!=='string'||!action.trim()||typeof value!=='string'&&!(value instanceof Date))return null;
  const due=new Date(value);return Number.isFinite(+due)&&due<=now?{dueAt:due.toISOString(),action:action.trim()}:null;
 }
+// Daily cron needs a full-day lookahead plus buffer. New near-term schedules are checked immediately.
+export const LEAD_REMINDER_ADVANCE_HOURS=25;
+export const followupReminderCutoff=(now=new Date())=>new Date(+now+LEAD_REMINDER_ADVANCE_HOURS*3600000);
+export const followupReminder=(lead,now=new Date())=>followupDue(lead,followupReminderCutoff(now));
 export function followupStillRelevant(lead,job,now=new Date()){
- const due=followupDue(lead,now);
+ const due=followupReminder(lead,now);
  return Boolean(due&&String(lead.owner)===job.recipientId&&due.dueAt===job.reminder?.dueAt&&due.action===job.reminder?.action);
 }

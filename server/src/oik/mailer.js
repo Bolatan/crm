@@ -84,14 +84,14 @@ async function reminderStillDue(job,now){
  return true;
 }
 const messageId=job=>'<oik-'+createHash('sha256').update(job.key).digest('hex')+'@'+(process.env.OIK_MAIL_MESSAGE_DOMAIN||'oik-crm.local')+'>';
-export async function drainMail(now=new Date(),limit=8,key=null){
+export async function drainMail(now=new Date(),limit=8,key=null,reminderType=null){
  if(!smtpConfigured())return {configured:false,sent:0,failed:0,skipped:0};
  const smtp=await transport(Boolean(key));let sent=0,failed=0,skipped=0;
  const start=Date.now();
  try{
   for(let i=0;i<limit&&Date.now()-start<25000;i++){
    const at=new Date(),lockId=randomUUID();
-   const job=await OikMail.findOneAndUpdate({...(key?{key}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
+   const job=await OikMail.findOneAndUpdate({...(key?{key}:{}),...(reminderType?{'reminder.type':reminderType}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
    if(!job)break;
    const patch=async update=>OikMail.updateOne({_id:job._id,status:'sending',lockId},{$set:update,$unset:{lockedUntil:1,lockId:1,...(['sent','skipped'].includes(update.status)?{credentialToken:1}:{})}});
    try{
