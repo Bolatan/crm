@@ -35,6 +35,7 @@ import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRol
 import {teamInput,teamNameExists,teamDirectory,selectableTeam,teamEditPlan} from './teamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
+import {oversightRole,staffIds,staffNames,staffName,attribution,activityModules,activityEvent} from './oversightRules.js';
 
 const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
@@ -48,6 +49,17 @@ router.use('/social-connections',socialConnectionsRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
 const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),active:u.active,team:u.team||'',supervisorId:u.supervisorId?String(u.supervisorId):null,supervisorConfigured:u.supervisorId!==undefined,clientId:u.clientId||null,pending:u.mustSetPassword||false,resetRequired:u.passwordResetRequired===true,bootstrapPending:u.superAdminBootstrapPending===true});
 const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];
+async function namesFor(ids){
+ const unique=staffIds(ids);
+ return staffNames(unique.length?await User.find({_id:{$in:unique}}).select('name active').lean():[]);
+}
+async function addStaffAttribution(req,m,docs,records){
+ if(!oversightRole(role(req))||!['lead','inspection'].includes(m))return records;
+ const names=await namesFor(docs.flatMap(doc=>m==='lead'?[doc.owner]:[doc.createdBy,doc.details?.ownerId]));
+ const byId=new Map(docs.map(doc=>[String(doc._id),doc]));
+ for(const record of records){const doc=byId.get(record.id);if(doc)Object.assign(record.details,attribution(m,doc,names));}
+ return records;
+}
 async function rows(req,m,limit=500){
  if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
  const filter=await scoped(req,m);
@@ -66,7 +78,7 @@ async function rows(req,m,limit=500){
    const r=serialize(req,m,doc);Object.assign(r.details,title);records.push(r);
   }else records.push(serialize(req,m,doc));
  }
- return records;
+ return addStaffAttribution(req,m,docs,records);
 }
 router.get('/meta',async(req,res)=>{
  const p=await permissions(req);
@@ -80,7 +92,7 @@ router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
  const pdf=await renderDraft(req,req.params.templateId,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);
 });
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
-router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));res.json({record});});
+router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));await addStaffAttribution(req,m,[doc],[record]);res.json({record});});
 router.get('/export/:module',async(req,res)=>{
  const m=req.params.module;await allowed(req,m,'export');
  const records=await rows(req,m,10000);await audit(req,'export',m,null,{after:{count:records.length}});
@@ -484,8 +496,18 @@ router.post('/migration/estate-code',async(req,res)=>{
  if(typeof code!=='string'||!/^[-A-Za-z0-9_]{1,40}$/.test(code))fail(422,'Enter a valid estate code');
  await atomic(async session=>{const doc=await touchEstate(estateId,session);if(doc.details.code)fail(409,'Estate already has a code');doc.details.code=code.toUpperCase();doc.markModified('details');await doc.save({session});await audit(req,'migration_estate_code','estate',doc.id,{after:{code:doc.details.code}},session);});res.json({ok:true});
 });
+router.get('/activity',async(req,res)=>{
+ await allowed(req,'activity');
+ if(!oversightRole(role(req)))fail(403,'Executive oversight access required');
+ const modules=activityModules(await permissions(req));
+ const events=await OikAudit.find({result:'allowed',module:{$in:modules}}).sort({createdAt:-1}).limit(500).select('actor role action module recordId createdAt').lean();
+ const names=await namesFor(events.map(e=>e.actor));
+ res.json({events:events.map(e=>activityEvent(e,names))});
+});
 router.get('/audit',async(req,res)=>{
- await allowed(req,'audit');const events=await OikAudit.find().sort({createdAt:-1}).limit(500).select('-__v').lean();res.json({events});
+ await allowed(req,'audit');const events=await OikAudit.find().sort({createdAt:-1}).limit(500).select('-__v').lean();
+ const names=await namesFor(events.map(e=>e.actor));
+ res.json({events:events.map(e=>({...e,actorName:staffName(e.actor,names,'System')}))});
 });
 router.get('/records/:module/:id/files',async(req,res)=>res.json({files:await listFiles(req,req.params.module,req.params.id)}));
 router.post('/records/:module/:id/files',async(req,res)=>res.status(201).json({file:await atomic(session=>uploadFile(req,req.params.module,req.params.id,req.body,session))}));

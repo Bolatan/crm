@@ -7,10 +7,10 @@ import {reportingPerformanceQuery,reportMembers,summarizeAgentPerformance} from 
 
 export async function reportingPerformance(req,days){
  const memberQuery=reportingPerformanceQuery(role(req),req.user.id,req.user.team);
- if(!memberQuery)fail(403,'Administrator, sales manager or supervisor access required');
+ if(!memberQuery)fail(403,'Administrator, executive, sales manager or supervisor access required');
  if(![7,30,90,0].includes(days))fail(422,'Choose 7, 30, 90 days or all time');
  const p=await permissions(req);
- if(!['team','all'].includes(p.reports.scope))fail(403,'Team reporting permission required');
+ if(!['team','all'].includes(p.reports.scope)||(role(req)==='board'&&p.reports.scope!=='all'))fail(403,'Team reporting permission required');
  const members=reportMembers(await User.find(memberQuery).select('name role active').sort({name:1}).lean(),req.user.id);
  const ids=members.map(m=>m._id),strings=ids.map(String);
  const from=days?new Date(Date.now()-days*86400000):null;

@@ -1,7 +1,7 @@
 // Blueprint role ceilings are deliberately enforced independently of administrator configuration.
 export const enabled = () => process.env.OIK_BLUEPRINT_MODE === 'true';
 export const ROLES = {
- admin:'System Administrator', super_admin:'Super Administrator', board:'Executive / Board', sales_head:'Head of Sales & Marketing',
+ admin:'System Administrator', super_admin:'Super Administrator', board:'Executive / Director', sales_head:'Head of Sales & Marketing',
  telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer',
  finance:'Finance Officer', legal:'Legal & Documentation', cx:'Client Experience Officer',
  facility:'Property / Facility Manager', compliance:'Compliance Officer', agent:'External Agent',
@@ -19,7 +19,7 @@ export const MODULES = {
  payment_plan:'Payment Plans', purchase_receipt:'Payments & Receipts', allocation:'Allocations',
  client_document:'Client Documents',document_template:'Document Templates', resale:'Resale & Buy-Back', tenancy:'Rentals & Tenancies',
  maintenance:'Maintenance', ticket:'Client Care & Complaints', marketing_item:'Marketing Approvals', email_marketing:'Email Marketing',
- privacy_request:'Privacy & Compliance Requests', governance:'Compliance Readiness', dashboard:'Dashboard', reports:'Reports', users:'Users', teams:'Teams',
+ privacy_request:'Privacy & Compliance Requests', governance:'Compliance Readiness', dashboard:'Dashboard', activity:'Staff Activity', reports:'Reports', users:'Users', teams:'Teams',
  permissions:'Roles & Permissions', audit:'Audit Trail', migration:'Migration Readiness'
 };
 const none = () => ({scope:'none',create:false,edit:false,delete:false,export:false,approve:false});
@@ -36,6 +36,7 @@ export function ceiling(role,module){
  role=roleFor(role);
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
  if(module==='website_listing')return role==='admin'?grant('all','edit'):['board','sales_head','telesales_supervisor','telesales','field_sales','finance','legal','cx','facility','compliance'].includes(role)?grant('all'):none();
+ if(module==='activity')return ['admin','board'].includes(role)?grant('all'):none();
  if(module==='teams')return role==='admin'?grant('all','create edit'):none();
  if(module==='email_marketing')return role==='admin'?grant('all','create edit approve'):role==='sales_head'?grant('all','create edit'):role==='compliance'?grant('all','approve'):none();
  if(role==='admin')return grant('all','create edit delete export approve');
