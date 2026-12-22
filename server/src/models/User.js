@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const { Schema } = mongoose;
-export const ROLES = ['admin', 'super_admin', 'manager', 'rep', 'board', 'sales_head', 'telesales_supervisor', 'telesales', 'field_sales', 'social_media_manager', 'finance', 'legal', 'cx', 'facility', 'compliance', 'agent', 'buyer'];
+export const ROLES = ['admin', 'super_admin', 'manager', 'rep', 'board', 'sales_head', 'telesales_supervisor', 'telesales', 'field_sales', 'social_media_manager', 'hr', 'finance', 'legal', 'cx', 'facility', 'compliance', 'agent', 'buyer'];
 const savedViewSchema = new Schema({
   name: { type: String, required: true, maxlength: 80 },
   filters: { type: Schema.Types.Mixed, default: {} },

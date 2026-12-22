@@ -2,7 +2,7 @@
 export const enabled = () => process.env.OIK_BLUEPRINT_MODE === 'true';
 export const ROLES = {
  admin:'System Administrator', super_admin:'Super Administrator', board:'Executive / Director', sales_head:'Head of Sales & Marketing',
- telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer', social_media_manager:'Social Media Manager',
+ telesales_supervisor:'Telesales Supervisor', telesales:'Telesales Executive', field_sales:'Field Sales / Marketer', social_media_manager:'Social Media Manager', hr:'Human Resources Officer',
  finance:'Finance Officer', legal:'Legal & Documentation', cx:'Customer Care Officer',
  facility:'Property / Facility Manager', compliance:'Compliance Officer', agent:'External Agent',
  buyer:'Client Portal',
@@ -36,6 +36,12 @@ const groups = {
 export function ceiling(role,module){
  role=roleFor(role);
  if(!Object.hasOwn(MODULES,module)||!Object.hasOwn(ROLES,role))return none();
+ // HR may manage employee accounts and teams, and only see redacted employee metrics.
+ if(role==='hr'){
+  if(['users','teams'].includes(module))return grant('all','create edit');
+  if(['dashboard','activity','reports'].includes(module))return grant('all');
+  return none();
+ }
  // Social publishing is separate from general administration. Read-only property references support adverts.
  if(role==='social_media_manager'){
   if(module==='marketing_item')return grant('all','create edit approve');

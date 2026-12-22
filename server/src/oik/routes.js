@@ -38,6 +38,7 @@ import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRol
 import {teamInput,teamNameExists,teamDirectory,selectableTeam,teamEditPlan} from './teamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
+import {hrManagedRole,hrManagedRoles,hrStaffRole,hrAccountChangeError,hrTeamRenameAllowed,hrActivityModules,hrActivityEvent,hrPerformanceRows} from './hrRules.js';
 import {oversightRole,staffIds,staffNames,staffName,attribution,activityModules,activityEvent} from './oversightRules.js';
 
 const router=Router();
@@ -302,7 +303,7 @@ router.get('/dashboard',async(req,res)=>{
   if(m==='ticket')result[m].overdue=docs.filter(d=>!d.details.firstResponseAt&&new Date(d.details.slaDueAt)<new Date()).length;
   if(m==='tenancy')result[m].arrears=docs.filter(d=>d.details.rentDueAt&&arrearsBand(d.details.rentDueAt,new Date())&&d.paidMinor<d.amountMinor).length;
  }
- const audience=[{userId:req.user.id},{roles:role(req)}];if(role(req)==='buyer'&&req.user.clientId)audience.push({clientId:String(req.user.clientId)});const notices=await OikNotice.find({$or:audience}).sort({createdAt:-1}).limit(50).select('title message module recordId createdAt').lean();
+ const audience=[{userId:req.user.id},{roles:role(req)}];if(role(req)==='buyer'&&req.user.clientId)audience.push({clientId:String(req.user.clientId)});const notices=await OikNotice.find({$or:audience,...(role(req)==='hr'?{module:{$in:['users','teams','activity','reports','dashboard']}}:{})}).sort({createdAt:-1}).limit(50).select('title message module recordId createdAt').lean();
  res.json({metrics:result,notices});
 });
 async function reportData(req,days){
@@ -374,7 +375,7 @@ router.put('/permissions/:role/:module',async(req,res)=>{
 async function lockUserAdministration(req,session){
  await OikConfig.updateOne({key:'user-administration-lock'},{$inc:{value:1}},{upsert:true,session});
  const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true},passwordResetRequired:{$ne:true}}).select('role sessionVersion').session(session);
- if(!actor||!['admin','super_admin'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'Administrator access changed; sign in again');
+ if(!actor||!['admin','super_admin','hr'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'User administration access changed; sign in again');
  return actor.role;
 }
 // Reuse the indexed configuration collection for a durable team catalogue.
@@ -400,10 +401,10 @@ async function resolveTeam(value,session){
  return name;
 }
 router.get('/teams',async(req,res)=>{
- hardRole(req,'admin');res.json({teams:await listTeams()});
+ hardRole(req,'admin','hr');await allowed(req,'teams');res.json({teams:await listTeams()});
 });
 router.post('/teams',async(req,res)=>{
- hardRole(req,'admin');
+ hardRole(req,'admin','hr');await allowed(req,'teams','create');
  let input;try{input=teamInput(req.body);}catch(e){fail(422,e.message);}
  const team=await atomic(async session=>{
   await lockUserAdministration(req,session);
@@ -416,9 +417,9 @@ router.post('/teams',async(req,res)=>{
  res.status(201).json({team});
 });
 router.patch('/teams',async(req,res)=>{
- hardRole(req,'admin');
+ hardRole(req,'admin','hr');await allowed(req,'teams','edit');
  const result=await atomic(async session=>{
-  await lockUserAdministration(req,session);
+  const actor=await lockUserAdministration(req,session);
   const plan=teamEditPlan(await listTeams(session),req.body);
   if(plan.error)fail(plan.status,plan.error);
   let membersUpdated=0;
@@ -426,6 +427,7 @@ router.patch('/teams',async(req,res)=>{
    // Membership is an exact team-name key; rename everyone in the same
    // transaction, preserving role, supervisorId, sessions and account state.
    const {filter,update}=plan.membershipUpdate;
+   if(actor==='hr'){const members=await User.find(filter).select('role').session(session).lean();if(!hrTeamRenameAllowed(members.map(u=>u.role)))fail(403,'An administrator must rename teams containing protected or external accounts');}
    const changed=await User.updateMany(filter,update,{session,collation:{locale:'simple'}});
    if(changed.matchedCount!==plan.previous.members)fail(409,'Team membership changed; refresh and try again');
    membersUpdated=changed.modifiedCount;
@@ -437,13 +439,15 @@ router.patch('/teams',async(req,res)=>{
  res.json(result);
 });
 router.get('/users',async(req,res)=>{
- hardRole(req,'admin');
- const users=await User.find({}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
+ hardRole(req,'admin','hr');await allowed(req,'users');
+ const hr=role(req)==='hr';
+ const users=await User.find(hr?{role:{$nin:['agent','buyer']}}:{}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
- res.json({users:users.map(safeUser),teams:await listTeams(null,users),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured()});
+ res.json({users:users.map(safeUser),teams:await listTeams(),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!hr&&!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured(),...(hr?{manageableRoles:hrManagedRoles}:{})});
 });
 router.post('/users',async(req,res)=>{
- hardRole(req,'admin');const {name,email,role:r,team,clientId,supervisorId}=req.body||{};
+ hardRole(req,'admin','hr');await allowed(req,'users','create');const {name,email,role:r,team,clientId,supervisorId}=req.body||{};
+ if(role(req)==='hr'&&(!hrManagedRole(r)||clientId))fail(403,'HR may invite internal employees in authorized roles only');
  if(typeof name!=='string'||!name.trim()||name.length>200||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||!Object.hasOwn(ROLES,r))fail(422,'Enter a named user, valid email and role');
  if(r==='buyer'){await internal('client',clientId);}
  const token=invitation(),passwordHash=await bcrypt.hash(invitation(),12);
@@ -451,7 +455,7 @@ router.post('/users',async(req,res)=>{
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
-  if(!canInviteRole(actor,r,superCount))fail(403,'Only a Super Administrator can invite another privileged administrator');
+  if(actor==='hr'?!hrManagedRole(r):!canInviteRole(actor,r,superCount))fail(403,'This role can only be granted by an authorized administrator');
   if(supervisorId!==undefined&&supervisorId!==null){if(!idValid(supervisorId))fail(422,'Invalid supervisor reference');const manager=await User.findById(supervisorId).session(session).lean();const error=reportingAssignmentError({role:r},manager);if(error)fail(422,error);}
   const selectedTeam=await resolveTeam(team===undefined?'':team,session);
   const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:selectedTeam,clientId:r==='buyer'?clientId:null,...(supervisorId!==undefined?{supervisorId}:{}),passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
@@ -459,11 +463,12 @@ router.post('/users',async(req,res)=>{
   await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
  });
  const emailDelivery=await deliverAccountMail(mailKey);
- res.status(201).json({user:safeUser(user),emailDelivery,...(emailDelivery!=='sent'?{inviteToken:token}:{})});
+ res.status(201).json({user:safeUser(user),emailDelivery,...(role(req)!=='hr'&&emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
 router.patch('/users/:id',async(req,res)=>{
- hardRole(req,'admin');const {id}=req.params;if(!idValid(id)||id===req.user.id)fail(422,'You cannot change your own account here');
- const p=req.body||{};if(Object.keys(p).some(k=>!['role','team','active','clientId','resetPassword','resetDelivery','supervisorId'].includes(k)))fail(422,'Unknown user setting');
+ hardRole(req,'admin','hr');await allowed(req,'users','edit');const {id}=req.params;if(!idValid(id)||String(id)===String(req.user.id))fail(422,'You cannot change your own account here');
+ const p=req.body||{};if(Object.keys(p).some(k=>!['name','role','team','active','clientId','resetPassword','resetDelivery','supervisorId'].includes(k)))fail(422,'Unknown user setting');
+ if(p.name!==undefined&&(typeof p.name!=='string'||!p.name.trim()||p.name.trim().length>200))fail(422,'Enter a valid employee name');
  if(p.role!==undefined&&!Object.hasOwn(ROLES,p.role))fail(422,'Invalid role');
  if(p.active!==undefined&&typeof p.active!=='boolean')fail(422,'Invalid active state');
  let resetDelivery;try{resetDelivery=adminResetRequest(p);}catch(e){fail(422,e.message);}
@@ -474,7 +479,9 @@ router.patch('/users/:id',async(req,res)=>{
   const u=await User.findById(id).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);if(!u)fail(404,'User not found');
   const nextRole=p.role??u.role,nextActive=p.active??u.active;
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
-  if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token}))fail(403,'Only a Super Administrator can manage privileged accounts');
+  if(actor==='hr'){
+   const message=hrAccountChangeError({target:u.role,nextRole,self:String(id)===String(req.user.id),clientIdSpecified:Object.hasOwn(p,'clientId'),resetDelivery,pending:u.mustSetPassword});if(message)fail(403,message);
+  }else if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token}))fail(403,'Only a Super Administrator can manage privileged accounts');
   const activeSuperCount=await User.countDocuments({role:'super_admin',active:true}).session(session);
   if(removesLastSuper({role:u.role,active:u.active,nextRole,nextActive,activeSuperCount}))fail(409,'The last active Super Administrator cannot be suspended or demoted');
   const before=safeUser(u);
@@ -495,11 +502,12 @@ router.patch('/users/:id',async(req,res)=>{
    const changed=await User.updateMany({supervisorId:u._id},{$set:{supervisorId:null}},{session});
    await audit(req,'reporting_team_cleared','users',id,{after:{cleared:changed.modifiedCount}},session);
   }
+  if(p.name!==undefined)u.name=p.name.trim();
   if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(Object.hasOwn(p,'team'))u.team=await resolveTeam(p.team,session);if(p.active!==undefined)u.active=p.active;
   if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
   if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
   u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,Object.hasOwn(p,'supervisorId')?'reporting_assignment_changed':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
- });const emailDelivery=mailKey?await deliverAccountMail(mailKey):undefined;res.json({user:safeUser(user),emailDelivery,...(token&&resetDelivery==='manual'?{resetToken:token}:token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{})});
+ });const emailDelivery=mailKey?await deliverAccountMail(mailKey):undefined;res.json({user:safeUser(user),emailDelivery,...(role(req)!=='hr'?(token&&resetDelivery==='manual'?{resetToken:token}:token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{}):{})});
 });
 router.get('/migration',async(req,res)=>{
  hardRole(req,'admin');
@@ -535,11 +543,29 @@ router.post('/migration/estate-code',async(req,res)=>{
 });
 router.get('/activity',async(req,res)=>{
  await allowed(req,'activity');
+ if(role(req)==='hr'){
+  const staff=await User.find({role:{$nin:['agent','buyer']}}).select('name role active').lean();const internal=staff.filter(u=>hrStaffRole(u.role));
+  const events=await OikAudit.find({actor:{$in:internal.map(u=>u._id)},result:'allowed',module:{$in:hrActivityModules}}).sort({createdAt:-1}).limit(500).select('actor role action module createdAt').lean();
+  return res.json({events:events.map(e=>hrActivityEvent(e,staffNames(internal)))});
+ }
  if(!oversightRole(role(req)))fail(403,'Executive oversight access required');
  const modules=activityModules(await permissions(req));
  const events=await OikAudit.find({result:'allowed',module:{$in:modules}}).sort({createdAt:-1}).limit(500).select('actor role action module recordId createdAt').lean();
  const names=await namesFor(events.map(e=>e.actor));
  res.json({events:events.map(e=>activityEvent(e,names))});
+});
+// HR reporting deliberately returns staff-level aggregates, never customer details or financial amounts.
+router.get('/hr/performance',async(req,res)=>{
+ hardRole(req,'hr');await allowed(req,'reports');const days=Number(req.query.days??30);if(![7,30,90,0].includes(days))fail(422,'Choose 7, 30, 90 days or all time');
+ const staff=(await User.find({role:{$nin:['agent','buyer']}}).select('name role team active').sort({name:1}).lean()).filter(u=>hrStaffRole(u.role));
+ const ids=staff.map(u=>u._id),strings=ids.map(String),from=days?new Date(Date.now()-days*DAY):null;
+ const dateFilter=key=>from?{[key]:{$gte:from}}:{};
+ const recordCounts=kind=>EnterpriseRecord.aggregate([{$match:{kind,deletedAt:null,...dateFilter('createdAt'),$or:[{'details.ownerId':{$in:strings}},{'details.ownerId':{$exists:false},createdBy:{$in:ids}}]}},{$group:{_id:{owner:{$cond:[{$eq:[{$type:'$details.ownerId'},'missing']},{$toString:'$createdBy'},'$details.ownerId']},status:'$status'},count:{$sum:1}}}]);
+ const [actions,leads,opportunities,inspections]=await Promise.all([
+  OikAudit.aggregate([{$match:{actor:{$in:ids},result:'allowed',module:{$in:hrActivityModules},...dateFilter('createdAt')}},{$group:{_id:'$actor',count:{$sum:1},lastActivity:{$max:'$createdAt'}}}]),
+  Lead.aggregate([{$match:{owner:{$in:ids},deletedAt:null,...dateFilter('created_at')}},{$group:{_id:{owner:'$owner',status:'$status'},count:{$sum:1}}}]),recordCounts('oik_opportunity'),recordCounts('inspection')
+ ]);
+ res.json({days,staff:hrPerformanceRows(staff,actions,leads,opportunities,inspections)});
 });
 router.get('/audit',async(req,res)=>{
  await allowed(req,'audit');const events=await OikAudit.find().sort({createdAt:-1}).limit(500).select('-__v').lean();
