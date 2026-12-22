@@ -6,6 +6,7 @@ export const CORE_TARGET_FIELDS = [
   { key: 'phone', label: 'Phone' },
   { key: 'company', label: 'Company' },
   { key: 'message', label: 'Message / Inquiry' },
+  { key: 'custom_fields.interest', label: 'Interest' },
   { key: 'campaign', label: 'Campaign' },
   { key: 'value', label: 'Estimated Value' },
   { key: 'notes', label: 'Notes' },

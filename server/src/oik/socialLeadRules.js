@@ -18,13 +18,41 @@ function safeFields(value){
  }
  return result;
 }
+// Meta custom questions may have long keys, underscores, punctuation and varied wording.
+const questionKey=key=>String(key).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const nonempty=v=>typeof v==='string'&&v.trim().length>0;
+function interestQuestion(key){
+ const q=questionKey(key);
+ if(/\b(consent|agree|permission|marketing|privacy|terms|contact|budget|price|interest rate|phone|email|id)\b/.test(q))return false;
+ return /\b(interest|interested|interests)\b/.test(q)
+  || /^(property|estate|project|property title|property type|estate name|project name|preferred property|preferred estate|preferred location|desired property|unit type)$/.test(q)
+  || (/\b(propert(?:y|ies)|estates?|projects?|houses?|apartments?|land|units?)\b/.test(q)&&/\b(which|what|preferred|prefer|select|choose|looking|want|type|name|location)\b/.test(q));
+}
+export function metaLeadInterest(mapped){
+ const explicit=mapped.custom_fields?.interest;
+ if(nonempty(explicit))return txt(explicit,1000);
+ const values=[];
+ for(const fields of [mapped.answers,mapped.custom_fields]){
+  for(const [key,value] of Object.entries(fields||{}).slice(0,100)){
+   if(!interestQuestion(key)||!nonempty(value)||/^(yes|no|true|false|n\/a|none)$/i.test(value.trim()))continue;
+   const answer=txt(value,1000);
+   if(!values.includes(answer))values.push(answer);
+  }
+ }
+ return values.length?txt(values.join('; '),1000):txt(mapped.message,1000);
+}
+// Match only a verified Meta submission and fill a blank field; never overwrite staff notes.
+export function metaInterestRepair(identity,interest,leadId){
+ if(!leadId||!nonempty(interest)||!providerId(identity.id)||!providerId(identity.pageId)||!providerId(identity.formId))return null;
+ return {updateOne:{filter:{_id:leadId,platform:{$in:['facebook','instagram']},platform_lead_id:identity.id,page_id:identity.pageId,form_id:identity.formId,deletedAt:null,custom_fields:{$type:'object'},$or:[{'custom_fields.interest':null},{'custom_fields.interest':/^\s*$/}]},update:{$set:{'custom_fields.interest':txt(interest,1000)}}}};
+}
 export function controlledLeadFields(mapped,provider,id,page,form,now=new Date()){
  if(!LEAD_PROVIDERS.includes(provider)||!providerId(id))throw Error('Invalid provider lead identity');
  const source=provider==='linkedin'?'linkedin':mapped.platform==='instagram'?'instagram':'facebook';
  const answers=safeFields(mapped.answers),custom=safeFields(mapped.custom_fields);
  // Never accept mapped workflow, owner, status, notes or consent controls.
  delete custom.nextAction;delete custom.nextActionDate;
- const interest=txt(custom.interest||mapped.message||answers.interest||answers.property_title,1000);
+ const interest=provider==='meta'?metaLeadInterest(mapped):txt(custom.interest||mapped.message||answers.interest||answers.property_title,1000);
  const data={name:txt(mapped.name,200)||'Social enquiry',email:txt(mapped.email,320),phone:txt(mapped.phone,80),company:txt(mapped.company,200),message:txt(mapped.message,5000),source,platform:source,platform_lead_id:id,page_id:String(page.pageId),page_name:txt(page.pageName,200),form_id:String(form.formId),form_name:txt(form.formName,200),answers,custom_fields:{...custom,...(interest?{interest}:{})},status:'new',consent_marketing:false,consent_email:false,owner:null};
  for(const k of ['campaign_id','campaign','adset_id','ad_set','ad_id','ad_name','utm_source','utm_medium','utm_campaign','utm_content','utm_term'])if(mapped[k]!=null)data[k]=txt(mapped[k]);
  const submitted=mapped.submission_time?new Date(mapped.submission_time):now;data.submission_time=Number.isFinite(+submitted)&&submitted<=now?submitted:now;
