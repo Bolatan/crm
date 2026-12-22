@@ -24,3 +24,16 @@ test('repair only exact live submission with blank interest, never upserts or ch
  assert.deepEqual(op.update,{$set:{'custom_fields.interest':'Estate A'}});assert.equal(op.upsert,undefined);
  assert.equal(metaInterestRepair(identity,' ','record1'),null);
 });
+
+test('Meta interests are readable for newly imported and already restored leads without changing raw answers',()=>{
+ const answers={preferred_property:'3_bedroom__terrace_duplex',preferred_estate:'Estate_A',property_title:'3 bedroom terrace duplex'};
+ const lead=controlledLeadFields({answers},'meta','lead1',page,form);
+ assert.equal(lead.custom_fields.interest,'3 bedroom terrace duplex; Estate A');
+ assert.deepEqual(lead.answers,answers);
+ const restored={custom_fields:{interest:'buying_land; 3_bedroom_apartment'}};
+ assert.equal(metaLeadInterest(restored),'buying land; 3 bedroom apartment');
+ assert.equal(restored.custom_fields.interest,'buying_land; 3_bedroom_apartment');
+ assert.equal(metaLeadInterest({custom_fields:{interest:'_ _'},answers:{property_title:'Estate_A'}}),'Estate A');
+ assert.equal(metaLeadInterest({message:'Please_call_me'}),'Please call me');
+ assert.equal(controlledLeadFields({custom_fields:{interest:'product_code_A'}},'linkedin','lead1',page,form).custom_fields.interest,'product_code_A');
+});
