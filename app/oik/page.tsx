@@ -5,6 +5,7 @@ import { RecordArtifacts,MailQueuePanel,type FileCapabilities } from './artifact
 import WebsiteListingsPanel from './website-listings-panel';
 import EmailMarketingPanel from './email-marketing-panel';
 import LeadAutomationPanel from './lead-automation-panel';
+import LeadFollowupPopups from './lead-followup-popups';
 import SalesPerformanceChart,{type AgentPerformance,type PerformanceMetrics} from './sales-performance-chart';
 import { apiFetch, signOut } from '@/lib/api';
 import Image from 'next/image';
@@ -383,6 +384,7 @@ export default function OikWorkspace(){
  </div>}</article>)}
  {module==='opportunity'&&filtered.some(r=>!['enquiry','qualified','offer','won','lost'].includes(r.status))&&<p className="text-xs text-amber-800">Other pipeline statuses require administrator reconciliation.</p>}</>}
  </section></main>
+ {['sales_head','telesales_supervisor','telesales','field_sales'].includes(meta.role)&&meta.permissions.lead?.edit&&<LeadFollowupPopups onOpenLeads={()=>select('lead')}/>}
  {passwordForm&&<PasswordPanel onClose={()=>setPasswordForm(false)}/>}
  {assignment&&<AssignmentDialog key={module+':'+assignment.id} meta={meta} module={module} row={assignment} onClose={()=>setAssignment(null)} onSaved={refresh}/>}
  {form&&<RecordForm meta={meta} module={module} row={form.row} onClose={()=>setForm(null)} onSaved={refresh}/>}

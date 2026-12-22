@@ -49,7 +49,7 @@ export async function issueSession(res, req, user) {
 
 export const clearSession = (res) => res.clearCookie(COOKIE_NAME, { path: '/' });
 
-export async function requireAuth(req, res, next) {
+async function authenticate(req, res, next, touchSession) {
   const token = parseCookies(req.get('cookie'))[COOKIE_NAME];
   if (!token) return res.status(401).json({ error: 'Authentication required' });
 
@@ -90,13 +90,18 @@ export async function requireAuth(req, res, next) {
     if(enabled()){
       const idle=['admin','finance'].includes(roleFor(user.role))?15:60;
       const now=new Date();
-      const live=await OikSession.findOneAndUpdate({_id:payload.sid,user:user._id,version:user.sessionVersion||0,expiresAt:{$gt:now},lastSeen:{$gt:new Date(+now-idle*60000)}},{$set:{lastSeen:now}});
+      const filter={_id:payload.sid,user:user._id,version:user.sessionVersion||0,expiresAt:{$gt:now},lastSeen:{$gt:new Date(+now-idle*60000)}};
+      const live=touchSession?await OikSession.findOneAndUpdate(filter,{$set:{lastSeen:now}}):await OikSession.exists(filter);
       if(!live)return res.status(401).json({error:'Session expired. Sign in again.'});
     }
     req.user={id:user.id,role:enabled()?roleFor(user.role):user.role,accountRole:accountRoleFor(user.role),sessionVersion:user.sessionVersion||0,team:user.team,clientId:user.clientId,sid:payload.sid};
     next();
   }catch(error){next(error);}
 }
+
+// Background read-only polling validates the session without extending its idle lifetime.
+export const requireAuth=(req,res,next)=>authenticate(req,res,next,true);
+export const requirePassiveAuth=(req,res,next)=>authenticate(req,res,next,false);
 
 export const requireRole =
   (...roles) =>

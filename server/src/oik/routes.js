@@ -1,6 +1,6 @@
 import {Router} from 'express';
 import emailMarketingRouter from './emailMarketingRoutes.js';
-import {leadAutomationRouter,sendNearTermLeadReminder} from './leadAutomation.js';
+import {leadAutomationRouter,sendNearTermLeadReminder,getLeadAutomation} from './leadAutomation.js';
 import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
@@ -12,8 +12,9 @@ import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import LeadActivity from '../models/LeadActivity.js';
 import {contactCommentInput,publicContactComment,leadFollowupChanges} from './leadInteractionRules.js';
+import {followupPopupFilter,followupPopup,popupRoleAllowed} from './leadFollowupPopupRules.js';
 import User from '../models/User.js';
-import {requireAuth} from '../middleware/session.js';
+import {requireAuth,requirePassiveAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,OikSession,OikAudit,OikNotice,OikRecoveryRate,audit} from './models.js';
 import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
@@ -41,7 +42,7 @@ import {oversightRole,staffIds,staffNames,staffName,attribution,activityModules,
 
 const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
-router.use(requireAuth);
+router.use((req,res,next)=>req.method==='GET'&&req.path==='/lead-followup-alerts'?requirePassiveAuth(req,res,next):requireAuth(req,res,next));
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/email-marketing',emailMarketingRouter);
 router.use('/lead-automation',leadAutomationRouter);
@@ -280,6 +281,15 @@ router.get('/assignees',async(req,res)=>{
  res.json({users:users.filter(u=>!['buyer','agent','board'].includes(roleFor(u.role))).map(u=>({id:String(u._id),name:u.name,role:roleFor(u.role)}))});
 });
 router.get('/reporting-team/performance',async(req,res)=>res.json(await reportingPerformance(req,Number(req.query.days??30))));
+// Authoritative read-only polling: only the assigned internal sales executive sees an alert.
+router.get('/lead-followup-alerts',async(req,res)=>{
+ if(!popupRoleAllowed(role(req)))return res.json({alerts:[]});
+ const p=await allowed(req,'lead','edit');
+ if(p.scope==='none'||!(await getLeadAutomation()).followups)return res.json({alerts:[]});
+ const now=new Date();
+ const leads=await Lead.find(followupPopupFilter(req.user.id,now)).select('name owner status deletedAt custom_fields.nextAction custom_fields.nextActionDate custom_fields.nextActionTime').sort({'custom_fields.nextActionDate':1,_id:1}).limit(100).lean();
+ res.json({alerts:leads.map(lead=>followupPopup(lead,req.user.id,now)).filter(Boolean)});
+});
 router.get('/dashboard',async(req,res)=>{
  await allowed(req,'dashboard');const p=await permissions(req);const result={};
  for(const m of ['lead','property_unit','subscription','purchase_receipt','tenancy','ticket','marketing_item','maintenance','inspection']){
