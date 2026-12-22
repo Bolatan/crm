@@ -6,7 +6,11 @@ export const isReportRole=role=>REPORT_ROLES.includes(role);
 export function reportingAssignmentError(member,supervisor){
  if(!isReportRole(member.role))return 'Only sales representatives, telesales, field sales and external agents can be assigned';
  if(!supervisor||!supervisor.active||!isSupervisorRole(supervisor.role))return 'Select an active sales manager or telesales supervisor';
- if(String(member.id)===String(supervisor.id))return 'A user cannot report to themselves';
+ // MongoDB lean documents expose _id rather than the Mongoose id virtual.
+ // A not-yet-created member has no identifier and cannot be the supervisor.
+ const memberId=member._id??member.id,supervisorId=supervisor._id??supervisor.id;
+ if(supervisorId==null)return 'Select an active sales manager or telesales supervisor';
+ if(memberId!=null&&String(memberId)===String(supervisorId))return 'A user cannot report to themselves';
  return null;
 }
 // Non-null and explicitly cleared assignments take precedence over the legacy team.

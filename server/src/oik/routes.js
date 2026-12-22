@@ -28,6 +28,7 @@ import {queueCredential} from './credentialMail.js';
 import {queueInspection} from './transactionNotices.js';
 import {adminResetRequest,adminResetPlan} from './passwordResetRules.js';
 import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRole} from './reportingTeamRules.js';
+import {teamInput,teamNameExists,teamDirectory,selectableTeam} from './teamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
 import {canInviteRole,canManageUser,removesLastSuper} from './superAdminPolicy.js';
 
@@ -291,11 +292,49 @@ async function lockUserAdministration(req,session){
  if(!actor||!['admin','super_admin'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'Administrator access changed; sign in again');
  return actor.role;
 }
+// Reuse the indexed configuration collection for a durable team catalogue.
+// All catalogue writes are serialized with user-administration changes.
+const teamConfigKey='team-catalogue';
+async function registeredTeams(session=null){
+ const row=await OikConfig.findOne({key:teamConfigKey}).session(session).lean();
+ return Array.isArray(row?.value)?row.value:[];
+}
+async function listTeams(session=null,users=null){
+ const registered=await registeredTeams(session);
+ const members=users??await User.find({team:{$type:'string',$ne:''}}).select('team active').session(session).lean();
+ return teamDirectory(registered,members);
+}
+async function saveTeams(teams,session){
+ await OikConfig.updateOne({key:teamConfigKey},{$set:{value:teams.map(({name,description})=>({name,description:description||''}))}},{upsert:true,session});
+}
+async function resolveTeam(value,session){
+ // Import existing exact names when assigning a team, so an empty team remains selectable.
+ const teams=await listTeams(session);
+ let name;try{name=selectableTeam(value,teams);}catch(e){fail(422,e.message);}
+ if(teams.some(t=>!t.registered))await saveTeams(teams,session);
+ return name;
+}
+router.get('/teams',async(req,res)=>{
+ hardRole(req,'admin');res.json({teams:await listTeams()});
+});
+router.post('/teams',async(req,res)=>{
+ hardRole(req,'admin');
+ let input;try{input=teamInput(req.body);}catch(e){fail(422,e.message);}
+ const team=await atomic(async session=>{
+  await lockUserAdministration(req,session);
+  const teams=await listTeams(session);
+  if(teamNameExists(teams,input.name))fail(409,'A team with this name already exists');
+  const created={...input,members:0,activeMembers:0,registered:true};
+  await saveTeams([...teams,created],session);
+  await audit(req,'team_created','teams',null,{after:created},session);return created;
+ });
+ res.status(201).json({team});
+});
 router.get('/users',async(req,res)=>{
  hardRole(req,'admin');
  const users=await User.find({}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
- res.json({users:users.map(safeUser),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured()});
+ res.json({users:users.map(safeUser),teams:await listTeams(null,users),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured()});
 });
 router.post('/users',async(req,res)=>{
  hardRole(req,'admin');const {name,email,role:r,team,clientId,supervisorId}=req.body||{};
@@ -308,7 +347,8 @@ router.post('/users',async(req,res)=>{
   const superCount=await User.countDocuments({role:'super_admin'}).session(session);
   if(!canInviteRole(actor,r,superCount))fail(403,'Only a Super Administrator can invite another privileged administrator');
   if(supervisorId!==undefined&&supervisorId!==null){if(!idValid(supervisorId))fail(422,'Invalid supervisor reference');const manager=await User.findById(supervisorId).session(session).lean();const error=reportingAssignmentError({role:r},manager);if(error)fail(422,error);}
-  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:typeof team==='string'?team.slice(0,100):'',clientId:r==='buyer'?clientId:null,...(supervisorId!==undefined?{supervisorId}:{}),passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
+  const selectedTeam=await resolveTeam(team===undefined?'':team,session);
+  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,team:selectedTeam,clientId:r==='buyer'?clientId:null,...(supervisorId!==undefined?{supervisorId}:{}),passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
   mailKey=await queueCredential(u,'invite',token,new Date(u.inviteExpiresAt),session);
   await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
  });
@@ -342,14 +382,14 @@ router.patch('/users/:id',async(req,res)=>{
    await audit(req,'password_reset_requested','users',id,{before,after:{...safeUser(u),resetDelivery}},session);return u;
   }
   if(Object.hasOwn(p,'supervisorId')){
-   if(p.supervisorId!==null){if(!idValid(p.supervisorId)||String(p.supervisorId)===String(u._id))fail(422,'Invalid supervisor reference');const manager=await User.findById(p.supervisorId).session(session).lean();const error=reportingAssignmentError({id:u.id,role:nextRole},manager);if(error)fail(422,error);}
+   if(p.supervisorId!==null){if(!idValid(p.supervisorId))fail(422,'Invalid supervisor reference');if(String(p.supervisorId)===String(u._id))fail(422,'A user cannot report to themselves');const manager=await User.findById(p.supervisorId).session(session).lean();const error=reportingAssignmentError({id:u.id,role:nextRole},manager);if(error)fail(422,error);}
    u.supervisorId=p.supervisorId;
   }else if(!isReportRole(nextRole)&&u.supervisorId)u.supervisorId=null;
   if(isSupervisorRole(u.role)&&!isSupervisorRole(nextRole)){
    const changed=await User.updateMany({supervisorId:u._id},{$set:{supervisorId:null}},{session});
    await audit(req,'reporting_team_cleared','users',id,{after:{cleared:changed.modifiedCount}},session);
   }
-  if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(typeof p.team==='string')u.team=p.team.slice(0,100);if(p.active!==undefined)u.active=p.active;
+  if(p.role){u.role=p.role;if(p.role!=='super_admin')u.superAdminBootstrapPending=false;}if(Object.hasOwn(p,'team'))u.team=await resolveTeam(p.team,session);if(p.active!==undefined)u.active=p.active;
   if(u.role==='buyer'){const client=await internal('client',p.clientId||String(u.clientId),session);u.clientId=client.id;}else u.clientId=null;
   if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
   u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,Object.hasOwn(p,'supervisorId')?'reporting_assignment_changed':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
