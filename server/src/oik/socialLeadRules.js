@@ -39,18 +39,24 @@ function interestQuestion(key){
   || /^(property|estate|project|property title|property type|estate name|project name|preferred property|preferred estate|preferred location|desired property|unit type)$/.test(q)
   || (/\b(propert(?:y|ies)|estates?|projects?|houses?|apartments?|land|units?)\b/.test(q)&&/\b(which|what|preferred|prefer|select|choose|looking|want|type|name|location)\b/.test(q));
 }
+// Meta choice values often use underscores instead of spaces. Keep the original answers intact.
+const readableMetaInterest=value=>txt(typeof value==='string'?value.replace(/[ \t]*_+[ \t_]*/g,' '):value,1000);
 export function metaLeadInterest(mapped){
  const explicit=mapped.custom_fields?.interest;
- if(nonempty(explicit))return txt(explicit,1000);
+ if(nonempty(explicit)){
+  const readable=readableMetaInterest(explicit);
+  if(nonempty(readable))return readable;
+ }
  const values=[];
  for(const fields of [mapped.answers,mapped.custom_fields]){
   for(const [key,value] of Object.entries(fields||{}).slice(0,100)){
-   if(!interestQuestion(key)||!nonempty(value)||/^(yes|no|true|false|n\/a|none)$/i.test(value.trim()))continue;
-   const answer=txt(value,1000);
+   if(!interestQuestion(key)||!nonempty(value))continue;
+   const answer=readableMetaInterest(value);
+   if(!nonempty(answer)||/^(yes|no|true|false|n\/a|none)$/i.test(answer))continue;
    if(!values.includes(answer))values.push(answer);
   }
  }
- return values.length?txt(values.join('; '),1000):txt(mapped.message,1000);
+ return values.length?txt(values.join('; '),1000):readableMetaInterest(mapped.message);
 }
 // Match only a verified Meta submission and fill a blank field; never overwrite staff notes.
 export function metaInterestRepair(identity,interest,leadId){
