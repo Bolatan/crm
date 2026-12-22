@@ -64,3 +64,9 @@ test('marketing campaigns, consent changes and cron are protected',async()=>{
  const landing=await fetch(base+'/backend/v1/oik/public/email-unsubscribe/'+token);
  assert.equal(landing.status,200);assert.match(await landing.text(),/Confirm unsubscribe/);
 });
+
+test('lead evidence upload, download and assignee list require authenticated access',async()=>{
+ const id='64b000000000000000000001';
+ for(const path of ['/records/lead/'+id+'/assignees','/records/lead/'+id+'/files/'+id+'/download'])assert.equal((await fetch(base+'/backend/v1/oik'+path)).status,401);
+ for(const [method,path,body] of [['PATCH','/records/lead/'+id,{details:{consentBasis:'consent',consentDate:'2026-12-20'},consentMode:'file',consentAttachment:{name:'evidence.pdf',base64:'abc'}}],['POST','/records/lead/'+id+'/assign',{userId:id}],['POST','/records/lead/'+id+'/files',{category:'consent_evidence'}]])assert.equal((await fetch(base+'/backend/v1/oik'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).status,401);
+});

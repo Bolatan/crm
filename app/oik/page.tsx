@@ -48,11 +48,16 @@ const resaleStates:Record<string,string[]>={approve:['submitted','approved','lis
 const roleAction:Record<string,string[]>={template_approve:['legal'],commission_approve:['finance'],commission_paid:['finance'],export_review:['admin'],export_deny:['admin'],export_fulfill:['admin'],
  verify_kyc:['legal'],confirm:['finance'],verify:['legal'],issue:['legal'],attend:['field_sales','facility'],no_show:['field_sales','facility'],approve:['compliance','legal'],reject:['compliance','finance'],publish:['sales_head','telesales','telesales_supervisor','field_sales'],reserve:['telesales','telesales_supervisor'],disclosure:['telesales','telesales_supervisor'],inspection:['telesales','telesales_supervisor'],list:['sales_head'],resale_offer:['sales_head'],resale_cancel:['sales_head'],resale_settle:['finance'],resale_transfer:['legal'],
 };
+function encodeConsentFile(file:File):Promise<string>{return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Could not read consent document'));reader.readAsDataURL(file);});}
 function RecordForm({meta,module,row,onClose,onSaved}:{meta:Meta,module:string,row?:RecordRow,onClose:()=>void,onSaved:()=>void}){
  const [batch,setBatch]=useState(false),[batchIds,setBatchIds]=useState<string[]>([]);
  const batchField=module==='inspection'?'leadId':['opportunity','subscription'].includes(module)?'unitId':null;
- const fields=Object.entries(meta.fields[module]||{}).filter(([key])=>(!row||editable[module]?.includes(key))&&!(batch&&key===batchField));
+ const leadEdit=module==='lead'&&!!row;
+ const fields=Object.entries(meta.fields[module]||{}).filter(([key])=>(!row||editable[module]?.includes(key))&&!(batch&&key===batchField)&&!(leadEdit&&['consentBasis','consentDate','consentEvidence'].includes(key)));
  const [title,setTitle]=useState(row?.title||'');
+ const [updateConsent,setUpdateConsent]=useState(true);
+ const [consentBasis,setConsentBasis]=useState<string>(row?.details.consentBasis||''),[consentDate,setConsentDate]=useState<string>(String(row?.details.consentDate||'').slice(0,10)),[consentText,setConsentText]=useState<string>(row?.details.consentEvidence||'');
+ const [consentMode,setConsentMode]=useState<'text'|'file'>(row?.details.consentEvidenceFileId?'file':'text'),[consentFile,setConsentFile]=useState<File|null>(null);
  const [values,setValues]=useState<Record<string,any>>(row?.details?Object.fromEntries(fields.map(([k])=>[k,row.details[k]])):{});
  const [references,setReferences]=useState<Record<string,RecordRow[]>>({});
  const [error,setError]=useState('');const [busy,setBusy]=useState(false);
@@ -64,8 +69,17 @@ function RecordForm({meta,module,row,onClose,onSaved}:{meta:Meta,module:string,r
   e.preventDefault();setBusy(true);setError('');
   try{
    const details=Object.fromEntries(Object.entries(values).filter(([,v])=>v!==''&&v!==undefined&&v!==null));
+   let consentPayload:Record<string,unknown>={};
+   if(leadEdit&&updateConsent){
+    if(!consentBasis||!consentDate)throw Error('Select the complete lawful basis and consent date');
+    if(consentMode==='text'&&!consentText.trim())throw Error('Enter written consent / lawful basis evidence');
+    if(consentMode==='file'&&!consentFile&&!row?.details.consentEvidenceFileId)throw Error('Upload the consent evidence document');
+    if(consentMode==='file'&&consentFile&&(!consentFile.size||consentFile.size>2500000))throw Error('Consent evidence must be no larger than 2.5 MB');
+    Object.assign(details,{consentBasis,consentDate,consentEvidence:consentText.trim()});
+    consentPayload={consentMode,...(consentMode==='file'&&consentFile?{consentAttachment:{name:consentFile.name,base64:await encodeConsentFile(consentFile)}}:{})};
+   }
    if(batch&&batchField&&!row){delete details[batchField];await call('/batch/'+module,'POST',{title,details,ids:batchIds});}
-   else await call('/records/'+module+(row?'/'+row.id:''),row?'PATCH':'POST',{title,details});onSaved();onClose();
+   else await call('/records/'+module+(row?'/'+row.id:''),row?'PATCH':'POST',{title,details,...consentPayload});onSaved();onClose();
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  return <div className="fixed inset-0 z-50 overflow-auto bg-slate-950/50 p-4 sm:p-8"><form onSubmit={save} className="mx-auto max-w-3xl rounded-2xl bg-white p-5 shadow-xl">
@@ -83,10 +97,42 @@ function RecordForm({meta,module,row,onClose,onSaved}:{meta:Meta,module:string,r
     :<input className={inputClass} type={f.type==='date'?(key==='scheduledAt'?'datetime-local':'date'):f.type==='number'?'number':f.type==='email'?'email':'text'} min={f.type==='number'?0:undefined} step={f.type==='number'?'any':undefined} required={!row&&f.required} value={f.type==='date'&&v?String(v).slice(0,key==='scheduledAt'?16:10):v} onChange={e=>setValues(old=>({...old,[key]:f.type==='number'?(e.target.value===''?'':Number(e.target.value)):e.target.value}))}/>}
    </label>;
   })}</div>
+  {leadEdit&&<fieldset className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4" disabled={busy}>
+   <legend className="px-1 text-sm font-semibold text-slate-800">Consent and lawful basis</legend>
+   <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={updateConsent} onChange={e=>setUpdateConsent(e.target.checked)}/> Update lawful basis and evidence</label>
+   {!updateConsent?<p className="text-xs text-slate-600">The existing consent record will remain unchanged while you save other lead details.</p>:<>
+    <div className="grid gap-3 sm:grid-cols-2"><label className="block text-sm font-medium">Lawful basis *<select className={inputClass} required value={consentBasis} onChange={e=>setConsentBasis(e.target.value)}><option value="">Select lawful basis…</option>{(meta.fields.lead.consentBasis.options||[]).map(v=><option key={v} value={v}>{pretty(v)}</option>)}</select></label>
+    <label className="block text-sm font-medium">Consent / lawful basis date *<input type="date" required className={inputClass} value={consentDate} onChange={e=>setConsentDate(e.target.value)}/></label></div>
+    <fieldset className="space-y-2"><legend className="text-sm font-medium">Consent / lawful basis evidence *</legend>
+     <div className="flex flex-wrap gap-4 text-sm"><label className="flex items-center gap-2"><input type="radio" name="lead-consent-mode" checked={consentMode==='text'} onChange={()=>{setConsentMode('text');setConsentFile(null);}}/> Written evidence</label><label className="flex items-center gap-2"><input type="radio" name="lead-consent-mode" checked={consentMode==='file'} onChange={()=>setConsentMode('file')}/> Upload document</label></div>
+     {consentMode==='file'&&<div className="space-y-2 rounded-lg border bg-white p-3">
+      {row?.details.consentEvidenceFileId&&<p className="break-all text-sm">Current evidence: <a className="text-emerald-800 underline" href={base+'/records/lead/'+row.id+'/files/'+row.details.consentEvidenceFileId+'/download'}>{row.details.consentEvidenceFileName||'Download evidence'}</a>. Select a new file to replace the linked evidence.</p>}
+      <label className="block text-sm font-medium">{row?.details.consentEvidenceFileId?'Replace evidence (optional)':'Select evidence document *'}<input className={inputClass+' max-w-full'} type="file" accept=".pdf,.png,.jpg,.jpeg" required={!row?.details.consentEvidenceFileId} onChange={e=>setConsentFile(e.target.files?.[0]||null)}/></label>
+      <p className="text-xs text-slate-600">PDF, PNG or JPEG · 2.5 MB maximum · stored privately and encrypted</p>
+     </div>}
+     <label className="block text-sm font-medium">{consentMode==='text'?'Written evidence *':'Supporting note (optional)'}<textarea className={inputClass} rows={4} maxLength={4000} required={consentMode==='text'} value={consentText} onChange={e=>setConsentText(e.target.value)} placeholder="Record what was agreed, how it was obtained, or the lawful-basis evidence reference." /></label>
+    </fieldset>
+    <p className="text-xs text-slate-600">Record actual evidence only. This does not opt the lead into promotional emails.</p>
+   </>}
+  </fieldset>}
   {module==='document_template'&&<p className="mt-3 text-xs text-slate-600">Placeholders: company, client, unit, unit_reference, estate, transaction_reference, amount, lease_start, lease_end, template_version. Put each placeholder between double curly brackets. A different Legal officer approves the version.</p>}
   {module==='lead'||module==='client'?<p className="mt-4 text-xs text-slate-500">Record the lawful basis at collection. {meta.privacyNotice&&<a className="underline" href={meta.privacyNotice} target="_blank" rel="noreferrer">Privacy notice</a>}</p>:null}
   {error&&<p role="alert" className="mt-4 text-sm text-red-700">{error}</p>}
   <button disabled={busy||(batch&&(batchIds.length<2||batchIds.length>20))} className={buttonClass+' mt-5'}>{busy?'Saving…':'Save record'}</button>
+ </form></div>;
+}
+function AssignmentDialog({meta,module,row,onClose,onSaved}:{meta:Meta;module:string;row:RecordRow;onClose:()=>void;onSaved:()=>void}){
+ const [users,setUsers]=useState<Staff[]>([]),[selected,setSelected]=useState(''),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const current=String(row.details.ownerId||'');
+ useEffect(()=>{let active=true;setLoading(true);call('/records/'+module+'/'+row.id+'/assignees').then(d=>{if(active){setUsers(d.users);setSelected(d.users.some((u:Staff)=>u.id===current)?current:'');}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[module,row.id,current]);
+ useEffect(()=>{const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose();};document.addEventListener('keydown',escape);return()=>document.removeEventListener('keydown',escape);},[onClose,busy]);
+ async function save(e:React.FormEvent){e.preventDefault();if(!users.some(u=>u.id===selected)||selected===current)return;setBusy(true);setError('');try{await call('/records/'+module+'/'+row.id+'/assign','POST',{userId:selected});onSaved();onClose();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ return <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 p-4 sm:p-8"><form role="dialog" aria-modal="true" aria-labelledby="assign-staff-title" onSubmit={save} className="mx-auto max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+  <div className="flex items-start justify-between gap-3"><div><h2 id="assign-staff-title" className="text-lg font-semibold">{module==='lead'?'Assign lead':'Assign staff'}</h2><p className="mt-1 break-words text-sm text-slate-600">{row.title}</p></div><button type="button" disabled={busy} className={secondary} onClick={onClose}>Close</button></div>
+  <label className="block text-sm font-medium">Available staff *<select required className={inputClass} value={selected} onChange={e=>setSelected(e.target.value)} disabled={loading||busy||!users.length}><option value="">{loading?'Loading eligible staff…':'Select a staff member'}</option>{users.map(u=><option key={u.id} value={u.id}>{u.name} — {meta.roles[u.role]||pretty(u.role)}{u.team?' · '+u.team:''}{u.id===current?' (current assignee)':''}</option>)}</select></label>
+  {!loading&&!users.length&&!error&&<p className="text-sm text-slate-600">No eligible staff are available in your assigned scope.</p>}
+  {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
+  <div className="flex flex-wrap gap-2"><button className={buttonClass} disabled={loading||busy||!selected||selected===current}>{busy?'Assigning…':'Assign staff'}</button><button type="button" disabled={busy} className={secondary} onClick={onClose}>Cancel</button></div>
  </form></div>;
 }
 function DraftTemplatePanel({module,id}:{module:string;id:string}){
@@ -208,7 +254,7 @@ function PasswordPanel({onClose}:{onClose:()=>void}){
  return <div className="fixed inset-0 z-50 bg-slate-950/50 p-6"><form onSubmit={save} className="mx-auto max-w-md space-y-4 rounded-xl bg-white p-5"><h2 className="text-lg font-semibold">Change password</h2><label className="block text-sm">Current password<input className={inputClass} required type="password" autoComplete="current-password" value={currentPassword} onChange={e=>setCurrent(e.target.value)}/></label><label className="block text-sm">New password<input className={inputClass} required type="password" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)}/></label><p className="text-xs text-slate-500">Use at least 12 characters, including uppercase, lowercase, a number and a symbol.</p><label className="block text-sm">Fresh authenticator code<input className={inputClass} required inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={otp} onChange={e=>setOtp(e.target.value)}/></label>{err&&<p role="alert" className="text-sm text-red-700">{err}</p>}<button disabled={busy} className={buttonClass}>Save and sign out</button><button type="button" className={secondary+' ml-2'} onClick={onClose}>Cancel</button></form></div>;
 }
 export default function OikWorkspace(){
- const [meta,setMeta]=useState<Meta|null>(null);const [module,setModule]=useState('dashboard');const [records,setRecords]=useState<RecordRow[]>([]);const [search,setSearch]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<{row?:RecordRow}|null>(null);const [opened,setOpened]=useState<string|null>(null);const [nav,setNav]=useState(false);const [passwordForm,setPasswordForm]=useState(false);
+ const [meta,setMeta]=useState<Meta|null>(null);const [module,setModule]=useState('dashboard');const [records,setRecords]=useState<RecordRow[]>([]);const [search,setSearch]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<{row?:RecordRow}|null>(null);const [assignment,setAssignment]=useState<RecordRow|null>(null);const [opened,setOpened]=useState<string|null>(null);const [nav,setNav]=useState(false);const [passwordForm,setPasswordForm]=useState(false);
  const menuButton=useRef<HTMLButtonElement>(null);
  const headerRef=useRef<HTMLElement>(null);
  useEffect(()=>{
@@ -225,7 +271,7 @@ export default function OikWorkspace(){
  if(!meta)return <main className="p-8"><h1 className="text-xl font-bold">OiK Client & Property Management</h1><p className="mt-3 text-slate-600">{error||'Loading workspace…'}</p>{error&&<a href="/" className="underline">Return to existing CRM</a>}</main>;
  const p=meta.permissions[module];const filtered=records.filter(x=>[x.title,x.status,JSON.stringify(x.details)].join(' ').toLowerCase().includes(search.toLowerCase()));
  const closeNav=()=>{setNav(false);menuButton.current?.focus();};
- const select=(m:string)=>{setModule(m);if(nav)closeNav();setForm(null);setError('');};
+ const select=(m:string)=>{setModule(m);if(nav)closeNav();setForm(null);setAssignment(null);setError('');};
  async function act(row:RecordRow,action:string[],archive=false){let value:any; if(archive){if(!window.confirm('Archive this record? It will remain in the audit history.'))return;}else if(action[2]){const general=module==='marketing_item'&&action[0]==='approve'&&row.details.socialPublication?.category&&row.details.socialPublication.category!=='property_advertisement';if(general&&!window.confirm('Confirm this content does not advertise or make claims about a specific estate, property or unit.'))return;value=window.prompt(action[1]+' — enter '+action[2]);if(value===null)return;if(general)value={evidence:value,nonPropertyConfirmed:true};}else if(!window.confirm(action[1]+'?'))return;setBusy(true);try{await call('/records/'+module+'/'+row.id+(archive?'/archive':'/actions/'+action[0]),'POST',{value});await refresh();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function setTitleOverride(row:RecordRow){
   const relock=row.details.titleOverrideActive===true;
@@ -239,7 +285,7 @@ export default function OikWorkspace(){
   try{await call('/records/property_unit/'+row.id+'/title-override','POST',{action:relock?'relock':'unlock',reason:reason.trim(),reference,acknowledged:true});await refresh();}
   catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
- async function assign(row:RecordRow){try{const d=await call('/assignees');const choices=(d.users as Staff[]).map(x=>x.name+' ('+x.role+') — '+x.id).join('\n');const id=window.prompt('Paste the staff ID from the list:\n'+choices);if(id)await call('/records/'+module+'/'+row.id+'/assign','POST',{userId:id.trim()});await refresh();}catch(e){setError((e as Error).message);}}
+ function assign(row:RecordRow){setAssignment(row);}
  const navigation=<>
   {groups.map(([g,...mods])=>{const visible=mods.filter(m=>meta.permissions[m]&&meta.permissions[m].scope!=='none');return visible.length>0&&<section key={g} className="mb-4"><p className="mb-1 px-3 text-xs font-medium uppercase tracking-wider text-emerald-300">{g}</p>{visible.map(m=><button type="button" key={m} onClick={()=>select(m)} aria-current={module===m?'page':undefined} className={(module===m?'bg-white/15 text-white ':'text-emerald-100 hover:bg-white/10 ')+'mb-0.5 flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300'}><span>{meta.modules[m]}</span>{module===m&&<ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true"/>}</button>)}</section>;})}
   <div className="border-t border-emerald-800 pt-2">
@@ -280,11 +326,13 @@ export default function OikWorkspace(){
  <div className="mt-4 flex flex-wrap gap-2">{module==='property_unit'&&meta.role==='admin'&&p.edit&&(row.details.titleLocked||row.details.titleOverrideActive)&&<button className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900 disabled:opacity-50" disabled={busy} onClick={()=>void setTitleOverride(row)}>{row.details.titleOverrideActive?'Remove admin unlock':'Unlock unit title'}</button>}{p.edit&&editable[module]&&<button className={secondary} onClick={()=>setForm({row})}>Edit</button>}{p.edit&&['admin','sales_head','telesales_supervisor'].includes(meta.role)&&['lead','client','inspection','subscription','opportunity','ticket','maintenance'].includes(module)&&<button className={secondary} onClick={()=>assign(row)}>Assign</button>}{(meta.actions[module]||[]).filter(a=>{const approval=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer','commission_approve','commission_paid','export_review','export_deny','export_fulfill','template_approve'].includes(a[0]);return !(module==='marketing_item'&&a[0]==='publish'&&row.details.socialPublication)&&a[0]!=='resale_offer'&&(module!=='document_template'||row.status==='draft')&&(module!=='referral_commission'||({commission_approve:['earned'],commission_paid:['approved']} as Record<string,string[]>)[a[0]]?.includes(row.status))&&(module!=='export_request'||({export_review:['requested'],export_deny:['requested'],export_fulfill:['approved']} as Record<string,string[]>)[a[0]]?.includes(row.status))&&(module!=='resale'||resaleStates[a[0]]?.includes(row.status))&&(approval?p.approve:p.edit)&&(meta.accountRole==='super_admin'||!roleAction[a[0]]||roleAction[a[0]].includes(meta.role)||(meta.role==='admin'&&module==='marketing_item'&&row.details.socialPublication&&['approve','reject'].includes(a[0])));}).map(a=><button key={a[0]} disabled={busy} className={secondary} onClick={()=>act(row,a)}>{a[1]}</button>)}{p.delete&&archiveKinds.includes(module)&&<button className={secondary+' text-red-700'} onClick={()=>act(row,[],true)}>Archive</button>}</div>
  {module==='resale'&&(meta.role==='sales_head'||meta.accountRole==='super_admin')&&p.edit&&['approved','listed'].includes(row.status)&&<ResaleOffer row={row} onSaved={()=>{void refresh();}}/>}
  {(meta.role==='legal'||meta.accountRole==='super_admin')&&['subscription','tenancy','client_document','allocation'].includes(module)&&<DraftTemplatePanel module={module} id={row.id}/>}
+ {module==='lead'&&row.details.consentEvidenceFileId&&meta.fileCapabilities?.lead?.consent_evidence?.read&&<p className="mt-3 text-sm"><a className="font-medium text-emerald-800 underline" href={base+'/records/lead/'+row.id+'/files/'+row.details.consentEvidenceFileId+'/download'}>Download current consent evidence{row.details.consentEvidenceFileName?' — '+row.details.consentEvidenceFileName:''}</a></p>}
  <RecordArtifacts module={module} id={row.id} status={row.status} role={meta.accountRole==='super_admin'?'super_admin':meta.role} caps={meta.fileCapabilities?.[module]||{}}/>
  </div>}</article>)}
  {module==='opportunity'&&filtered.some(r=>!['enquiry','qualified','offer','won','lost'].includes(r.status))&&<p className="text-xs text-amber-800">Other pipeline statuses require administrator reconciliation.</p>}</>}
  </section></main>
  {passwordForm&&<PasswordPanel onClose={()=>setPasswordForm(false)}/>}
+ {assignment&&<AssignmentDialog key={module+':'+assignment.id} meta={meta} module={module} row={assignment} onClose={()=>setAssignment(null)} onSaved={refresh}/>}
  {form&&<RecordForm meta={meta} module={module} row={form.row} onClose={()=>setForm(null)} onSaved={refresh}/>}
  </div>;
 }
