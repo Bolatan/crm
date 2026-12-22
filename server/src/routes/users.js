@@ -31,7 +31,7 @@ router.use(requireRole('admin'), async (req, res, next) => {
 });
 
 router.get('/', async (_req, res) => {
-  const users = await User.find({}).select('name email role active createdAt').sort({ name: 1 }).lean();
+  const users = await User.find({deletedAt:null}).select('name email role active createdAt').sort({ name: 1 }).lean();
   res.json({ users });
 });
 
@@ -50,7 +50,7 @@ router.patch('/:id', async (req, res) => {
   if (!/^[a-f\d]{24}$/i.test(req.params.id)) return res.status(400).json({ error: 'Invalid user id' });
   const parsed = updateUser.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: 'Provide a valid name, role, or active status' });
-  const target = await User.findById(req.params.id);
+  const target = await User.findOne({_id:req.params.id,deletedAt:null});
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (target.role === 'super_admin') return res.status(403).json({ error: 'Super Administrators must be managed in the MFA-controlled OiK workspace' });
   const nextRole = parsed.data.role ?? target.role;

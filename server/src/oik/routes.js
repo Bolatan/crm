@@ -1,4 +1,6 @@
 import {Router} from 'express';
+import {DomainError} from '../services/domainError.js';
+import {bulkLeadInput,deleteUserError} from './bulkLeadRules.js';
 import emailMarketingRouter from './emailMarketingRoutes.js';
 import {leadAutomationRouter,sendNearTermLeadReminder,getLeadAutomation} from './leadAutomation.js';
 import websiteListingsRouter from './websiteProperties.js';
@@ -232,8 +234,8 @@ router.post('/records/:module/:id/actions/:action',async(req,res)=>{
  const doc=await atomic(session=>transition(req,m,id,action,req.body?.value,session));
  res.json({record:serialize(req,m,doc)});
 });
-router.post('/records/:module/:id/archive',async(req,res)=>{
- const {module:m,id}=req.params;hardRole(req,'admin');await allowed(req,m,'delete');
+async function archiveRecord(req,m,id){
+ hardRole(req,'admin');await allowed(req,m,'delete');
  // Financial, legal, ownership and evidence records cannot be archived even by admin.
  if(!['lead','referral','opportunity','ticket','privacy_request'].includes(m))fail(403,'This record is retained as part of the authoritative history');
  await atomic(async session=>{
@@ -241,7 +243,10 @@ router.post('/records/:module/:id/archive',async(req,res)=>{
   if(m==='referral'&&await EnterpriseRecord.exists({kind:'referral_commission','details.referralId':id}).session(session))fail(409,'Referral partner is linked to retained commission records');
   if(m==='lead'&&await EnterpriseRecord.exists({deletedAt:null,$or:[{'details.leadId':id},{linkedLead:id}]}).session(session))fail(409,'Lead is linked to retained records');
   doc.deletedAt=new Date();if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'archive',m,id,{before:{status:doc.status},after:{deletedAt:doc.deletedAt}},session);
- });res.json({ok:true});
+ });
+}
+router.post('/records/:module/:id/archive',async(req,res)=>{
+ await archiveRecord(req,req.params.module,req.params.id);res.json({ok:true});
 });
 function assignmentScope(req){
  return role(req)==='telesales_supervisor'?{$or:[{_id:req.user.id},...reportingTeamQuery(req.user.id,req.user.team).$or]}:{};
@@ -261,10 +266,10 @@ router.get('/records/:module/:id/assignees',async(req,res)=>{
  }
  res.json({users:eligible.map(u=>({id:String(u._id),name:u.name,role:accountRoleFor(u.role),team:u.team||''})),...(telesales?{telesales}:{})});
 });
-router.post('/records/:module/:id/assign',async(req,res)=>{
- const {module:m,id}=req.params;hardRole(req,'admin','sales_head','telesales_supervisor');
+async function assignRecord(req,m,id,uid){
+ hardRole(req,'admin','sales_head','telesales_supervisor');
  if(!ASSIGNABLE_MODULES.includes(m))fail(422,'Record cannot be reassigned');
- const uid=req.body?.userId;if(!idValid(uid))fail(422,'Invalid staff member');
+ if(!idValid(uid))fail(422,'Invalid staff member');
  await atomic(async session=>{
   const doc=await load(req,m,id,session,'edit');
   const config=await OikConfig.findOne({key:'permissions'}).session(session).lean();
@@ -273,7 +278,30 @@ router.post('/records/:module/:id/assign',async(req,res)=>{
   const old=m==='lead'?doc.owner:doc.details.ownerId;
   if(m==='lead'){doc.owner=uid;doc.assigned_at=new Date();doc.assignment_method='manual';doc.assignment_queue='assigned';}else{doc.details.ownerId=uid;doc.markModified('details');}
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
- });if(m==='lead')await sendNearTermLeadReminder(id);res.json({ok:true});
+ });if(m==='lead')await sendNearTermLeadReminder(id);
+}
+router.post('/records/:module/:id/assign',async(req,res)=>{
+ await assignRecord(req,req.params.module,req.params.id,req.body?.userId);res.json({ok:true});
+});
+// Each item uses the same scoped and audited operation as its individual action.
+// Failed items do not roll back successful ones; unexpected errors remain opaque.
+router.post('/leads/bulk',async(req,res)=>{
+ const {ids,action,userId}=bulkLeadInput(req.body);
+ if(action==='delete'){hardRole(req,'admin');await allowed(req,'lead','delete');}
+ else {await allowed(req,'lead','edit');if(action==='assign')hardRole(req,'admin','sales_head','telesales_supervisor');}
+ const results=[];
+ for(const id of ids){
+  try{
+   if(action==='delete')await archiveRecord(req,'lead',id);
+   else if(action==='assign')await assignRecord(req,'lead',id,userId);
+   else await atomic(session=>transition(req,'lead',id,action,undefined,session));
+   results.push({id,ok:true});
+  }catch(error){
+   if(!(error instanceof DomainError)){console.error('Bulk lead operation failed',error?.name);results.push({id,ok:false,error:'Operation could not be confirmed; refresh before retrying'});}
+   else results.push({id,ok:false,error:error.message});
+  }
+ }
+ res.json({results});
 });
 // Compatibility for existing staff directory callers; record assignment uses the scoped endpoint above.
 router.get('/assignees',async(req,res)=>{
@@ -387,7 +415,7 @@ async function registeredTeams(session=null){
 }
 async function listTeams(session=null,users=null){
  const registered=await registeredTeams(session);
- const members=users??await User.find({team:{$type:'string',$ne:''}}).select('team active').session(session).lean();
+ const members=users??await User.find({deletedAt:null,team:{$type:'string',$ne:''}}).select('team active').session(session).lean();
  return teamDirectory(registered,members);
 }
 async function saveTeams(teams,session){
@@ -427,8 +455,8 @@ router.patch('/teams',async(req,res)=>{
    // Membership is an exact team-name key; rename everyone in the same
    // transaction, preserving role, supervisorId, sessions and account state.
    const {filter,update}=plan.membershipUpdate;
-   if(actor==='hr'){const members=await User.find(filter).select('role').session(session).lean();if(!hrTeamRenameAllowed(members.map(u=>u.role)))fail(403,'An administrator must rename teams containing protected or external accounts');}
-   const changed=await User.updateMany(filter,update,{session,collation:{locale:'simple'}});
+   if(actor==='hr'){const members=await User.find({...filter,deletedAt:null}).select('role').session(session).lean();if(!hrTeamRenameAllowed(members.map(u=>u.role)))fail(403,'An administrator must rename teams containing protected or external accounts');}
+   const changed=await User.updateMany({...filter,deletedAt:null},update,{session,collation:{locale:'simple'}});
    if(changed.matchedCount!==plan.previous.members)fail(409,'Team membership changed; refresh and try again');
    membersUpdated=changed.modifiedCount;
   }
@@ -441,7 +469,7 @@ router.patch('/teams',async(req,res)=>{
 router.get('/users',async(req,res)=>{
  hardRole(req,'admin','hr');await allowed(req,'users');
  const hr=role(req)==='hr';
- const users=await User.find(hr?{role:{$nin:['agent','buyer']}}:{}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
+ const users=await User.find({deletedAt:null,...(hr?{role:{$nin:['agent','buyer']}}:{})}).select('name email role active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
  res.json({users:users.map(safeUser),teams:await listTeams(),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!hr&&!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured(),...(hr?{manageableRoles:hrManagedRoles}:{})});
 });
@@ -454,7 +482,7 @@ router.post('/users',async(req,res)=>{
  let mailKey;
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
-  const superCount=await User.countDocuments({role:'super_admin'}).session(session);
+  const superCount=await User.countDocuments({role:'super_admin',deletedAt:null}).session(session);
   if(actor==='hr'?!hrManagedRole(r):!canInviteRole(actor,r,superCount))fail(403,'This role can only be granted by an authorized administrator');
   if(supervisorId!==undefined&&supervisorId!==null){if(!idValid(supervisorId))fail(422,'Invalid supervisor reference');const manager=await User.findById(supervisorId).session(session).lean();const error=reportingAssignmentError({role:r},manager);if(error)fail(422,error);}
   const selectedTeam=await resolveTeam(team===undefined?'':team,session);
@@ -476,9 +504,9 @@ router.patch('/users/:id',async(req,res)=>{
  let mailKey,inviteReset=false;
  const user=await atomic(async session=>{
   const actor=await lockUserAdministration(req,session);
-  const u=await User.findById(id).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);if(!u)fail(404,'User not found');
+  const u=await User.findOne({_id:id,deletedAt:null}).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);if(!u)fail(404,'User not found');
   const nextRole=p.role??u.role,nextActive=p.active??u.active;
-  const superCount=await User.countDocuments({role:'super_admin'}).session(session);
+  const superCount=await User.countDocuments({role:'super_admin',deletedAt:null}).session(session);
   if(actor==='hr'){
    const message=hrAccountChangeError({target:u.role,nextRole,self:String(id)===String(req.user.id),clientIdSpecified:Object.hasOwn(p,'clientId'),resetDelivery,pending:u.mustSetPassword});if(message)fail(403,message);
   }else if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token}))fail(403,'Only a Super Administrator can manage privileged accounts');
@@ -508,6 +536,27 @@ router.patch('/users/:id',async(req,res)=>{
   if(p.role!==undefined||p.active!==undefined){u.resetHash=undefined;u.resetExpiresAt=undefined;}
   u.sessionVersion=(u.sessionVersion||0)+1;await u.save({session});await OikSession.deleteMany({user:u._id},{session});await audit(req,Object.hasOwn(p,'supervisorId')?'reporting_assignment_changed':'user_changed','users',id,{before,after:safeUser(u)},session);return u;
  });const emailDelivery=mailKey?await deliverAccountMail(mailKey):undefined;res.json({user:safeUser(user),emailDelivery,...(role(req)!=='hr'?(token&&resetDelivery==='manual'?{resetToken:token}:token&&inviteReset&&emailDelivery!=='sent'?{inviteToken:token}:{}):{})});
+});
+router.delete('/users/:id',async(req,res)=>{
+ hardRole(req,'admin');await allowed(req,'users','delete');
+ const {id}=req.params;if(!idValid(id))fail(422,'Invalid user');
+ await atomic(async session=>{
+  const actor=await lockUserAdministration(req,session);
+  const u=await User.findOne({_id:id,deletedAt:null}).select('+resetHash +resetExpiresAt +inviteHash +inviteExpiresAt').session(session);
+  if(!u)fail(404,'User not found');
+  const activeSuperCount=await User.countDocuments({role:'super_admin',active:true,deletedAt:null}).session(session);
+  const activeAdminCount=await User.countDocuments({role:{$in:['admin','super_admin']},active:true,deletedAt:null}).session(session);
+  const error=deleteUserError({actor,target:u.role,self:String(req.user.id)===String(u._id),active:u.active,activeSuperCount,activeAdminCount});
+  if(error)fail(error.status,error.message);
+  if(await Lead.exists({owner:u._id,deletedAt:null,status:{$in:['new','contacted','qualified','nurturing']}}).session(session))fail(409,'Reassign this user’s open leads before deleting the account');
+  if(await User.exists({supervisorId:u._id,deletedAt:null,active:true}).session(session))fail(409,'Reassign this user’s active direct reports before deleting the account');
+  const before=safeUser(u);
+  u.active=false;u.deletedAt=new Date();u.supervisorId=null;u.inviteHash=undefined;u.inviteExpiresAt=undefined;u.resetHash=undefined;u.resetExpiresAt=undefined;
+  u.sessionVersion=(u.sessionVersion||0)+1;
+  await u.save({session});await OikSession.deleteMany({user:u._id},{session});
+  await audit(req,'user_deleted','users',id,{before,after:{active:false,deletedAt:u.deletedAt}},session);
+ });
+ res.json({ok:true});
 });
 router.get('/migration',async(req,res)=>{
  hardRole(req,'admin');
