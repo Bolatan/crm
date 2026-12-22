@@ -11,7 +11,7 @@ import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import {requireAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
-import {OikConfig,OikSession,OikAudit,OikNotice,audit} from './models.js';
+import {OikConfig,OikSession,OikAudit,OikNotice,OikRecoveryRate,audit} from './models.js';
 import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts} from './access.js';
@@ -21,7 +21,8 @@ import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment} from 
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
-import {smtpConfigured,deliverAccountMail} from './mailer.js';
+import {smtpConfigured,deliverAccountMail,sendSmtpTest} from './mailer.js';
+import {testRecipient,TEST_LIMIT,testRateKey,testErrorCode} from './smtpTestRules.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
 import {queueCredential} from './credentialMail.js';
@@ -443,6 +444,25 @@ router.get('/records/:module/:id/pdf',async(req,res)=>{const pdf=await downloadD
 router.get('/mail',async(req,res)=>{
  hardRole(req,'admin');const jobs=await OikMail.find().select('kind module recordId status attempts nextAt lastError sentAt createdAt').sort({createdAt:-1}).limit(200).lean();
  res.json({configured:smtpConfigured(),jobs});
+});
+router.post('/mail/test',async(req,res)=>{
+ hardRole(req,'admin');
+ let recipient;try{recipient=testRecipient(req.body);}catch(e){fail(422,e.message);}
+ if(!smtpConfigured())fail(503,'SMTP is not enabled or configured');
+ // Reuse the existing unique, expiring rate-limit store, with its own namespace.
+ const now=Date.now(),hour=Math.floor(now/3600000),key=testRateKey(req.user.id,now);
+ let count;
+ try{count=(await OikRecoveryRate.findOneAndUpdate({key},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((hour+2)*3600000)}},{upsert:true,new:true})).count;}
+ catch(e){if(e?.code===11000)fail(429,'Please wait before sending another test email');throw e;}
+ if(count>TEST_LIMIT)fail(429,'Maximum of three SMTP test emails per administrator per hour');
+ await audit(req,'smtp_test_requested','mail',null,{after:{recipient}});
+ let code;
+ try{await sendSmtpTest(recipient);}catch(e){code=testErrorCode(e);}
+ // Do not expose SMTP replies, credentials, or tokens, and do not retry a test automatically.
+ let auditWarning=false;
+ try{await audit(req,code?'smtp_test_unconfirmed':'smtp_test_accepted','mail',null,{after:{recipient,...(code?{code}:{accepted:true})}});}catch{auditWarning=true;}
+ if(code)return res.status(502).json({error:'SMTP acceptance not confirmed ('+code+'). Check the recipient inbox before retrying.',code,...(auditWarning?{auditWarning:true}:{})});
+ res.json({accepted:true,recipient,...(auditWarning?{auditWarning:true}:{})});
 });
 router.post('/mail/:id/retry',async(req,res)=>{
  hardRole(req,'admin');if(!idValid(req.params.id))fail(400,'Invalid notification ID');
