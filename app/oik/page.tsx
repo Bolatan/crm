@@ -7,7 +7,8 @@ import EmailMarketingPanel from './email-marketing-panel';
 import LeadAutomationPanel from './lead-automation-panel';
 import SalesPerformanceChart,{type AgentPerformance,type PerformanceMetrics} from './sales-performance-chart';
 import { apiFetch, signOut } from '@/lib/api';
-import { Building2, ChevronDown, ChevronRight, ClipboardCheck, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
+import Image from 'next/image';
+import { ChevronDown, ChevronRight, ClipboardCheck, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
 
 type Cell={scope:string;create:boolean;edit:boolean;delete:boolean;export:boolean;approve:boolean};
 type Field={label:string,type:string,required?:boolean,options?:string[],module?:string};
@@ -314,14 +315,14 @@ export default function OikWorkspace(){
  </>;
  return <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
  <aside className="hidden w-64 shrink-0 border-r border-emerald-900 bg-emerald-950 p-4 text-white lg:sticky lg:top-0 lg:block lg:h-screen lg:overflow-y-auto">
-  <div className="mb-6 flex items-center gap-3"><Building2 className="h-7 w-7 shrink-0 text-emerald-300" aria-hidden="true"/><div><b className="text-lg">OiK Investments</b><p className="text-xs text-emerald-200">Client & property management</p></div></div>
+  <div className="mb-6"><div className="rounded-lg bg-white p-2"><Image src="/oik-logo.webp" alt="OiK Investment Limited" width={1280} height={652} className="h-auto w-full object-contain" priority unoptimized/></div><p className="mt-2 text-xs text-emerald-200">Client &amp; property management</p></div>
   <nav aria-label="Workspace modules">{navigation}</nav>
  </aside>
  <main className="min-w-0 flex-1">
   <header ref={headerRef} className="sticky top-0 z-30 border-b bg-white shadow-sm lg:static lg:shadow-none" onKeyDown={e=>{if(e.key==='Escape'&&nav){e.preventDefault();closeNav();}}}>
    <div className="flex min-h-[64px] items-center justify-between gap-2 px-3 py-2 sm:px-4 lg:px-8">
     <div className="flex min-w-0 flex-1 items-center gap-2.5">
-     <Building2 className="h-6 w-6 shrink-0 text-emerald-800 lg:hidden" aria-hidden="true"/>
+     <Image src="/oik-emblem.png" alt="" width={192} height={192} className="h-9 w-9 shrink-0 rounded-lg object-contain lg:hidden" unoptimized/>
      <ShieldCheck className="hidden h-5 w-5 shrink-0 text-emerald-800 lg:block" aria-hidden="true"/>
      <div className="min-w-0">
       <p className="truncate text-base font-semibold leading-tight lg:hidden" title="OiK Investments">OiK Investments</p>

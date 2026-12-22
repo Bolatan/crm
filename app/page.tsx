@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { ConversationRecord, Lead, LeadStatus, LEAD_STATUSES, LEAD_SOURCES } from '@/lib/leads';
 import { apiFetch, signOut } from '@/lib/api';
 import { resolveDashboardAccess, type DashboardAccess } from '@/lib/dashboard-access.mjs';
@@ -547,9 +548,7 @@ function LegacyDashboard() {
       >
         <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:gap-4 sm:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-900">
-              <Users className="h-5 w-5 text-white" aria-hidden="true" />
-            </div>
+            <Image src="/oik-emblem.png" alt="" width={192} height={192} className="h-9 w-9 shrink-0 rounded-lg object-contain" unoptimized />
             <div className="min-w-0">
               <h1 className="truncate text-base font-semibold leading-tight sm:text-lg" title="OIK Investments">OIK Investments</h1>
               <p className="truncate text-xs leading-tight text-slate-500">Real Estate Sales CRM</p>
