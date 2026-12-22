@@ -13,7 +13,7 @@ import {connectDB} from '../db.js';
 import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
-import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair} from './socialLeadRules.js';
+import {LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
 const active={status:{$in:['connected','expiring']},accessToken:{$ne:null}};
@@ -110,8 +110,9 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
  const binding=selectedLeadForm(connector,pageId,formId);if(!binding)throw Error('Lead form is not enabled or account is disconnected');
  const {page,form}=binding;
  const since=days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
- const result={...stats(),queued:0,interestUpdated:0};
- await Connector.updateOne({_id:connector._id,...active},{$set:{'pages.$[p].forms.$[f].lastAttemptAt':now}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+ const recovery=days===90&&needsMetaInterestRecovery(connector,form);
+ const result={...stats(),queued:0,interestUpdated:0,recoveryCompleted:false};
+ await Connector.updateOne({_id:connector._id,...active},{$set:{'pages.$[p].forms.$[f].lastAttemptAt':now,...(recovery?{'pages.$[p].forms.$[f].recoveryBackfillAttemptAt':now}:{})}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
  const items=await getConnectorAdapter(connector.provider).pollLeads({connector,page,form,since,strictComplete:true});
  // Store verified identifiers in bulk so a large provider response cannot starve on its first items.
  const accepted=[];
@@ -135,7 +136,7 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
    for(const {identity,raw} of accepted){
     const event=byId.get(prefix+identity.id);
     if(event?.status!=='processed'||!event.leadId||event.payload?.pageId!==identity.pageId||event.payload?.formId!==identity.formId)continue;
-    if(String(raw?.id)!==identity.id||(raw.form_id&&String(raw.form_id)!==identity.formId))continue;
+    if(String(raw?.id)!==identity.id||(raw.form_id&&String(raw.form_id)!==identity.formId)){result.failed++;continue;}
     const data=mapVerifiedLead(connector,identity,page,form,raw,mapping);
     const repair=metaInterestRepair(identity,data.custom_fields.interest,event.leadId);
     if(repair)repairs.push(repair);
@@ -153,24 +154,30 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
    if(!event||event.payload?.pageId!==identity.pageId||event.payload?.formId!==identity.formId){result.failed++;continue;}
    if(event.status==='processed'){result.duplicate++;continue;}
    if(String(event.connectorId)!==String(connector._id))event=await persistEvent(connector,identity);
-   if(Date.now()>deadline){result.queued++;continue;}
+   if(Date.now()>deadline){if(event.deadLetter||event.attempts>=6)result.failed++;else result.queued++;continue;}
    result[await processEvent(event,raw)]++;
   }
  }
  // An advanced cursor means every result was durably stored, not necessarily processed yet.
- if(!result.failed)await Connector.updateOne({_id:connector._id,...active,'pages.pageId':pageId},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+ if(!result.failed){
+  const checkpoint=recoveryBackfillCheckpoint(connector,form,days,result,now);
+  const updated=await Connector.updateOne({_id:connector._id,...active,accessToken:connector.accessToken,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true}}}}},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now,...Object.fromEntries(Object.entries(checkpoint).map(([key,value])=>['pages.$[p].forms.$[f].'+key,value]))}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+  if(!updated.matchedCount)result.failed++;
+  else result.recoveryCompleted=Boolean(checkpoint.recoveryBackfillVersion);
+ }
  return result;
 }
 export async function runSocialLeadSync(now=new Date()){
- const total={...stats(),queued:0,forms:0,errors:0,retried:0};
+ const total={...stats(),queued:0,forms:0,errors:0,retried:0,interestUpdated:0,recoveryCompleted:0,recoveryAttempted:0};
  const start=Date.now();
  const events=await WebhookEvent.find({...eventFilter,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
  for(const event of events){if(Date.now()-start>12000)break;total[await processEvent(event)]++;total.retried++;}
  const connectors=await Connector.find({provider:{$in:LEAD_PROVIDERS},...active}).limit(100);
- const due=connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
+ const due=dueLeadForms(connectors,now);
  for(const {c,p,f} of due.slice(0,3)){
   if(Date.now()-start>15000)break;
-  try{const result=await syncLeadForm(c,p.pageId,f.formId,{now});for(const k of ['created','duplicate','failed','fetched','queued'])total[k]+=result[k];total.forms++;if(result.incomplete)total.errors++;}
+  const days=scheduledLeadSyncDays(c,f);if(days)total.recoveryAttempted++;
+  try{const result=await syncLeadForm(c,p.pageId,f.formId,{now,days});for(const k of ['created','duplicate','failed','fetched','queued','interestUpdated'])total[k]+=result[k];total.forms++;if(result.recoveryCompleted)total.recoveryCompleted++;if(result.incomplete||result.failed)total.errors++;}
   catch{total.errors++;}
  }
  return total;

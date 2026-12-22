@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {needsMetaInterestRecovery} from './socialLeadRules.js';
 export const SOCIAL_PLATFORMS=['facebook','instagram','linkedin','tiktok','whatsapp'];
 export const channelSettings=(value={})=>Object.fromEntries(SOCIAL_PLATFORMS.map(name=>[name,value?.[name]!==false]));
 export const enabledDestinations=(choices,settings)=>choices.filter(d=>channelSettings(settings)[d.platform]===true);
@@ -23,7 +24,7 @@ export function publicConnector(c,now=Date.now()){
   hasRefreshToken:!!c.refreshToken,hasAccessToken:!!c.accessToken,webhookStatus:c.webhookStatus,lastPollAt:c.lastPollAt,
   authorUrn:c.provider==='linkedin'?c.config?.marketing?.authorUrn||'':'',
   phoneNumberId:c.provider==='meta'?c.config?.phoneNumberId||'':'',whatsappBusinessAccountId:c.provider==='meta'?c.config?.whatsappBusinessAccountId||'':'',
-  pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken,subscribedWebhook:p.subscribedWebhook,webhookError:p.webhookError?true:false,forms:(p.forms||[]).map(f=>({id:f.formId,name:f.formName,enabled:f.enabled,lastSyncedAt:f.lastSyncedAt,lastBackfillAt:f.lastBackfillAt}))}))};
+  pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken,subscribedWebhook:p.subscribedWebhook,webhookError:p.webhookError?true:false,forms:(p.forms||[]).map(f=>({id:f.formId,name:f.formName,enabled:f.enabled,lastSyncedAt:f.lastSyncedAt,lastBackfillAt:f.lastBackfillAt,...(c.provider==='meta'?{recoveryPending:needsMetaInterestRecovery(c,f),recoveryBackfillAttemptAt:f.recoveryBackfillAttemptAt,recoveryBackfillAt:f.recoveryBackfillAt,recoveryInterestsRestored:f.recoveryInterestsRestored||0}:{})}))}))};
 }
 export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){
  const old=new Map(previous.map(p=>[String(p.pageId),p]));
@@ -31,6 +32,6 @@ export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){
   const prior=old.get(String(p.pageId));const oldForms=new Map((prior?.forms||[]).map(f=>[String(f.formId),f]));
   return {...p,enabled:prior?.enabled??p.enabled??true,pageAccessToken:p.pageAccessToken?encrypt(p.pageAccessToken):null,
    subscribedWebhook:prior?.subscribedWebhook??false,webhookSubscriptionId:prior?.webhookSubscriptionId??null,webhookError:prior?.webhookError??null,
-   forms:(p.forms||[]).map(f=>{const prev=oldForms.get(String(f.formId));return {...f,enabled:prev?.enabled??f.enabled??true,mappingId:prev?.mappingId??null,lastSyncedAt:prev?.lastSyncedAt??null,lastAttemptAt:prev?.lastAttemptAt??null,lastBackfillAt:prev?.lastBackfillAt??null};})};
+   forms:(p.forms||[]).map(f=>{const prev=oldForms.get(String(f.formId));return {...f,enabled:prev?.enabled??f.enabled??true,mappingId:prev?.mappingId??null,lastSyncedAt:prev?.lastSyncedAt??null,lastAttemptAt:prev?.lastAttemptAt??null,lastBackfillAt:prev?.lastBackfillAt??null,recoveryBackfillVersion:prev?.recoveryBackfillVersion??0,recoveryBackfillAttemptAt:prev?.recoveryBackfillAttemptAt??null,recoveryBackfillAt:prev?.recoveryBackfillAt??null,recoveryInterestsRestored:prev?.recoveryInterestsRestored??0};})};
  });
 }
