@@ -21,28 +21,28 @@ function ImportUnitForm({row,onClose,onCreated}:{row:Listing;onClose:()=>void;on
  const p=row.snapshot!;
  const rental=p.status==='rent'||p.status==='lease';
  const [estates,setEstates]=useState<Unit[]>([]),[blocks,setBlocks]=useState<Unit[]>([]);
- const [title,setTitle]=useState(p.title),[estateId,setEstateId]=useState(''),[blockId,setBlockId]=useState(''),[unitNumber,setUnitNumber]=useState(''),[assetType,setAssetType]=useState(assetTypes[p.type]||'');
+ const [title,setTitle]=useState(p.title),[estateId,setEstateId]=useState(''),[blockId,setBlockId]=useState(''),[assetType,setAssetType]=useState(assetTypes[p.type]||'');
  const [area,setArea]=useState(p.areaSqm&&p.areaSqm>0?String(p.areaSqm):''),[price,setPrice]=useState(!rental&&p.priceMinor>0?(p.priceMinor/100).toFixed(2):''),[rent,setRent]=useState(''),[bedrooms,setBedrooms]=useState(p.bedrooms===undefined?'':String(p.bedrooms)),[confirmed,setConfirmed]=useState(false);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;Promise.all([request('/records/estate'),request('/records/block')]).then(([e,b])=>{if(active){setEstates(e.records);setBlocks(b.records);}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[]);
  async function submit(e:FormEvent<HTMLFormElement>){
   e.preventDefault();setBusy(true);setError('');
   try{
-   const details={estateId,...(blockId?{blockId}:{}),unitNumber:unitNumber.trim(),assetType,areaSqm:Number(area),priceMinor:toMinor(price),...(bedrooms!==''?{bedrooms:Number(bedrooms)}:{}),...(rent!==''?{annualRentMinor:toMinor(rent)}:{})};
+   const details={estateId,...(blockId?{blockId}:{}),assetType,areaSqm:Number(area),priceMinor:toMinor(price),...(bedrooms!==''?{bedrooms:Number(bedrooms)}:{}),...(rent!==''?{annualRentMinor:toMinor(rent)}:{})};
    const result=await request('/website-listings/'+row.id+'/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:row.revision,title:title.trim(),confirmedAvailable:confirmed,details})});
    onCreated({id:result.unitId,title:result.title,status:result.status});
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
  return <form className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-4 space-y-3" onSubmit={submit}>
   <h3 className="font-semibold">Import as CRM unit</h3>
-  <p className="text-xs text-slate-700">Review the suggested values and select the actual estate and unit reference. A new available unit is created using the standard CRM workflow. Legal title clearance is still required.</p>
+  <p className="text-xs text-slate-700">Review the suggested values and select the actual estate. The unit reference is automatically generated on save. A new available unit is created using the standard CRM workflow. Legal title clearance is still required.</p>
   {loading&&<p role="status">Loading estates and blocks…</p>}
   {!loading&&!estates.length&&<p className="text-sm text-amber-800">Create or obtain access to an estate in Property → Estates first.</p>}
   <div className="grid gap-3 sm:grid-cols-2">
    <label className="text-sm sm:col-span-2">Unit title<input className={field} required maxLength={200} value={title} onChange={e=>setTitle(e.target.value)}/></label>
    <label className="text-sm">Estate *<select className={field} required value={estateId} onChange={e=>{setEstateId(e.target.value);setBlockId('');}}><option value="">Select estate</option>{estates.map(e=><option key={e.id} value={e.id}>{e.title}{e.details?.code?' · '+e.details.code:''}</option>)}</select></label>
    <label className="text-sm">Block / Phase (optional)<select className={field} disabled={!estateId} value={blockId} onChange={e=>setBlockId(e.target.value)}><option value="">No block</option>{blocks.filter(b=>b.details?.estateId===estateId).map(b=><option key={b.id} value={b.id}>{b.title}{b.details?.blockCode?' · '+b.details.blockCode:''}</option>)}</select></label>
-   <label className="text-sm">Unique unit reference *<input className={field} required value={unitNumber} maxLength={200} onChange={e=>setUnitNumber(e.target.value)} placeholder="e.g. A01"/></label>
+   <label className="text-sm">Unique unit reference<input className={field+' bg-slate-50 text-slate-500'} readOnly value="Automatically assigned on save"/></label>
    <label className="text-sm">Property type *<select className={field} required value={assetType} onChange={e=>setAssetType(e.target.value)}>{['plot','house','flat','commercial'].map(t=><option key={t} value={t}>{t}</option>)}</select></label>
    <label className="text-sm">Area (m²) *<input className={field} required type="number" min="0.01" step="any" value={area} onChange={e=>setArea(e.target.value)}/></label>
    <label className="text-sm">Sale price (₦) *<input className={field} required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>

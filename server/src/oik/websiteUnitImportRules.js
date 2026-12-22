@@ -16,7 +16,7 @@ export function websiteUnitInput(listing,body){
  if(body.confirmedAvailable!==true)return {error:'Confirm this is available inventory and is not already in the CRM'};
  const details=body.details;
  if(!details||typeof details!=='object'||Array.isArray(details))return {error:'Review the inventory fields before importing'};
- const allowed=new Set(['estateId','blockId','unitNumber','assetType','areaSqm','priceMinor','bedrooms','annualRentMinor']);
+ const allowed=new Set(['estateId','blockId','assetType','areaSqm','priceMinor','bedrooms','annualRentMinor']);
  if(Object.keys(details).some(key=>!allowed.has(key)))return {error:'Unknown or controlled inventory field'};
  if(['rent','lease'].includes(listing.snapshot.status)&&(!Number.isSafeInteger(details.annualRentMinor)||details.annualRentMinor<=0))return {error:'Enter the confirmed annual rent in kobo for a rental listing'};
  return {input:{title:body.title,details}};

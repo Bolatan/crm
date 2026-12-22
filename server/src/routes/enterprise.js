@@ -1,5 +1,6 @@
 import { runInTransaction } from '../services/tx.js';
 import { DomainError } from '../services/domainError.js';
+import { unitReferenceForId } from '../services/unitReference.js';
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
@@ -100,7 +101,8 @@ router.post('/', managers, async (req, res) => {
   if (!body || !ENTERPRISE_KINDS.includes(body.kind)) return res.status(400).json({ error: 'Unsupported module record' });
   if (body.kind === 'receipt' || body.kind === 'refund') return res.status(400).json({ error: 'Record receipts and refunds through their invoice workflows' });
   if (adminOnly.has(body.kind) && req.user.role !== 'admin') return res.status(403).json({ error: 'Administrator access is required' });
-  const schema = z.object({ ...common, kind: z.literal(body.kind), details: detailSchemas[body.kind] }).strict();
+  const creationDetails = body.kind === 'property_unit' ? detailSchemas.property_unit.omit({ unitNumber: true }) : detailSchemas[body.kind];
+  const schema = z.object({ ...common, kind: z.literal(body.kind), details: creationDetails }).strict();
   const parsed = schema.safeParse(body);
   if (!parsed.success) return res.status(400).json({ error: 'Invalid record', details: parsed.error.issues });
   const input = parsed.data;
@@ -149,7 +151,7 @@ router.post('/', managers, async (req, res) => {
       procurement: details.approvalStatus || 'requested', agro_investment: details.payoutStatus || 'active',
       rental: details.rentStatus || 'current',
     }[input.kind] || input.status;
-    record = await EnterpriseRecord.create({
+    record = new EnterpriseRecord({
       kind: input.kind,
       title: input.title,
       status: initialStatus,
@@ -161,6 +163,11 @@ router.post('/', managers, async (req, res) => {
       createdBy: req.user.id,
       updatedBy: req.user.id,
     });
+    if (input.kind === 'property_unit') {
+      record.details.unitNumber = unitReferenceForId(record._id);
+      record.markModified('details');
+    }
+    await record.save();
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'A record with that invoice or receipt reference already exists' });
     throw error;

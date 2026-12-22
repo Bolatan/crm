@@ -4,7 +4,7 @@ import { buildInstallmentSchedule, calculateCommissionMinor, calculateInvoiceAmo
 
 const policies = {
   estate: { states: ['active'], fields: ['location', 'phase', 'plannedUnits'] },
-  property_unit: { states: ['available'], fields: ['estateName', 'unitNumber', 'assetType', 'areaSqm', 'bedrooms'] },
+  property_unit: { states: ['available'], fields: ['estateName', 'assetType', 'areaSqm', 'bedrooms'] },
   invoice: { states: ['draft'], fields: ['invoiceNumber', 'customerName', 'customerEmail', 'issueDate', 'dueDate', 'lines', 'vatBasisPoints', 'withholdingTaxBasisPoints', 'discountMinor', 'initialDepositMinor', 'installmentCount', 'firstInstallmentDate', 'intervalDays'] },
   contract: { states: ['draft'], fields: ['customerName', 'contractType', 'effectiveDate', 'expiryDate'] },
   commission: { states: ['pending'], fields: ['agentId', 'commissionTier', 'basisMinor', 'rateBasisPoints'] },
@@ -34,10 +34,12 @@ export function prepareEnterpriseEdit(record, input) {
   const policy = Object.hasOwn(policies, record.kind) && policies[record.kind];
   if (!policy || !input || typeof input !== 'object' || Array.isArray(input)) throw new DomainError(400, 'Invalid record details.');
   for (const key of Object.keys(input)) {
+    if (record.kind === 'property_unit' && key === 'unitNumber' && input[key] === record.details?.unitNumber) continue;
     if (!policy.fields.includes(key)) throw new DomainError(400, 'This field cannot be edited: ' + key);
   }
   const candidate = { ...input };
   if (record.kind === 'property_unit') {
+    candidate.unitNumber = record.details?.unitNumber;
     candidate.priceMinor = record.amountMinor;
     candidate.availability = 'available';
   }
