@@ -20,10 +20,10 @@ export function publicConnector(c,now=Date.now()){
  const expires=c.tokenExpiresAt?new Date(c.tokenExpiresAt):null;
  const status=expires&&+expires<=now&&['connected','expiring'].includes(c.status)?'expired':c.status;
  return {id:String(c._id),provider:c.provider,name:c.accountName||c.name,accountId:c.accountId,status,tokenExpiresAt:expires,scopes:c.scopes||[],
-  hasRefreshToken:!!c.refreshToken,hasAccessToken:!!c.accessToken,
+  hasRefreshToken:!!c.refreshToken,hasAccessToken:!!c.accessToken,webhookStatus:c.webhookStatus,lastPollAt:c.lastPollAt,
   authorUrn:c.provider==='linkedin'?c.config?.marketing?.authorUrn||'':'',
   phoneNumberId:c.provider==='meta'?c.config?.phoneNumberId||'':'',whatsappBusinessAccountId:c.provider==='meta'?c.config?.whatsappBusinessAccountId||'':'',
-  pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken}))};
+  pages:(c.pages||[]).map(p=>({id:p.pageId,name:p.pageName,enabled:p.enabled,instagramAccountId:p.instagramAccountId,instagramUsername:p.instagramUsername,hasPageToken:!!p.pageAccessToken,subscribedWebhook:p.subscribedWebhook,webhookError:p.webhookError?true:false,forms:(p.forms||[]).map(f=>({id:f.formId,name:f.formName,enabled:f.enabled,lastSyncedAt:f.lastSyncedAt,lastBackfillAt:f.lastBackfillAt}))}))};
 }
 export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){
  const old=new Map(previous.map(p=>[String(p.pageId),p]));
@@ -31,6 +31,6 @@ export function mergeDiscoveredPages(previous=[],discovered=[],encrypt){
   const prior=old.get(String(p.pageId));const oldForms=new Map((prior?.forms||[]).map(f=>[String(f.formId),f]));
   return {...p,enabled:prior?.enabled??p.enabled??true,pageAccessToken:p.pageAccessToken?encrypt(p.pageAccessToken):null,
    subscribedWebhook:prior?.subscribedWebhook??false,webhookSubscriptionId:prior?.webhookSubscriptionId??null,webhookError:prior?.webhookError??null,
-   forms:(p.forms||[]).map(f=>{const prev=oldForms.get(String(f.formId));return {...f,enabled:prev?.enabled??f.enabled??true,mappingId:prev?.mappingId??null,lastSyncedAt:prev?.lastSyncedAt??null,lastBackfillAt:prev?.lastBackfillAt??null};})};
+   forms:(p.forms||[]).map(f=>{const prev=oldForms.get(String(f.formId));return {...f,enabled:prev?.enabled??f.enabled??true,mappingId:prev?.mappingId??null,lastSyncedAt:prev?.lastSyncedAt??null,lastAttemptAt:prev?.lastAttemptAt??null,lastBackfillAt:prev?.lastBackfillAt??null};})};
  });
 }

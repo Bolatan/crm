@@ -7,6 +7,8 @@ import {encryptSecret,decryptSecret} from '../services/crypto.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,audit} from './models.js';
 import {hardRole,fail,idValid} from './access.js';
+import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,providerId} from './socialLeadRules.js';
+import {syncLeadForm} from './socialLeadIntake.js';
 import {PROVIDERS,REDIRECT_ENV,CALLBACK_PAGE,stateKey,oauthStateFilter,validCallback,publicConnector,mergeDiscoveredPages,SOCIAL_PLATFORMS,channelSettings} from './socialConnectionRules.js';
 
 const router=Router();
@@ -41,6 +43,50 @@ function authUrl(provider,state,redirectUri){
  url.search=new URLSearchParams({client_key:process.env.TIKTOK_CONTENT_CLIENT_KEY,response_type:'code',scope:'user.info.basic,video.publish',state,redirect_uri:redirectUri}).toString();return url.toString();
 }
 router.use((req,_res,next)=>{admin(req);next();});
+async function registerLeadSubscriptions(c,req){
+ if(!usableConnection(c))fail(422,'Reconnect the lead advertising account first');
+ const results=[];const started=Date.now();
+ const pages=c.pages.filter(p=>p.enabled&&p.forms.some(f=>f.enabled)).sort((a,b)=>Number(a.subscribedWebhook)-Number(b.subscribedWebhook));
+ for(const page of pages){if(results.length>=6||Date.now()-started>12000)break;
+  let result;try{result=await adapterFor(c.provider).subscribePageOrForm({pageId:page.pageId,pageAccessToken:page.pageAccessToken,accessToken:c.accessToken,connector:c,leadOnly:true});}catch{result={subscribed:false};}
+  results.push({pageId:page.pageId,subscribed:result.subscribed===true,subscriptionId:result.subscriptionId||null});
+ }
+ await atomic(async session=>{
+  await lockProvider(c.provider,session);
+  const current=await Connector.findOne({_id:c.id,accessToken:c.accessToken,status:{$in:['connected','expiring']}}).session(session);if(!current)fail(409,'Connection changed; reload account');
+  for(const result of results){const page=current.pages.find(p=>p.pageId===result.pageId);if(!page)continue;page.subscribedWebhook=result.subscribed;page.webhookSubscriptionId=result.subscriptionId;page.webhookError=result.subscribed?null:'Provider did not confirm subscription; check permissions and webhook settings';}
+  const eligible=current.pages.filter(p=>p.enabled&&p.forms.some(f=>f.enabled));current.webhookStatus=eligible.length&&eligible.every(p=>p.subscribedWebhook)?'active':results.some(r=>!r.subscribed)?'error':'pending';await current.save({session});
+  await audit(req,'social_lead_webhook_registration','social_connections',current.id,{after:{provider:c.provider,subscribed:results.filter(r=>r.subscribed).length,failed:results.filter(r=>!r.subscribed).length}},session);
+ });
+ return {subscribed:results.filter(r=>r.subscribed).length,failed:results.filter(r=>!r.subscribed).length,remaining:Math.max(0,pages.length-results.length)};
+}
+router.post('/:id/lead-discover',async(req,res)=>{
+ const c=await getConnector(req.params.id);if(!usableConnection(c))fail(422,'Reconnect the lead advertising account first');
+ let pages;try{pages=await adapterFor(c.provider).discoverAssets({accessToken:c.accessToken,strictPageToken:true,strictLeadForms:true,connector:c});}catch{fail(502,'Provider asset discovery failed; verify lead-access permissions');}
+ await atomic(async session=>{
+  await lockProvider(c.provider,session);
+  const current=await Connector.findOne({_id:c.id,accessToken:c.accessToken,status:{$in:['connected','expiring']}}).session(session);if(!current)fail(409,'Connection changed; reload account');
+  current.pages=mergeDiscoveredPages(current.pages.map(p=>p.toObject()),pages,encrypt);await current.save({session});
+  await audit(req,'social_lead_discovery','social_connections',c.id,{after:{pages:pages.length}},session);
+ });
+ res.json({ok:true});
+});
+router.patch('/:id/lead-form',async(req,res)=>{
+ const c=await getConnector(req.params.id);const {pageId,formId,enabled}=z.object({pageId:z.string(),formId:z.string(),enabled:z.boolean()}).strict().parse(req.body);
+ if(!LEAD_PROVIDERS.includes(c.provider)||!providerId(pageId)||!providerId(formId))fail(422,'Unknown lead form');
+ await atomic(async session=>{
+  await lockProvider(c.provider,session);
+  const current=await Connector.findById(c.id).session(session),form=current?.pages.find(p=>p.pageId===pageId)?.forms.find(f=>f.formId===formId);if(!form)fail(404,'Form not discovered');
+  form.enabled=enabled;await current.save({session});await audit(req,'social_lead_form_settings','social_connections',c.id,{after:{pageId,formId,enabled}},session);
+ });res.json({ok:true});
+});
+router.post('/:id/lead-register',async(req,res)=>res.json(await registerLeadSubscriptions(await getConnector(req.params.id),req)));
+router.post('/:id/lead-sync',async(req,res)=>{
+ const c=await getConnector(req.params.id);const {pageId,formId,days}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0)}).strict().parse(req.body);
+ if(!selectedLeadForm(c,pageId,formId))fail(422,'Select an enabled discovered form on an active connection');
+ let result;try{result=await syncLeadForm(c,pageId,formId,{days});}catch{fail(502,'Provider lead retrieval failed; verify account permissions');}
+ await audit(req,'social_lead_sync','social_connections',c.id,{after:{pageId,formId,days,...result}});res.json(result);
+});
 export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
 router.get('/',async(req,res)=>{
  const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
@@ -97,6 +143,7 @@ export async function controlledOAuthCallback(req,res){
   if(provider!=='tiktok-content'){
    try{pages=await adapterFor(provider).discoverAssets({accessToken:token,strictPageToken:true,connector:{accountId:exchange.accountId,config:exchange.config}});}catch{if(provider!=='linkedin')fail(502,'Unable to discover authorized assets');}
   }
+  let connectedId;
   await atomic(async session=>{
    await lockProvider(provider,session);
    let old=v.connectorId?await Connector.findOne({_id:v.connectorId,provider}).session(session):await Connector.findOne({provider,accountId:exchange.accountId}).sort({updatedAt:-1}).session(session);
@@ -111,9 +158,10 @@ export async function controlledOAuthCallback(req,res){
    old.config={...(old.config||{}),...(exchange.config||{})};old.markModified('config');
    if(pages)old.pages=mergeDiscoveredPages((old.pages||[]).map(p=>p.toObject()),pages,encrypt);
    if(old.isNew)old.webhookStatus='pending';
-   await old.save({session});
+   await old.save({session});connectedId=old.id;
    await audit(req,'social_oauth_connected','social_connections',old.id,{after:{provider,accountId:old.accountId,assets:old.pages.length}},session);
   });
+  if(LEAD_PROVIDERS.includes(provider)&&connectedId){try{await registerLeadSubscriptions(await getConnector(connectedId),req);}catch{/* OAuth remains connected; registration can be retried in Social Connections. */}}
   return statusLink(res,'connected',provider);
  }catch(e){
   await audit(req,'social_oauth_failed','social_connections',v.connectorId,{result:'blocked',reason:e.status&&e.status<500?'Account or configuration verification failed':'Provider exchange or asset discovery failed'});

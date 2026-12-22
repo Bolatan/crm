@@ -1,5 +1,6 @@
 import {Router} from 'express';
 import emailMarketingRouter from './emailMarketingRoutes.js';
+import {leadAutomationRouter} from './leadAutomation.js';
 import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
@@ -40,6 +41,7 @@ router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK con
 router.use(requireAuth);
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/email-marketing',emailMarketingRouter);
+router.use('/lead-automation',leadAutomationRouter);
 router.use('/social-publishing',socialPublishingRouter);
 router.use('/website-listings',websiteListingsRouter);
 router.use('/social-connections',socialConnectionsRouter);
@@ -221,7 +223,7 @@ router.post('/records/:module/:id/assign',async(req,res)=>{
   const assignee=await User.findOne({_id:uid,active:true,mustSetPassword:{$ne:true},...assignmentScope(req)}).session(session).lean();
   if(!eligibleAssignee(assignee,m,config?.value))fail(422,'Select an eligible active staff member in your scope');
   const old=m==='lead'?doc.owner:doc.details.ownerId;
-  if(m==='lead')doc.owner=uid;else{doc.details.ownerId=uid;doc.markModified('details');}
+  if(m==='lead'){doc.owner=uid;doc.assigned_at=new Date();doc.assignment_method='manual';doc.assignment_queue='assigned';}else{doc.details.ownerId=uid;doc.markModified('details');}
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
  });res.json({ok:true});
 });

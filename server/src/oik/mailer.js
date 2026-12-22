@@ -1,6 +1,8 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {OikMail,OikSignature,OikFile} from './artifactModels.js';
 import {roleFor} from './policy.js';
+import {followupStillRelevant,eligibleSalesStaff} from './leadAutomationRules.js';
+import {OikConfig} from './models.js';
 import {normaliseEmail} from '../services/normalize.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import User from '../models/User.js';
@@ -43,8 +45,9 @@ async function recipient(job){
   return user?normaliseEmail(user.email):null;
  }
  if(job.recipientType==='user'){
-  const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role').lean();
+  const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role active mustSetPassword').lean();
   if(!user||['agent','buyer'].includes(roleFor(user.role)))return null;
+  if(job.reminder?.type==='lead_followup'){const config=await OikConfig.findOne({key:'permissions'}).lean();if(!eligibleSalesStaff(user,config?.value))return null;}
   if(job.reminder?.type==='complaint'&&!['sales_head','cx'].includes(roleFor(user.role)))return null;
   if(job.reminder?.type==='signature'&&roleFor(user.role)!=='legal'&&user.role!=='super_admin')return null;
   return normaliseEmail(user.email);
@@ -62,6 +65,7 @@ async function recipient(job){
 }
 async function reminderStillDue(job,now){
  if(!job.reminder)return true;
+ if(job.reminder.type==='lead_followup'){const lead=await Lead.findById(job.recordId).lean(),config=await OikConfig.findOne({key:'lead-automation-settings'}).lean();return config?.value?.followups!==false&&followupStillRelevant(lead,job,now);}
  if(job.reminder.type==='signature')return Boolean(await OikSignature.exists({_id:job.reminder.signatureId,status:job.reminder.status,expiresAt:{$gt:now}}));
  let source;try{source=await internal(job.module,job.recordId);}catch(e){if([404,422].includes(e?.status))return false;throw e;}
  const r=job.reminder,x=source.details;

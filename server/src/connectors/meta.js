@@ -49,7 +49,7 @@ export class MetaConnector extends BaseConnector {
     url.searchParams.set('state', state);
     url.searchParams.set(
       'scope',
-      process.env.META_OAUTH_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_posts,leads_retrieval,pages_manage_ads,instagram_basic,instagram_content_publish,instagram_manage_messages,pages_messaging,whatsapp_business_messaging,whatsapp_business_management',
+      process.env.META_OAUTH_SCOPES || 'pages_show_list,pages_read_engagement,pages_manage_metadata,pages_manage_posts,leads_retrieval,pages_manage_ads,ads_management,instagram_basic,instagram_content_publish,instagram_manage_messages,pages_messaging,whatsapp_business_messaging,whatsapp_business_management',
     );
     return url.toString();
   }
@@ -96,7 +96,7 @@ export class MetaConnector extends BaseConnector {
     };
   }
 
-  async discoverAssets({ accessToken, strictPageToken=false }) {
+  async discoverAssets({ accessToken, strictPageToken=false, strictLeadForms=false }) {
     const token = decryptSecret(accessToken);
     if (!token) throw new Error('Meta access token is missing');
 
@@ -110,6 +110,7 @@ export class MetaConnector extends BaseConnector {
       throw new Error(pagesJson?.error?.message || `Failed to list Meta pages (${pagesRes.status})`);
     }
 
+    if(strictLeadForms&&(!Array.isArray(pagesJson.data)||pagesJson.paging?.next))throw new Error('Meta page discovery incomplete');
     const pages = [];
     for (const p of pagesJson.data ?? []) {
       const pageToken = p.access_token || token;
@@ -119,6 +120,7 @@ export class MetaConnector extends BaseConnector {
         access_token: pageToken,
       });
       const formsJson = await formsRes.json().catch(() => ({ data: [] }));
+      if(strictLeadForms&&(!formsRes.ok||!Array.isArray(formsJson.data)||formsJson.paging?.next))throw new Error('Meta lead form discovery incomplete');
       const hasIg = Boolean(p.instagram_business_account?.id);
 
       const forms = (formsJson.data ?? []).map((f) => ({
@@ -148,12 +150,12 @@ export class MetaConnector extends BaseConnector {
     return pages;
   }
 
-  async subscribePageOrForm({ pageId, pageAccessToken }) {
+  async subscribePageOrForm({ pageId, pageAccessToken, leadOnly=false }) {
     const token = decryptSecret(pageAccessToken);
     if (!token) return { subscribed: false, error: 'Missing page access token' };
     const res = await graphFetch(
       `${encodeURIComponent(pageId)}/subscribed_apps`,
-      { subscribed_fields: 'leadgen,messages,messaging_postbacks', access_token: token },
+      { subscribed_fields: leadOnly?'leadgen':'leadgen,messages,messaging_postbacks', access_token: token },
       { method: 'POST' },
     );
     const body = await res.json().catch(() => ({}));
@@ -272,7 +274,7 @@ export class MetaConnector extends BaseConnector {
     };
   }
 
-  async pollLeads({ connector, page, form, since }) {
+  async pollLeads({ connector, page, form, since, strictComplete=false }) {
     const token = decryptSecret(page?.pageAccessToken || connector.accessToken) || process.env.META_PAGE_ACCESS_TOKEN;
     if (!token) throw new Error('No access token available to poll Meta form');
 
@@ -315,6 +317,7 @@ export class MetaConnector extends BaseConnector {
       nextUrl = body?.paging?.next ?? null;
       pagesVisited += 1;
     } while (nextUrl && pagesVisited < 25);
+    if(nextUrl&&strictComplete)throw new Error('Meta lead pagination limit reached; narrow the sync window');
 
     return collected;
   }

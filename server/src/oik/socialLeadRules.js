@@ -1,0 +1,38 @@
+export const LEAD_PROVIDERS=['meta','linkedin'];
+export const usableConnection=(c,now=new Date())=>Boolean(c&&LEAD_PROVIDERS.includes(c.provider)&&['connected','expiring'].includes(c.status)&&c.accessToken&&(!c.tokenExpiresAt||new Date(c.tokenExpiresAt)>now));
+export const providerId=v=>typeof v==='string'&&/^[A-Za-z0-9:_-]{1,180}$/.test(v);
+export function selectedLeadForm(connector,pageId,formId,now=new Date()){
+ if(!usableConnection(connector,now)||!providerId(pageId)||!providerId(formId))return null;
+ const page=connector.pages?.find(p=>String(p.pageId)===pageId&&p.enabled===true);
+ const form=page?.forms?.find(f=>String(f.formId)===formId&&f.enabled===true);
+ if(!form||connector.provider==='meta'&&!page.pageAccessToken)return null;
+ return {page,form};
+}
+const txt=(v,max=500)=>typeof v==='string'?v.trim().slice(0,max):v==null?null:String(v).slice(0,max);
+function safeFields(value){
+ if(!value||typeof value!=='object'||Array.isArray(value))return {};
+ const result={};
+ for(const [k,v] of Object.entries(value).slice(0,100)){
+  if(!/^[A-Za-z0-9_ -]{1,100}$/.test(k)||['__proto__','constructor','prototype'].includes(k))continue;
+  if(['string','number','boolean'].includes(typeof v))result[k]=typeof v==='string'?v.slice(0,4000):v;
+ }
+ return result;
+}
+export function controlledLeadFields(mapped,provider,id,page,form,now=new Date()){
+ if(!LEAD_PROVIDERS.includes(provider)||!providerId(id))throw Error('Invalid provider lead identity');
+ const source=provider==='linkedin'?'linkedin':mapped.platform==='instagram'?'instagram':'facebook';
+ const answers=safeFields(mapped.answers),custom=safeFields(mapped.custom_fields);
+ // Never accept mapped workflow, owner, status, notes or consent controls.
+ delete custom.nextAction;delete custom.nextActionDate;
+ const interest=txt(custom.interest||mapped.message||answers.interest||answers.property_title,1000);
+ const data={name:txt(mapped.name,200)||'Social enquiry',email:txt(mapped.email,320),phone:txt(mapped.phone,80),company:txt(mapped.company,200),message:txt(mapped.message,5000),source,platform:source,platform_lead_id:id,page_id:String(page.pageId),page_name:txt(page.pageName,200),form_id:String(form.formId),form_name:txt(form.formName,200),answers,custom_fields:{...custom,...(interest?{interest}:{})},status:'new',consent_marketing:false,consent_email:false,owner:null};
+ for(const k of ['campaign_id','campaign','adset_id','ad_set','ad_id','ad_name','utm_source','utm_medium','utm_campaign','utm_content','utm_term'])if(mapped[k]!=null)data[k]=txt(mapped[k]);
+ const submitted=mapped.submission_time?new Date(mapped.submission_time):now;data.submission_time=Number.isFinite(+submitted)&&submitted<=now?submitted:now;
+ return data;
+}
+export function leadEventIdentity(provider,item){
+ const id=provider==='linkedin'?item.payload?.linkedinResponseId||item.externalId?.split('@')[0]:item.externalId;
+ const pageId=String(item.pageId||''),formId=String(item.formId||'');
+ if(!LEAD_PROVIDERS.includes(provider)||!providerId(id)||!providerId(pageId)||!providerId(formId))return null;
+ return {id,pageId,formId};
+}
