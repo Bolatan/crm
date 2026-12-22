@@ -11,6 +11,7 @@ export const accountRoleFor = role => ({manager:'sales_head',rep:'telesales'}[ro
 // Operational admin compatibility keeps existing admin-only integrations and data scopes working.
 export const roleFor = role => role === 'super_admin' ? 'admin' : accountRoleFor(role);
 export const isSuperAdmin = req => req.user?.role === 'admin' && req.user?.accountRole === 'super_admin';
+export const INSPECTION_OUTCOME_ROLES=['field_sales','facility','telesales'];
 export const departmentAllowed=(req,roles)=>roles.includes(roleFor(req.user?.role))||(isSuperAdmin(req)&&roles.some(r=>!['buyer','agent'].includes(r)));
 export const MODULES = {
  estate:'Estates', block:'Blocks / Phases', property_unit:'Unit Inventory', website_listing:'Website Listings', due_diligence:'Due Diligence',

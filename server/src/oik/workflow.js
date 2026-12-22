@@ -19,7 +19,7 @@ import {queueClient} from './queue.js';
 import {queueInspection,queueTransaction} from './transactionNotices.js';
 import {completedAgreement} from './signatures.js';
 import {requireEvidence} from './files.js';
-import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin} from './policy.js';
+import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin,INSPECTION_OUTCOME_ROLES} from './policy.js';
 
 const requiredText=(value,label,max=4000)=>{
  if(typeof value!=='string'||!value.trim()||value.length>max)fail(422,label+' is required');
@@ -238,7 +238,7 @@ export async function transition(req,m,id,action,input,session){
  }
  const x=doc.details;
  if(m==='inspection'){
-  hardRole(req,'field_sales','facility');state(doc,['booked']);
+  hardRole(req,...INSPECTION_OUTCOME_ROLES);state(doc,['booked']);
   if(action==='attend'){doc.status='attended';x.attendedAt=now;x.officerId=req.user.id;}
   else if(action==='no_show'){doc.status='no_show';await Lead.updateOne({_id:x.leadId},{$set:{status:'nurturing','custom_fields.nextAction':'Rebook inspection'}},{session});}
   else fail(422,'Invalid inspection action');
