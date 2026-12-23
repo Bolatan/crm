@@ -3,6 +3,7 @@ import {reportingTeamQuery} from './reportingTeamRules.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
 import {websiteLeadDetails} from './websiteLeadFields.js';
+import {leadCaptureDetails} from './leadCaptureRules.js';
 import {metaLeadInterest} from './socialLeadRules.js';
 import {OikConfig} from './models.js';
 import {effective,ceiling,MODULES,roleFor,departmentAllowed,roleGrants,combineGrants,operationalRoles,strongestGrant} from './policy.js';
@@ -109,8 +110,8 @@ export function serialize(req,m,doc,action='read'){
  const hasRead=roles=>readRoles.some(r=>roles.includes(r));
  const fieldOnly=readRoles.length>0&&readRoles.every(r=>['field_sales','agent'].includes(r));
  if(m==='lead'){
-  if(role(req)==='agent')return {id:String(x._id),recordPermissions,title:'Referred lead',status:x.status,details:{source:x.source,submittedAt:x.created_at}};
-  return {id:String(x._id),recordPermissions,title:x.name,status:x.status,details:{email:x.email,phone:x.phone,source:x.source,interest:['facebook','instagram'].includes(x.platform||x.source)?metaLeadInterest(x):x.custom_fields?.interest,value:x.value,nextAction:x.custom_fields?.nextAction,nextActionDate:x.custom_fields?.nextActionDate,nextActionTime:x.custom_fields?.nextActionTime,consentBasis:x.consent_basis,consentDate:x.consent_date,consentEvidence:x.consent_text,...(hasRead(['admin','sales_head','telesales_supervisor','telesales','field_sales','compliance'])&&x.consent_evidence_file?{consentEvidenceFileId:String(x.consent_evidence_file),consentEvidenceFileName:x.consent_evidence_file_name}:{}),ownerId:x.owner,...websiteLeadDetails(x)}};
+  if(role(req)==='agent')return {id:String(x._id),recordPermissions,title:'Referred lead',status:x.status,details:{source:x.source,submittedAt:x.created_at,capturedAt:leadCaptureDetails(x).capturedAt,captureDateBasis:leadCaptureDetails(x).captureDateBasis}};
+  return {id:String(x._id),recordPermissions,title:x.name,status:x.status,details:{email:x.email,phone:x.phone,source:x.source,interest:['facebook','instagram'].includes(x.platform||x.source)?metaLeadInterest(x):x.custom_fields?.interest,value:x.value,nextAction:x.custom_fields?.nextAction,nextActionDate:x.custom_fields?.nextActionDate,nextActionTime:x.custom_fields?.nextActionTime,consentBasis:x.consent_basis,consentDate:x.consent_date,consentEvidence:x.consent_text,...(hasRead(['admin','sales_head','telesales_supervisor','telesales','field_sales','compliance'])&&x.consent_evidence_file?{consentEvidenceFileId:String(x.consent_evidence_file),consentEvidenceFileName:x.consent_evidence_file_name}:{}),ownerId:x.owner,...websiteLeadDetails(x),...leadCaptureDetails(x)}};
  }
  let details={...x.details};
  if(m==='property_unit'&&!hasRead(['admin','legal','compliance']))delete details.titleOverride;

@@ -20,7 +20,8 @@ export function websiteLeadFields(body) {
   if (property && (!validText(b.property_id, 200) || !validText(b.property_title, 500))) return null;
   const preferred = b.form_id === 'inspection-request' ? date(b.preferred_at) : null;
   if (b.form_id === 'inspection-request' && !preferred) return null;
-  const submitted = date(b.created_time) || new Date();
+  const submitted = date(b.created_time);
+  const submissionTime = submitted && +submitted>0 && submitted<=new Date() ? submitted : null;
   const name = b.name.trim(), email = b.email.trim().toLowerCase(), phone = b.phone.trim(), message = b.message.trim();
   const answers = {name, email, phone, message};
   if (property) Object.assign(answers, {property_id:b.property_id.trim(), property_title:b.property_title.trim()});
@@ -28,7 +29,7 @@ export function websiteLeadFields(body) {
   return {
     name, email, phone, message, answers,
     source:'website', platform:'website', platform_lead_id:b.platform_lead_id.trim(),
-    form_id:b.form_id, form_name:WEBSITE_FORMS[b.form_id], submission_time:submitted,
+    form_id:b.form_id, form_name:WEBSITE_FORMS[b.form_id], submission_time:submissionTime,
     custom_fields:{interest:property ? answers.property_title : message,
       ...(property ? {property_id:answers.property_id,property_title:answers.property_title} : {}),
       ...(preferred ? {preferred_at:answers.preferred_at} : {})},

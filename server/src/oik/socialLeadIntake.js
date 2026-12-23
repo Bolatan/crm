@@ -13,6 +13,7 @@ import {connectDB} from '../db.js';
 import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
+import {metaCaptureRepairs} from './leadCaptureRules.js';
 import {LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
@@ -69,6 +70,9 @@ async function processEvent(event,rawOverride=null){
     lead.$locals.skipAutomation=true;await lead.save({session});
     await audit(system,'social_lead_received','lead',lead.id,{after:{provider:connector.provider,pageId:identity.pageId,formId:identity.formId}},session);
     outcome='created';
+   }else if(connector.provider==='meta'){
+    const repairs=metaCaptureRepairs(identity,data,old._id);
+    if(repairs.length)await Lead.bulkWrite(repairs,{ordered:false,session});
    }
    await WebhookEvent.updateOne({_id:event._id},{$set:{status:'processed',leadId:lead._id,processedAt:new Date(),deadLetter:false,nextRetryAt:null},$unset:{error:1}},{session});
   });
@@ -132,7 +136,7 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
   // Batch exact-identity updates and never create or overwrite a lead.
   if(connector.provider==='meta'&&days){
    const mapping=await formMapping(connector,form,formId);
-   const repairs=[];
+   const repairs=[],captureRepairs=[];
    for(const {identity,raw} of accepted){
     const event=byId.get(prefix+identity.id);
     if(event?.status!=='processed'||!event.leadId||event.payload?.pageId!==identity.pageId||event.payload?.formId!==identity.formId)continue;
@@ -140,12 +144,13 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
     const data=mapVerifiedLead(connector,identity,page,form,raw,mapping);
     const repair=metaInterestRepair(identity,data.custom_fields.interest,event.leadId);
     if(repair)repairs.push(repair);
+    captureRepairs.push(...metaCaptureRepairs(identity,data,event.leadId));
    }
-   if(repairs.length)await runInTransaction(async session=>{
+   if(repairs.length||captureRepairs.length)await runInTransaction(async session=>{
     const current=await Connector.findById(connector._id).session(session);
     if(!selectedLeadForm(current,pageId,formId))throw Error('LEAD_FORM_NOT_ENABLED');
-    const repaired=await Lead.bulkWrite(repairs,{ordered:false,session});
-    result.interestUpdated=repaired.modifiedCount||0;
+    if(repairs.length){const repaired=await Lead.bulkWrite(repairs,{ordered:false,session});result.interestUpdated=repaired.modifiedCount||0;}
+    if(captureRepairs.length)await Lead.bulkWrite(captureRepairs,{ordered:false,session});
    });
   }
   const deadline=Date.now()+8000;

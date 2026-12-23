@@ -12,6 +12,8 @@ import {randomUUID} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
+import Connector from '../models/Connector.js';
+import {captureFormId,isMetaLead,matchingMetaFormName} from './leadCaptureRules.js';
 import LeadActivity from '../models/LeadActivity.js';
 import {contactCommentInput,publicContactComment,leadFollowupChanges} from './leadInteractionRules.js';
 import {followupPopupFilter,followupPopup,popupRoleAllowed} from './leadFollowupPopupRules.js';
@@ -66,6 +68,15 @@ async function addStaffAttribution(req,m,docs,records){
  for(const record of records){const doc=byId.get(record.id);if(doc)Object.assign(record.details,attribution(m,doc,names));}
  return records;
 }
+async function addHistoricalFormNames(req,m,docs,records){
+ if(m!=='lead'||role(req)==='agent')return;
+ const byId=new Map(docs.map(doc=>[String(doc._id),doc]));
+ const missing=records.filter(r=>!r.details.formName&&byId.has(r.id)&&isMetaLead(byId.get(r.id))&&captureFormId(byId.get(r.id)));
+ if(!missing.length)return;
+ const ids=[...new Set(missing.map(r=>captureFormId(byId.get(r.id))))];
+ const connectors=await Connector.find({provider:'meta','pages.forms.formId':{$in:ids}}).select('provider pages.pageId pages.forms.formId pages.forms.formName').lean();
+ for(const r of missing)r.details.formName=matchingMetaFormName(byId.get(r.id),connectors);
+}
 async function rows(req,m,limit=500,action='read'){
  if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
  const filter=await scoped(req,m,null,action);
@@ -84,6 +95,7 @@ async function rows(req,m,limit=500,action='read'){
    const r=serialize(req,m,doc,action);Object.assign(r.details,title);records.push(r);
   }else records.push(serialize(req,m,doc,action));
  }
+ await addHistoricalFormNames(req,m,docs,records);
  return addStaffAttribution(req,m,docs,records);
 }
 router.get('/meta',async(req,res)=>{
@@ -98,7 +110,7 @@ router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
  const pdf=await renderDraft(req,req.params.templateId,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);
 });
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
-router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));await addStaffAttribution(req,m,[doc],[record]);res.json({record});});
+router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));await addHistoricalFormNames(req,m,[doc],[record]);await addStaffAttribution(req,m,[doc],[record]);res.json({record});});
 router.get('/export/:module',async(req,res)=>{
  const m=req.params.module;await allowed(req,m,'export');
  const records=await rows(req,m,10000,'export');await audit(req,'export',m,null,{after:{count:records.length}});
