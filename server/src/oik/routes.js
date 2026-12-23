@@ -475,7 +475,7 @@ router.get('/users',async(req,res)=>{
  const hr=role(req)==='hr';
  const users=await User.find({deletedAt:null,...(hr?{role:{$nin:['agent','buyer']}}:{})}).select('name email role assignedRoles active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
- res.json({users:users.map(safeUser),teams:await listTeams(),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!hr&&!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured(),...(hr?{manageableRoles:hrManagedRoles}:{})});
+ res.json({users:users.map(safeUser),teams:await listTeams(),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canInviteAdmin:canInviteRole(req.user.accountRole,'admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!hr&&!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured(),...(hr?{manageableRoles:hrManagedRoles}:{})});
 });
 router.post('/users',async(req,res)=>{
  hardRole(req,'admin','hr');await allowed(req,'users','create');const {name,email,role:requestedRole,roles:requestedRoles,team,clientId,supervisorId}=req.body||{};
@@ -491,7 +491,7 @@ router.post('/users',async(req,res)=>{
   if(actor==='hr'?!selection.assignedRoles.every(hrManagedRole):!selection.assignedRoles.every(role=>canInviteRole(actor,role,superCount)))fail(403,'This role can only be granted by an authorized administrator');
   if(supervisorId!==undefined&&supervisorId!==null){if(!idValid(supervisorId))fail(422,'Invalid supervisor reference');const manager=await User.findById(supervisorId).session(session).lean();const error=reportingAssignmentError(selection,manager);if(error)fail(422,error);}
   const selectedTeam=await resolveTeam(team===undefined?'':team,session);
-  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,assignedRoles:selection.assignedRoles,team:selectedTeam,clientId:r==='buyer'?clientId:null,...(supervisorId!==undefined?{supervisorId}:{}),passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin',inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
+  const [u]=await User.create([{name,email:email.trim().toLowerCase(),role:r,assignedRoles:selection.assignedRoles,team:selectedTeam,clientId:r==='buyer'?clientId:null,...(supervisorId!==undefined?{supervisorId}:{}),passwordHash,mustSetPassword:true,superAdminBootstrapPending:actor==='admin'&&r==='super_admin'&&superCount===0,inviteHash:hashToken(token),inviteExpiresAt:new Date(Date.now()+DAY)}],{session});
   mailKey=await queueCredential(u,'invite',token,new Date(u.inviteExpiresAt),session);
   await audit(req,'user_invited','users',u.id,{after:safeUser(u)},session);return u;
  });
@@ -499,7 +499,7 @@ router.post('/users',async(req,res)=>{
  res.status(201).json({user:safeUser(user),emailDelivery,...(role(req)!=='hr'&&emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
 router.patch('/users/:id',async(req,res)=>{
- hardRole(req,'admin','hr');await allowed(req,'users','edit');const {id}=req.params;if(!idValid(id)||String(id)===String(req.user.id))fail(422,'You cannot change your own account here');
+ hardRole(req,'admin','hr');await allowed(req,'users','edit');const {id}=req.params;if(!idValid(id)||String(id).toLowerCase()===String(req.user.id).toLowerCase())fail(422,'You cannot change your own account here');
  const p=req.body||{};if(Object.keys(p).some(k=>!['name','role','roles','team','active','clientId','resetPassword','resetDelivery','supervisorId'].includes(k)))fail(422,'Unknown user setting');
  if(p.name!==undefined&&(typeof p.name!=='string'||!p.name.trim()||p.name.trim().length>200))fail(422,'Enter a valid employee name');
  if(p.role!==undefined&&!Object.hasOwn(ROLES,p.role))fail(422,'Invalid role');
@@ -517,7 +517,7 @@ router.patch('/users/:id',async(req,res)=>{
   if(actor==='hr'){
    if(!accountRolesFor(u).every(hrManagedRole)||!selection.assignedRoles.every(hrManagedRole))fail(403,'This account or role requires an administrator');
    const message=hrAccountChangeError({target:u.role,nextRole,self:String(id)===String(req.user.id),clientIdSpecified:Object.hasOwn(p,'clientId'),resetDelivery,pending:u.mustSetPassword});if(message)fail(403,message);
-  }else if(!canManageUser({actor,target:u.role,nextRole,self:id===req.user.id,superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token}))fail(403,'Only a Super Administrator can manage privileged accounts');
+  }else if(!canManageUser({actor,target:u.role,nextRole,self:String(u._id)===String(req.user.id),superCount,pending:u.mustSetPassword&&u.superAdminBootstrapPending===true,resetOnly:!!token,roleChangeOnly:rolesChanged&&Object.keys(p).every(k=>['role','roles'].includes(k))}))fail(403,'Use a role-only update to grant administrator access; other changes to privileged accounts require a Super Administrator');
   const activeSuperCount=await User.countDocuments({role:'super_admin',active:true}).session(session);
   if(removesLastSuper({role:u.role,active:u.active,nextRole,nextActive,activeSuperCount}))fail(409,'The last active Super Administrator cannot be suspended or demoted');
   const before=safeUser(u);
