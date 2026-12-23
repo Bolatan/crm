@@ -20,7 +20,7 @@ import {queueClient} from './queue.js';
 import {queueInspection,queueTransaction} from './transactionNotices.js';
 import {completedAgreement} from './signatures.js';
 import {requireEvidence} from './files.js';
-import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin,INSPECTION_OUTCOME_ROLES,operationalRoles} from './policy.js';
+import {estateClear,expiresOn,renewalDates,DAY,isSuperAdmin,INSPECTION_OUTCOME_ROLES,operationalRoles,SUBSCRIPTION_WORKFLOW_ROLES,ALLOCATION_CREATE_ROLES} from './policy.js';
 
 const requiredText=(value,label,max=4000)=>{
  if(typeof value!=='string'||!value.trim()||value.length>max)fail(422,label+' is required');
@@ -92,8 +92,8 @@ const createRecord=async(req,m,title,details,status,session,amountMinor=0)=>{
  return doc;
 };
 const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(409,'Current state does not permit that action');};
-const createDepartments={due_diligence:['legal'],title_document:['legal'],document_template:['legal'],referral_commission:['sales_head'],subscription:['telesales','telesales_supervisor'],purchase_receipt:['telesales','telesales_supervisor','sales_head','facility'],allocation:['sales_head'],client_document:['legal'],tenancy:['facility']};
-const transitionDepartments={inspection:INSPECTION_OUTCOME_ROLES,client:['legal'],subscription:['telesales','telesales_supervisor'],purchase_receipt:['finance'],title_document:['legal'],client_document:['legal'],tenancy:['facility'],maintenance:['facility'],document_template:['legal'],referral_commission:['finance'],export_request:['admin']};
+const createDepartments={due_diligence:['legal'],title_document:['legal'],document_template:['legal'],referral_commission:['sales_head'],subscription:SUBSCRIPTION_WORKFLOW_ROLES,purchase_receipt:['telesales','telesales_supervisor','sales_head','facility'],allocation:ALLOCATION_CREATE_ROLES,client_document:['legal'],tenancy:['facility']};
+const transitionDepartments={inspection:INSPECTION_OUTCOME_ROLES,client:['legal'],subscription:SUBSCRIPTION_WORKFLOW_ROLES,purchase_receipt:['finance'],title_document:['legal'],client_document:['legal'],tenancy:['facility'],maintenance:['facility'],document_template:['legal'],referral_commission:['finance'],export_request:['admin']};
 function actionDepartments(m,action){
  if(m==='resale')return ['resale_cancel','list','resale_offer'].includes(action)?['sales_head']:action==='resale_settle'?['finance']:['legal'];
  if(m==='marketing_item')return action==='publish'?['sales_head','telesales','telesales_supervisor','field_sales']:['admin','compliance','social_media_manager'];
@@ -170,7 +170,7 @@ export async function create(req,m,body,session,socialPublication=null){
  if(m==='opportunity'){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');status='enquiry';amount=details.valueMinor;}
  if(m==='inspection'){if(details.unitId){const unit=await internal('property_unit',details.unitId,session);if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');}status='booked';}
  if(m==='subscription'){
-  hardRole(req,'telesales','telesales_supervisor');
+  hardRole(req,...SUBSCRIPTION_WORKFLOW_ROLES);
   const unit=await internal('property_unit',details.unitId,session),lead=await internal('lead',details.leadId,session),client=await internal('client',details.clientId,session);
   if(!lead.consent_basis||!lead.consent_date||!lead.source||!client.details.consentBasis||client.details.leadId!==lead.id)fail(422,'A consented lead and its linked client are required');
   state(unit,['available']);if(await (await import('../models/Sale.js')).default.exists({unit:unit._id,status:'active'}).session(session))fail(409,'Unit has an existing legacy sale; reconcile before subscription');await requireClear(unit,session);amount=unit.amountMinor;
@@ -201,7 +201,7 @@ export async function create(req,m,body,session,socialPublication=null){
   if(details.subscriptionId&&parent.status==='reserved'){parent.status='claimed';parent.details.step=5;parent.markModified('details');await parent.save({session});}
  }
  if(m==='allocation'){
-  hardRole(req,'sales_head');await allowed(req,'allocation','approve');
+  hardRole(req,...ALLOCATION_CREATE_ROLES);await allowed(req,'allocation','approve');
   const sub=await internal('subscription',details.subscriptionId,session);state(sub,['subscribed']);different(req,sub);
   const client=await internal('client',sub.details.clientId,session);if(client.details.kycStatus!=='complete')fail(409,'KYC must be complete before allocation');
   const unit=await internal('property_unit',sub.details.unitId,session);await requireClear(unit,session);state(unit,['subscribed']);
@@ -257,7 +257,7 @@ export async function transition(req,m,id,action,input,session){
  }else if(m==='opportunity'){
   if(action==='qualify'){state(doc,['enquiry']);doc.status='qualified';}else if(action==='offer'){state(doc,['qualified']);const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);doc.status='offer';}else if(action==='lost'){state(doc,['enquiry','qualified','offer']);doc.status='lost';x.closeReason=proof();}else fail(422,'Invalid pipeline action');
  }else if(m==='subscription'){
-  hardRole(req,'telesales','telesales_supervisor');
+  hardRole(req,...SUBSCRIPTION_WORKFLOW_ROLES);
   const unit=await internal('property_unit',x.unitId,session);
   if(action==='inspection'){state(doc,['enquiry']);if(!await EnterpriseRecord.exists({kind:'inspection',status:'attended','details.leadId':x.leadId,'details.estateId':x.estateId}).session(session))fail(409,'Attendance at an inspection must be recorded');doc.status='inspected';x.step=2;}
   else if(action==='disclosure'){state(doc,['inspected']);await requireClear(unit,session);x.disclosureEvidence=proof();x.disclosureAt=now;doc.status='disclosed';x.step=3;}
