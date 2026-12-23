@@ -1,4 +1,5 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
+import {websiteAssetType} from './websiteUnitImportRules.js';
 export function validSignature(raw,signature,secret){
  if(!Buffer.isBuffer(raw)||typeof signature!=='string'||! /^[a-f0-9]{64}$/.test(signature)||!secret||secret.length<32)return false;
  return timingSafeEqual(Buffer.from(signature,'hex'),createHmac('sha256',secret).update(raw).digest());
@@ -18,7 +19,7 @@ export function normalizeWebsiteProperty(body){
  if(operation==='delete')return {sourceId,revision,operation};
  const p=body.snapshot;
  if(!p||typeof p!=='object'||Array.isArray(p))return null;
- const title=trim(p.title,200), type=enumOf(p.type,['land','house','apartment','commercial']),status=enumOf(p.status,['for-sale','rent','sold','lease']);
+ const title=trim(p.title,200), type=websiteAssetType(p.type),status=enumOf(p.status,['for-sale','rent','sold','lease']);
  if(!title||!type||!status||!Number.isSafeInteger(p.priceMinor)||p.priceMinor<0||p.currency!=='NGN')return null;
  const listingStatus=enumOf(p.listingStatus,['draft','pending','available','sold','rented','withdrawn','suspended']);
  if(!listingStatus)return null;

@@ -5,7 +5,7 @@ import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {allowed,fail,load,role} from './access.js';
 import {create} from './workflow.js';
-import {websiteImportBlockReason,websiteUnitInput} from './websiteUnitImportRules.js';
+import {websiteAssetType,websiteImportBlockReason,websiteUnitInput} from './websiteUnitImportRules.js';
 import {normalizeWebsiteProperty,validSignature,validSourceId,isNewRevision} from './websitePropertyRules.js';
 import {secretList} from './webhookSecrets.js';
 
@@ -52,7 +52,7 @@ router.get('/',wrap(async(req,res)=>{
  if(req.query.after){if(!validSourceId(req.query.after))fail(400,'Invalid cursor');filter._id={$gt:req.query.after};}
  const rows=await WebsiteListing.find(filter).sort({_id:1}).limit(51).lean();
  const page=rows.slice(0,50);
- res.json({listings:page.map(x=>({id:x._id,revision:x.revision,removed:x.removed,snapshot:x.snapshot,unitId:x.unitId,importedUnitId:x.importedUnitId,importBlockReason:websiteImportBlockReason(x),receivedAt:x.receivedAt})),next:rows.length>50?page[page.length-1]._id:null});
+ res.json({listings:page.map(x=>({id:x._id,revision:x.revision,removed:x.removed,snapshot:x.snapshot?{...x.snapshot,type:websiteAssetType(x.snapshot.type)??x.snapshot.type}:null,unitId:x.unitId,importedUnitId:x.importedUnitId,importBlockReason:websiteImportBlockReason(x),receivedAt:x.receivedAt})),next:rows.length>50?page[page.length-1]._id:null});
 }));
 router.patch('/:id/link',wrap(async(req,res)=>{
  await connectDB();

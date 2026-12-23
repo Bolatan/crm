@@ -10,7 +10,10 @@ const button='rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disa
 const money=(n:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:'NGN'}).format(n/100);
 function Link({href,label}:{href:string;label:string}){return <a className="text-emerald-800 underline break-all" href={href} target="_blank" rel="noopener noreferrer">{label}</a>}
 const field='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
-const assetTypes:Record<string,string>={land:'plot',house:'house',apartment:'flat',commercial:'commercial'};
+const assetTypes:Record<string,string>={land:'plot',plot:'plot',house:'house',apartment:'flat',flat:'flat',commercial:'commercial'};
+const categories=['house','plot','flat','commercial'];
+const assetTypeFor=(type:string)=>Object.prototype.hasOwnProperty.call(assetTypes,type)?assetTypes[type]:'';
+const categoryLabel=(type:string)=>{const category=assetTypeFor(type);return category?category[0].toUpperCase()+category.slice(1):'Unknown category';};
 function toMinor(value:string){
  if(!/^\d+(\.\d{1,2})?$/.test(value.trim()))throw new Error('Enter a valid amount in naira, with at most two decimal places.');
  const minor=Math.round(Number(value)*100);
@@ -21,7 +24,7 @@ function ImportUnitForm({row,onClose,onCreated}:{row:Listing;onClose:()=>void;on
  const p=row.snapshot!;
  const rental=p.status==='rent'||p.status==='lease';
  const [estates,setEstates]=useState<Unit[]>([]),[blocks,setBlocks]=useState<Unit[]>([]);
- const [title,setTitle]=useState(p.title),[estateId,setEstateId]=useState(''),[blockId,setBlockId]=useState(''),[assetType,setAssetType]=useState(assetTypes[p.type]||'');
+ const [title,setTitle]=useState(p.title),[estateId,setEstateId]=useState(''),[blockId,setBlockId]=useState(''),[assetType,setAssetType]=useState(assetTypeFor(p.type));
  const [area,setArea]=useState(p.areaSqm&&p.areaSqm>0?String(p.areaSqm):''),[price,setPrice]=useState(!rental&&p.priceMinor>0?(p.priceMinor/100).toFixed(2):''),[rent,setRent]=useState(''),[bedrooms,setBedrooms]=useState(p.bedrooms===undefined?'':String(p.bedrooms)),[confirmed,setConfirmed]=useState(false);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let active=true;Promise.all([request('/records/estate'),request('/records/block')]).then(([e,b])=>{if(active){setEstates(e.records);setBlocks(b.records);}}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[]);
@@ -43,7 +46,7 @@ function ImportUnitForm({row,onClose,onCreated}:{row:Listing;onClose:()=>void;on
    <label className="text-sm">Estate *<select className={field} required value={estateId} onChange={e=>{setEstateId(e.target.value);setBlockId('');}}><option value="">Select estate</option>{estates.map(e=><option key={e.id} value={e.id}>{e.title}{e.details?.code?' · '+e.details.code:''}</option>)}</select></label>
    <label className="text-sm">Block / Phase (optional)<select className={field} disabled={!estateId} value={blockId} onChange={e=>setBlockId(e.target.value)}><option value="">No block</option>{blocks.filter(b=>b.details?.estateId===estateId).map(b=><option key={b.id} value={b.id}>{b.title}{b.details?.blockCode?' · '+b.details.blockCode:''}</option>)}</select></label>
    <label className="text-sm">Unique unit reference<input className={field+' bg-slate-50 text-slate-500'} readOnly value="Automatically assigned on save"/></label>
-   <label className="text-sm">Property type *<select className={field} required value={assetType} onChange={e=>setAssetType(e.target.value)}>{['plot','house','flat','commercial'].map(t=><option key={t} value={t}>{t}</option>)}</select></label>
+   <label className="text-sm">Property type *<select className={field} required value={assetType} onChange={e=>setAssetType(e.target.value)}>{categories.map(t=><option key={t} value={t}>{categoryLabel(t)}</option>)}</select></label>
    <label className="text-sm">Area (m²) *<input className={field} required type="number" min="0.01" step="any" value={area} onChange={e=>setArea(e.target.value)}/></label>
    <label className="text-sm">Sale price (₦) *<input className={field} required type="number" min="0.01" step="0.01" value={price} onChange={e=>setPrice(e.target.value)}/></label>
    <label className="text-sm">Bedrooms<input className={field} type="number" min="0" step="1" value={bedrooms} onChange={e=>setBedrooms(e.target.value)}/></label>
@@ -79,7 +82,7 @@ export default function WebsiteListingsPanel({canLink}:{canLink:boolean}){
   {!busy&&!visible.length&&<p className="rounded-lg border bg-white p-5 text-slate-600">No matching website listings on the loaded pages.</p>}
   <div className="grid gap-4 xl:grid-cols-2">{visible.map(row=>{const p=row.snapshot;return <article key={row.id} className="rounded-xl border bg-white p-4 space-y-3">
    <div className="flex flex-wrap justify-between gap-2"><h2 className="font-semibold">{p?.title||'Removed website listing'}</h2><span className="rounded-full bg-slate-100 px-3 py-1 text-xs">{row.removed?'Removed':p?.listingStatus}</span></div>
-   {p&&<><p className="text-sm text-slate-600">{[p.location,p.state,p.type,p.status].filter(Boolean).join(' · ')}</p><p className="font-semibold">{money(p.priceMinor)} {p.priceLabel||''}</p>
+   {p&&<><p className="text-sm text-slate-600">{[p.location,p.state,categoryLabel(p.type),p.status].filter(Boolean).join(' · ')}</p><p className="font-semibold">{money(p.priceMinor)} {p.priceLabel||''}</p>
     <p className="text-sm">{p.areaSqm??'—'} m² · {p.bedrooms??'—'} beds · {p.bathrooms??'—'} baths · {p.parkingSpaces??'—'} parking</p>
     <p className="text-sm">Boys’ Quarters (BQ): {p.bqRooms==null?'Not specified':p.bqRooms===0?'None':p.bqRooms+' room'+(p.bqRooms===1?'':'s')}</p>
     <p className="text-sm">Website verification: {p.verificationStatus||(p.verified?'verified':'not verified')}{p.featured?' · Featured':''}</p>

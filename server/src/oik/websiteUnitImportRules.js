@@ -1,7 +1,7 @@
 // Imported units follow the ordinary CRM unit creation workflow. Website status
 // and pricing are suggestions, not evidence of ownership, availability or title.
-const assetTypes={land:'plot',house:'house',apartment:'flat',commercial:'commercial'};
-export const websiteAssetType = type => Object.hasOwn(assetTypes,type)?assetTypes[type]:undefined;
+const assetTypes={land:'plot',plot:'plot',house:'house',apartment:'flat',flat:'flat',commercial:'commercial'};
+export const websiteAssetType = type => typeof type==='string' && Object.hasOwn(assetTypes,type.trim().toLowerCase()) ? assetTypes[type.trim().toLowerCase()] : undefined;
 export function websiteImportBlockReason(listing){
  if(!listing?.snapshot||listing.removed)return 'Removed or missing listing cannot be imported';
  if(listing.importedUnitId)return 'This website listing has already been imported';

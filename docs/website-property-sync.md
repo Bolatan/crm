@@ -4,3 +4,6 @@ Set CRM_PROPERTY_WEBHOOK_SECRET (minimum 32 characters, same value as the proper
 The optional `bqRooms` snapshot field stores Boys’ Quarters room count (0–1000); omitted/null means not specified and 0 means no BQ. Older senders remain compatible. BQ appears in Website Listings only; it does not change linked CRM unit inventory or title/allocation workflows. Deploy CRM before the website change.
 
 Test: create a website listing, refresh Website Listings, edit price/description, attach media, verify listing, delete test listing and select Show removed. Verify the same source reference and revision advance, with no duplicate CRM unit. Existing website listings are backfilled in batches using the existing website daily cron or authenticated admin POST /api/jobs/crm-leads.
+
+## Property category compatibility
+The receiver accepts `house`, `plot`, `flat`, and `commercial`, as well as legacy `land` (Plot) and `apartment` (Flat). New snapshots store canonical codes and existing snapshots display canonical names without a data migration or revision change. Deploy the receiver before the website sender switches codes. Website listings still never overwrite CRM inventory.
