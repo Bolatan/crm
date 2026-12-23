@@ -12,6 +12,9 @@ export const accountRoleFor = role => ({manager:'sales_head',rep:'telesales'}[ro
 export const roleFor = role => role === 'super_admin' ? 'admin' : accountRoleFor(role);
 export const isSuperAdmin = req => req.user?.role === 'admin' && req.user?.accountRole === 'super_admin';
 export const INSPECTION_OUTCOME_ROLES=['field_sales','facility','telesales'];
+// Administrative access is limited to these transaction workflows, not finance/legal checks.
+export const SUBSCRIPTION_WORKFLOW_ROLES=['admin','telesales','telesales_supervisor'];
+export const ALLOCATION_CREATE_ROLES=['admin','sales_head'];
 // The primary role remains backward-compatible; the validated assigned list is authoritative in controlled mode.
 export const EXCLUSIVE_ROLES=['admin','super_admin','agent','buyer'];
 export function accountRolesFor(user){

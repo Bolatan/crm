@@ -12,3 +12,7 @@
 ## Remaining external and operational work
 
 Native Android/iOS distribution and device controls, provider-specific controlled social lead ingestion/consent verification, automatic social complaint routing, WhatsApp transaction delivery, TikTok Direct Post OAuth onboarding, automated bank feeds/GL posting, certified embedded digital signatures, malware scanning, password recovery, formal retention execution, migration/reconciliation and regulatory/operational sign-off are not completed by this PR. No provider credentials, legal templates, bank accounts or customer evidence are fabricated. Existing publishing, MFA, chatbot, role ceilings and title/payment gates are unchanged. Use MongoDB replica set and sync indexes before production pilot.
+
+## System Administrator transaction access
+
+System Administrators can create subscriptions (including existing batch creation), perform the subscription's inspection confirmation, written disclosure, reservation and eligible cancellation actions, and create allocations. Existing departmental roles retain their rights. Allocation issuance continues to require a subscribed unit, independent maker/checker approval (the creator of the subscription cannot issue its allocation), complete client KYC, title clearance under existing policy, finance-confirmed receipt and completed purchase contract. Inspection attendance, consent, required agreements, state transitions, audit events, and non-editable/non-deletable transaction history remain enforced; this does not grant finance or legal workflow authority.
