@@ -37,7 +37,7 @@ export const FIELDS={
  privacy_request:{clientId:r('Client','client',false),requestType:s('Type',['access','rectification','erasure','breach','suspicious_transaction','retention_review','transfer_assessment']),description:t('Description'),owner:t('Responsible officer'),dueAt:d('Response deadline')},
 };
 export const ACTIONS={
- lead:[['contact','Record contact'],['qualify','Qualify']],
+ lead:[['contact','Record contact'],['qualify','Qualify'],['convert','Convert lead']],
  inspection:[['attend','Mark attended'],['no_show','Mark no-show']],
  client:[['verify_kyc','Legal: complete KYC','uploaded KYC file ID']],
  document_template:[['template_approve','Legal: approve version','legal review reference']],
