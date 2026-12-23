@@ -253,7 +253,7 @@ async function archiveRecord(req,m,id){
  await atomic(async session=>{
   const doc=await load(req,m,id,session,'delete');
   if(m==='referral'&&await EnterpriseRecord.exists({kind:'referral_commission','details.referralId':id}).session(session))fail(409,'Referral partner is linked to retained commission records');
-  if(m==='lead'&&await EnterpriseRecord.exists({deletedAt:null,$or:[{'details.leadId':id},{linkedLead:id}]}).session(session))fail(409,'Lead is linked to retained records');
+  if(m==='lead'&&(doc.conversion?.clientId||await EnterpriseRecord.exists({deletedAt:null,$or:[{'details.leadId':id},{linkedLead:id}]}).session(session)))fail(409,'Lead is linked to retained records');
   doc.deletedAt=new Date();if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'archive',m,id,{before:{status:doc.status},after:{deletedAt:doc.deletedAt}},session);
  });
 }

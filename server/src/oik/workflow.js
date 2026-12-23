@@ -12,10 +12,12 @@ import {marketingReviewAuthority,permitsOwnMarketingReview} from './socialPublis
 import {validateResaleOffer,verifiedResaleSettlement} from './resaleControls.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
+import LeadActivity from '../models/LeadActivity.js';
+import {LEAD_CONVERSION_ROLES,conversionInput,conversionState,validConsent,matchedClient,clientLinkedToLead} from './leadConversionRules.js';
 import {normaliseEmail,normalisePhone} from '../services/normalize.js';
 import {audit} from './models.js';
 import {FIELDS} from './fields.js';
-import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts,grants,permittedRole} from './access.js';
+import {allowed,load,internal,fail,hardRole,different,role,same,kindOf,bankAccounts,grants,permittedRole,scoped,conversionPermissions} from './access.js';
 import {queueClient} from './queue.js';
 import {queueInspection,queueTransaction} from './transactionNotices.js';
 import {completedAgreement} from './signatures.js';
@@ -95,6 +97,7 @@ const state=(doc,allowedStates)=>{if(!allowedStates.includes(doc.status))fail(40
 const createDepartments={due_diligence:['legal'],title_document:['legal'],document_template:['legal'],referral_commission:['sales_head'],subscription:SUBSCRIPTION_WORKFLOW_ROLES,purchase_receipt:['telesales','telesales_supervisor','sales_head','facility'],allocation:ALLOCATION_CREATE_ROLES,client_document:['legal'],tenancy:['facility']};
 const transitionDepartments={inspection:INSPECTION_OUTCOME_ROLES,client:['legal'],subscription:SUBSCRIPTION_WORKFLOW_ROLES,purchase_receipt:['finance'],title_document:['legal'],client_document:['legal'],tenancy:['facility'],maintenance:['facility'],document_template:['legal'],referral_commission:['finance'],export_request:['admin']};
 function actionDepartments(m,action){
+ if(m==='lead'&&action==='convert')return LEAD_CONVERSION_ROLES;
  if(m==='resale')return ['resale_cancel','list','resale_offer'].includes(action)?['sales_head']:action==='resale_settle'?['finance']:['legal'];
  if(m==='marketing_item')return action==='publish'?['sales_head','telesales','telesales_supervisor','field_sales']:['admin','compliance','social_media_manager'];
  return transitionDepartments[m];
@@ -172,7 +175,7 @@ export async function create(req,m,body,session,socialPublication=null){
  if(m==='subscription'){
   hardRole(req,...SUBSCRIPTION_WORKFLOW_ROLES);
   const unit=await internal('property_unit',details.unitId,session),lead=await internal('lead',details.leadId,session),client=await internal('client',details.clientId,session);
-  if(!lead.consent_basis||!lead.consent_date||!lead.source||!client.details.consentBasis||client.details.leadId!==lead.id)fail(422,'A consented lead and its linked client are required');
+  if(!lead.consent_basis||!lead.consent_date||!lead.source||!client.details.consentBasis||!clientLinkedToLead(client,lead))fail(422,'A consented lead and its linked client are required');
   state(unit,['available']);if(await (await import('../models/Sale.js')).default.exists({unit:unit._id,status:'active'}).session(session))fail(409,'Unit has an existing legacy sale; reconcile before subscription');await requireClear(unit,session);amount=unit.amountMinor;
   details.estateId=unit.details.estateId;details.step=1;details.reference='SUB-'+randomUUID();status='enquiry';
  }
@@ -235,6 +238,63 @@ export async function create(req,m,body,session,socialPublication=null){
  if(['payment_plan','purchase_receipt','tenancy','ticket'].includes(m))await queueTransaction(m,created,status,session);
  return created;
 }
+async function convertQualifiedLead(req,lead,input,session,now){
+ conversionState(lead);
+ const options=conversionInput(input);
+ // Check module grants as well as lead edit scope. The target owner is the
+ // existing assigned sales executive, not necessarily the converting manager.
+ await scoped(req,'client',session,'create',LEAD_CONVERSION_ROLES);
+ if(options.opportunity)await scoped(req,'opportunity',session,'create',LEAD_CONVERSION_ROLES);
+ const cap=conversionPermissions(req,lead);
+ if(!cap.convert||options.opportunity&&!cap.conversionOpportunity)fail(403,'Conversion or opportunity creation is outside your role or assignment scope');
+ const email=normaliseEmail(lead.email),phone=normalisePhone(lead.phone);
+ if(!email&&!phone)fail(422,'The lead needs a valid email or phone number before conversion');
+ let evidence=typeof lead.consent_text==='string'?lead.consent_text.trim():'';
+ if(lead.consent_evidence_file){
+  const fileId=await requireEvidence(String(lead.consent_evidence_file),'lead',lead.id,['consent_evidence'],session);
+  if(!evidence)evidence='Lawful basis evidence retained on source lead '+lead.id+' (file '+fileId+').';
+ }
+ if(!validConsent(lead.consent_basis,lead.consent_date,evidence,now))fail(422,'Record the lead lawful basis, date and evidence in Edit Lead before converting');
+ const ownerId=String(lead.owner||req.user.id);
+ // Include archived records in duplicate detection; uniqueness of contact
+ // identifiers also includes archived clients. Never merge conflicting clients.
+ const matches=await EnterpriseRecord.find({kind:'client',$or:[{'details.leadId':lead.id},...(email?[{'details.email':email}]:[]),...(phone?[{'details.phone':phone}]:[])]}).limit(3).session(session);
+ let client=matchedClient(matches,{email,phone});
+ if(client){
+  client=await load(req,'client',client.id,session,'read',LEAD_CONVERSION_ROLES);
+  const d=client.details;
+  if(!validConsent(d.consentBasis,d.consentDate,d.consentEvidence,now))fail(422,'Record the existing client lawful basis and evidence before conversion');
+  if(!d.leadId){
+   client=await load(req,'client',client.id,session,'edit',LEAD_CONVERSION_ROLES);
+   client.details.leadId=lead.id;client.linkedLead=lead._id;client.markModified('details');client.updatedBy=req.user.id;
+   await client.save({session});
+   await audit(req,'client_linked','client',client.id,{after:{leadId:lead.id}},session);
+  }
+ }else{
+  const address=requiredText(options.address,'Client address');
+  const details=await validateFields(req,'client',{...(email?{email}:{}),...(phone?{phone}:{}),address,diaspora:options.diaspora,consentBasis:lead.consent_basis,consentDate:new Date(lead.consent_date).toISOString(),consentEvidence:evidence,leadId:lead.id},session);
+  client=await createRecord(req,'client',lead.name,{...details,ownerId,kycStatus:'pending'},'active',session);
+ }
+ let opportunity=null;
+ if(options.opportunity){
+  const details=await validateFields(req,'opportunity',{...options.opportunity,clientId:client.id},session);
+  const unit=await load(req,'property_unit',details.unitId,session);
+  if(unit.details.estateId!==details.estateId)fail(422,'Unit and estate do not match');
+  if(await EnterpriseRecord.exists({kind:'oik_opportunity',deletedAt:null,'details.clientId':client.id,'details.unitId':details.unitId,status:{$nin:['lost','won']}}).session(session))fail(409,'An open opportunity already exists for this client and unit. Convert without creating another opportunity.');
+  opportunity=await createRecord(req,'opportunity',(lead.name+' — '+unit.title).slice(0,200),{...details,ownerId},'enquiry',session,details.valueMinor);
+  opportunity.linkedLead=lead._id;await opportunity.save({session});
+ }
+ const staff=await User.find({_id:{$in:[ownerId,req.user.id]}}).select('name').session(session).lean();
+ const nameFor=id=>staff.find(u=>String(u._id)===String(id))?.name;
+ // Compare-and-set the lead in the same transaction as the linked records;
+ // a concurrent reassignment/status change or conversion cannot partially commit.
+ const conversion={clientId:client.id,opportunityId:opportunity?.id||null,convertedBy:String(req.user.id),convertedByName:nameFor(req.user.id),ownerId,ownerName:nameFor(ownerId)};
+ const changed=await Lead.updateOne({_id:lead._id,status:'qualified',deletedAt:null,converted_at:null},{$set:{status:'converted',converted_at:now,conversion,...(!lead.owner?{owner:ownerId,assigned_at:now,assignment_method:'conversion'}:{})}},{session});
+ if(!changed.modifiedCount)fail(409,'Lead changed; refresh and retry');
+ await LeadActivity.create([{lead:lead._id,actor:req.user.id,type:'converted',details:conversion}],{session});
+ await audit(req,'convert','lead',lead.id,{before:{status:lead.status},after:{status:'converted',...conversion,convertedAt:now}},session);
+ return await Lead.findById(lead._id).session(session);
+}
 export async function transition(req,m,id,action,input,session){
  const approve=['verify_kyc','confirm','verify','issue','approve','reject','resale_settle','resale_transfer','commission_approve','commission_paid','export_review','export_deny','export_fulfill','template_approve'].includes(action);
  const permissionAction=approve?'approve':'edit';
@@ -243,15 +303,16 @@ export async function transition(req,m,id,action,input,session){
  const proof=()=>requiredText(input,'Evidence / reference');
  const now=new Date();
  if(m==='lead'){
+  if(action==='convert')return convertQualifiedLead(req,doc,input,session,now);
   if(action==='contact'&&doc.status==='new')doc.status='contacted';
-  else if(action==='qualify'&&doc.status==='contacted')doc.status='qualified';else fail(409,'Invalid lead transition');
+  else if(action==='qualify'&&['contacted','nurturing'].includes(doc.status))doc.status='qualified';else fail(409,'Invalid lead transition');
   doc.first_contacted_at ||= now;doc.first_response_at ||= now;doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,action,m,id,{before:{status:before.status},after:{status:doc.status}},session);return doc;
  }
  const x=doc.details;
  if(m==='inspection'){
   hardRole(req,...INSPECTION_OUTCOME_ROLES);state(doc,['booked']);
   if(action==='attend'){doc.status='attended';x.attendedAt=now;x.officerId=req.user.id;}
-  else if(action==='no_show'){doc.status='no_show';await Lead.updateOne({_id:x.leadId},{$set:{status:'nurturing','custom_fields.nextAction':'Rebook inspection'}},{session});}
+  else if(action==='no_show'){doc.status='no_show';await Lead.updateOne({_id:x.leadId,status:{$in:['new','contacted','qualified','nurturing']},deletedAt:null},{$set:{status:'nurturing','custom_fields.nextAction':'Rebook inspection'}},{session});}
   else fail(422,'Invalid inspection action');
  }else if(m==='client'&&action==='verify_kyc'){hardRole(req,'legal');different(req,doc);x.kycStatus='complete';x.kycEvidence=await requireEvidence(proof(),'client',id,['kyc'],session);x.kycVerifiedBy=req.user.id;x.kycVerifiedAt=now;
  }else if(m==='opportunity'){
