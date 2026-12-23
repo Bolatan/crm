@@ -13,17 +13,30 @@ test('super admin has all-scope module permissions within supported workflow act
   assert.deepEqual(effective('super_admin',m,{scope:'none'}),ceiling('super_admin',m));
  }
 });
-test('admin can bootstrap only the first super admin; further privileged grants require super admin',()=>{
+test('both administrator roles may invite additional administrators; other roles cannot',()=>{
  assert.equal(canInviteRole('admin','super_admin',0),true);
- assert.equal(canInviteRole('admin','super_admin',1),false);
- assert.equal(canInviteRole('admin','admin',0),false);
+ assert.equal(canInviteRole('admin','super_admin',1),true);
+ assert.equal(canInviteRole('admin','super_admin',5),true);
+ assert.equal(canInviteRole('admin','admin',0),true);
+ assert.equal(canInviteRole('admin','admin',1),true);
  assert.equal(canInviteRole('super_admin','admin',1),true);
  assert.equal(canInviteRole('super_admin','super_admin',1),true);
  assert.equal(canInviteRole('finance','super_admin',0),false);
+ assert.equal(canInviteRole('hr','admin',0),false);
+ assert.equal(canInviteRole('hr','super_admin',1),false);
 });
 test('privileged mutation guards, self protection and bootstrap recovery',()=>{
  const base={actor:'admin',target:'telesales',nextRole:'super_admin',self:false,superCount:1,pending:false,resetOnly:false};
- assert.equal(canManageUser(base),false);
+ assert.equal(canManageUser(base),false); // privilege grants must be separate role-only changes
+ assert.equal(canManageUser({...base,roleChangeOnly:true}),true);
+ assert.equal(canManageUser({...base,nextRole:'admin',roleChangeOnly:true}),true);
+ assert.equal(canManageUser({...base,target:'admin',roleChangeOnly:true}),true);
+ assert.equal(canManageUser({...base,target:'admin'}),false);
+ assert.equal(canManageUser({...base,target:'admin',nextRole:'admin',roleChangeOnly:true}),false);
+ assert.equal(canManageUser({...base,target:'admin',nextRole:'telesales',roleChangeOnly:true}),false);
+ assert.equal(canManageUser({...base,target:'super_admin',roleChangeOnly:true}),false);
+ assert.equal(canManageUser({...base,self:true,roleChangeOnly:true}),false);
+ assert.equal(canManageUser({...base,actor:'hr',roleChangeOnly:true}),false);
  assert.equal(canManageUser({...base,actor:'super_admin'}),true);
  assert.equal(canManageUser({...base,actor:'super_admin',self:true}),false);
  assert.equal(canManageUser({...base,target:'super_admin',pending:true,resetOnly:true}),true);
