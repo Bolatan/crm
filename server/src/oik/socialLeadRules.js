@@ -9,12 +9,12 @@ export function selectedLeadForm(connector,pageId,formId,now=new Date()){
  return {page,form};
 }
 // Increment the version for a future intentional recovery migration, not each deployment.
-export const META_INTEREST_RECOVERY_VERSION=1;
+export const META_INTEREST_RECOVERY_VERSION=2;
 export const needsMetaInterestRecovery=(connector,form)=>connector.provider==='meta'&&(form.recoveryBackfillVersion||0)<META_INTEREST_RECOVERY_VERSION;
 export const scheduledLeadSyncDays=(connector,form)=>needsMetaInterestRecovery(connector,form)?90:0;
 export function recoveryBackfillCheckpoint(connector,form,days,result,now){
  if(days!==90||!needsMetaInterestRecovery(connector,form)||result.failed!==0||result.incomplete)return {};
- return {recoveryBackfillVersion:META_INTEREST_RECOVERY_VERSION,recoveryBackfillAt:now,recoveryInterestsRestored:result.interestUpdated||0};
+ return {recoveryBackfillVersion:META_INTEREST_RECOVERY_VERSION,recoveryBackfillAt:now,recoveryInterestsRestored:(form.recoveryInterestsRestored||0)+(result.interestUpdated||0)};
 }
 export function dueLeadForms(connectors,now){
  return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
@@ -72,7 +72,7 @@ export function controlledLeadFields(mapped,provider,id,page,form,now=new Date()
  const interest=provider==='meta'?metaLeadInterest(mapped):txt(custom.interest||mapped.message||answers.interest||answers.property_title,1000);
  const data={name:txt(mapped.name,200)||'Social enquiry',email:txt(mapped.email,320),phone:txt(mapped.phone,80),company:txt(mapped.company,200),message:txt(mapped.message,5000),source,platform:source,platform_lead_id:id,page_id:String(page.pageId),page_name:txt(page.pageName,200),form_id:String(form.formId),form_name:txt(form.formName,200),answers,custom_fields:{...custom,...(interest?{interest}:{})},status:'new',consent_marketing:false,consent_email:false,owner:null};
  for(const k of ['campaign_id','campaign','adset_id','ad_set','ad_id','ad_name','utm_source','utm_medium','utm_campaign','utm_content','utm_term'])if(mapped[k]!=null)data[k]=txt(mapped[k]);
- const submitted=mapped.submission_time?new Date(mapped.submission_time):now;data.submission_time=Number.isFinite(+submitted)&&submitted<=now?submitted:now;
+ const submitted=mapped.submission_time?new Date(mapped.submission_time):null;data.submission_time=submitted&&Number.isFinite(+submitted)&&+submitted>0&&submitted<=now?submitted:null;
  return data;
 }
 export function leadEventIdentity(provider,item){

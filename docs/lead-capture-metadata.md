@@ -1,0 +1,6 @@
+# Lead capture date and source form
+The controlled Leads list, record details and JSON export now show the original stored submission timestamp, in the UI formatted as Africa/Lagos (WAT). If no original timestamp exists, the CRM creation timestamp is clearly identified as a fallback. Existing older submission timestamps may include legacy import-time placeholders. A verified Meta backfill can correct these.
+
+The source form name comes from saved form metadata, historical attribution, known website form IDs, or an unambiguous stored Meta page/form match. Unknown form names remain Not recorded; form IDs are available in lead details. No lead is created by the metadata repair itself, and the existing idempotent importer is unchanged.
+
+The next scheduled Meta recovery uses version 2, fetching the available 90-day window for enabled forms, preserving the cumulative interest-recovery count and filling or correcting provider metadata on exactly matched existing leads. It does not alter workflow state, consent, notes, or ownership. Existing website records are resolved at read time using their recorded metadata; the website is not asked to resubmit records. Dates or names that were never retained and cannot be recovered remain unavailable. External agents retain their restricted lead view.
