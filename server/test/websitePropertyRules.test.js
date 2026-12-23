@@ -21,3 +21,11 @@ test('legacy, cleared and invalid BQ values remain compatible',()=>{
   assert.ok(result);assert.equal(result.snapshot.bqRooms,undefined);
  }
 });
+
+test('canonical inventory categories and legacy aliases normalize consistently',()=>{
+ for(const [type,expected] of [['house','house'],['plot','plot'],['flat','flat'],['commercial','commercial'],['land','plot'],['apartment','flat']]){
+  const result=normalizeWebsiteProperty({...event,snapshot:{...event.snapshot,type}});
+  assert.equal(result.snapshot.type,expected);assert.equal(result.sourceId,id);assert.equal(result.revision,1);
+ }
+ for(const type of ['villa','constructor','__proto__',null,{},42])assert.equal(normalizeWebsiteProperty({...event,snapshot:{...event.snapshot,type}}),null);
+});
