@@ -36,7 +36,8 @@ export default function SocialConnections(){
   if(!eligible.length||!window.confirm('Retry '+eligible.length+' pending 90-day Meta backfills? Existing lead assignments and nonblank interests are preserved.'))return;
   setBusy(true);setError('');setMessage('');let completed=0,failed=0,skipped=0,restored=0,queued=0;
   try{
-   for(const [i,{c,p,f}] of eligible.entries()){
+   for(let i=0;i<eligible.length;i++){
+    const {c,p,f}=eligible[i];
     setRecoveryProgress('Retrying '+(i+1)+' of '+eligible.length+': '+f.name);
     try{const result=await call('/'+c.id+'/lead-sync','POST',{pageId:p.id,formId:f.id,days:90,recoveryOnly:true});
      restored+=result.interestUpdated||0;queued+=result.queued||0;
