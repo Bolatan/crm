@@ -12,6 +12,7 @@ import {randomUUID} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
+import {leadExportTable,buildLeadCsv,buildLeadXlsx} from './leadExport.js';
 import Connector from '../models/Connector.js';
 import {captureFormId,isMetaLead,matchingMetaFormName} from './leadCaptureRules.js';
 import LeadActivity from '../models/LeadActivity.js';
@@ -113,8 +114,16 @@ router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,r
 router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));await addHistoricalFormNames(req,m,[doc],[record]);await addStaffAttribution(req,m,[doc],[record]);res.json({record});});
 router.get('/export/:module',async(req,res)=>{
  const m=req.params.module;await allowed(req,m,'export');
- const records=await rows(req,m,10000,'export');await audit(req,'export',m,null,{after:{count:records.length}});
- res.set('Content-Disposition','attachment; filename="'+m+'.json"').json({records});
+ const format=req.query.format===undefined?'json':req.query.format;
+ if(!['json','csv','xlsx'].includes(format)||m!=='lead'&&format!=='json')fail(422,'Unsupported export format');
+ const records=await rows(req,m,10000,'export');
+ if(format==='json'){
+  await audit(req,'export',m,null,{after:{count:records.length,format}});
+  return res.set('Content-Disposition','attachment; filename="'+m+'.json"').json({records});
+ }
+ const table=leadExportTable(records),file=format==='xlsx'?buildLeadXlsx(table):buildLeadCsv(table);
+ await audit(req,'export',m,null,{after:{count:records.length,format}});
+ res.set('Content-Disposition','attachment; filename="leads.'+format+'"').set('X-Content-Type-Options','nosniff').type(format==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv; charset=utf-8').send(file);
 });
 // One group submission creates distinct authoritative records in a single transaction.
 router.post('/batch/:module',async(req,res)=>{
