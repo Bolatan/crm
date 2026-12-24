@@ -1,4 +1,5 @@
 import {leadFollowupChanges} from './leadInteractionRules.js';
+import {pipelineStageMove} from './pipelineStageRules.js';
 import {unitReferenceForId} from '../services/unitReference.js';
 import {nextBlockCode} from './blockCodes.js';
 import {unitTitleStatus} from './unitTitleOverrideRules.js';
@@ -316,7 +317,13 @@ export async function transition(req,m,id,action,input,session){
   else fail(422,'Invalid inspection action');
  }else if(m==='client'&&action==='verify_kyc'){hardRole(req,'legal');different(req,doc);x.kycStatus='complete';x.kycEvidence=await requireEvidence(proof(),'client',id,['kyc'],session);x.kycVerifiedBy=req.user.id;x.kycVerifiedAt=now;
  }else if(m==='opportunity'){
-  if(action==='qualify'){state(doc,['enquiry']);doc.status='qualified';}else if(action==='offer'){state(doc,['qualified']);const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);doc.status='offer';}else if(action==='lost'){state(doc,['enquiry','qualified','offer']);doc.status='lost';x.closeReason=proof();}else fail(422,'Invalid pipeline action');
+  if(action==='move_stage'){
+   const move=pipelineStageMove(doc.status,input);
+   // Manual Kanban movement is commercial reporting only. It never confirms
+   // a payment, reserves a unit, issues a deed or changes a subscription.
+   doc.status=move.to;x.lastManualStageChange={...move,changedBy:String(req.user.id),changedAt:now};
+   if(move.to==='lost')x.closeReason=move.reason;else if(move.from==='lost')delete x.closeReason;
+  }else if(action==='qualify'){state(doc,['enquiry']);doc.status='qualified';}else if(action==='offer'){state(doc,['qualified']);const unit=await internal('property_unit',x.unitId,session);await requireClear(unit,session);doc.status='offer';}else if(action==='lost'){state(doc,['enquiry','qualified','offer']);doc.status='lost';x.closeReason=proof();}else fail(422,'Invalid pipeline action');
  }else if(m==='subscription'){
   hardRole(req,...SUBSCRIPTION_WORKFLOW_ROLES);
   const unit=await internal('property_unit',x.unitId,session);
