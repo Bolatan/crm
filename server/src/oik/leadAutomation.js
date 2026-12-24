@@ -1,13 +1,14 @@
 import {Router} from 'express';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import Lead from '../models/Lead.js';
 import User from '../models/User.js';
 import {OikConfig,audit,notice} from './models.js';
 import {queueMail} from './queue.js';
-import {drainMail} from './mailer.js';
+import {drainMail,deliverLeadAssignmentEmails} from './mailer.js';
 import {runInTransaction} from '../services/tx.js';
 import {hardRole,idValid,fail} from './access.js';
 import {INBOUND_SOURCES,SALES_ROLES,eligibleSalesStaff,nextStaff,followupReminder,followupReminderCutoff} from './leadAutomationRules.js';
+import {leadAssignmentNotice} from './leadAssignmentNoticeRules.js';
 const key='lead-automation-settings';
 const system={user:{role:'system'},ip:null};
 const defaults={autoAssign:false,staffIds:[],followups:true};
@@ -72,28 +73,37 @@ export async function sendNearTermLeadReminder(leadId,now=new Date()){
  try{const result=await queueLeadFollowupReminder(leadId,now);if(result.key)await drainMail(now,1,result.key);return result;}
  catch{return {key:null,queued:false,error:'LEAD_REMINDER_QUEUE_ERROR'};}
 }
+// Queue in the same transaction as the ownership change, then deliver only after commit.
+export async function queueLeadAssignment(lead,user,overrides,session){
+ const job=leadAssignmentNotice(lead,user,overrides);
+ if(!job)return null;
+ await queueMail(job,session);
+ return job.key;
+}
 export async function runLeadAutomation(now=new Date()){
- const results={assigned:0,followups:0};const started=Date.now();
+ const results={assigned:0,followups:0};const started=Date.now();const assignmentKeys=[];
  const config=await getLeadAutomation();
  if(config.autoAssign&&config.staffIds.length){
   const candidates=await Lead.find({owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}}).sort({created_at:1,_id:1}).select('_id').limit(20).lean();
   for(const lead of candidates){if(Date.now()-started>10000)break;
-   let assigned=false;
+   let assigned=false,assignmentKey=null;
    await runInTransaction(async session=>{
-    assigned=false;
+    assigned=false;assignmentKey=null;
     // The shared settings row serializes rotation across parallel scheduled invocations.
     const row=await OikConfig.findOneAndUpdate({key,'value.autoAssign':true},{$inc:{'value.revision':1}},{new:true,session});
     if(!row)return;
     const users=await staff(session);const chosen=nextStaff(row.value.staffIds,row.value.last,new Set(users.map(u=>String(u._id))));
     if(!chosen)return;
-    const doc=await Lead.findOneAndUpdate({_id:lead._id,owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}},{$set:{owner:chosen,assigned_at:now,assignment_method:'oik_round_robin',assignment_queue:'assigned'}},{new:true,session});
+    const doc=await Lead.findOneAndUpdate({_id:lead._id,owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}},{$set:{owner:chosen,assigned_at:now,assignment_notice_revision:randomUUID(),assignment_method:'oik_round_robin',assignment_queue:'assigned'}},{new:true,session});
     if(!doc)return;
     await OikConfig.updateOne({key},{$set:{'value.last':chosen}},{session});
     await audit(system,'lead_auto_assigned','lead',doc.id,{after:{owner:chosen,method:'round_robin'}},session);
     await notice(session,'lead-assigned:'+doc.id+':'+chosen,{userId:chosen,title:'New lead assigned',message:'A new enquiry has been assigned to you. Open Leads to follow up.',module:'lead',recordId:doc.id});
+    const permissions=await OikConfig.findOne({key:'permissions'}).session(session).lean();
+    assignmentKey=await queueLeadAssignment(doc,users.find(u=>String(u._id)===chosen),permissions?.value,session);
     assigned=true;
    });
-   if(assigned)results.assigned++;
+   if(assigned){results.assigned++;if(assignmentKey)assignmentKeys.push(assignmentKey);}
   }
  }
  if(config.followups){
@@ -105,5 +115,7 @@ export async function runLeadAutomation(now=new Date()){
    if(result.queued)results.followups++;
   }
  }
+ results.assignmentEmail=await deliverLeadAssignmentEmails(assignmentKeys);
  return results;
 }
+
