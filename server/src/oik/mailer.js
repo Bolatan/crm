@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto';
 import {OikMail,OikSignature,OikFile} from './artifactModels.js';
 import {roleFor,hasAnyRole} from './policy.js';
+import {assignmentRecipientAllowed,assignmentStillRelevant} from './leadAssignmentNoticeRules.js';
 import {followupStillRelevant,eligibleSalesStaff} from './leadAutomationRules.js';
 import {OikConfig} from './models.js';
 import {normaliseEmail} from '../services/normalize.js';
@@ -45,8 +46,9 @@ async function recipient(job){
   return user?normaliseEmail(user.email):null;
  }
  if(job.recipientType==='user'){
-  const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role assignedRoles active mustSetPassword').lean();
+  const user=await User.findOne({_id:job.recipientId,active:true,mustSetPassword:{$ne:true}}).select('email role assignedRoles active mustSetPassword passwordResetRequired deletedAt').lean();
   if(!user||['agent','buyer'].includes(roleFor(user.role)))return null;
+  if(job.kind==='lead_assignment'){const config=await OikConfig.findOne({key:'permissions'}).lean();if(!assignmentRecipientAllowed(user,config?.value))return null;}
   if(job.reminder?.type==='lead_followup'){const config=await OikConfig.findOne({key:'permissions'}).lean();if(!eligibleSalesStaff(user,config?.value))return null;}
   if(job.reminder?.type==='complaint'&&!hasAnyRole(user,['sales_head','cx']))return null;
   if(job.reminder?.type==='signature'&&!hasAnyRole(user,['legal'])&&user.role!=='super_admin')return null;
@@ -65,6 +67,7 @@ async function recipient(job){
 }
 async function reminderStillDue(job,now){
  if(!job.reminder)return true;
+ if(job.reminder.type==='lead_assignment'){const lead=await Lead.findById(job.recordId).select('owner assignment_notice_revision deletedAt').lean();return assignmentStillRelevant(lead,job);}
  if(job.reminder.type==='lead_followup'){const lead=await Lead.findById(job.recordId).lean(),config=await OikConfig.findOne({key:'lead-automation-settings'}).lean();return config?.value?.followups!==false&&followupStillRelevant(lead,job,now);}
  if(job.reminder.type==='signature')return Boolean(await OikSignature.exists({_id:job.reminder.signatureId,status:job.reminder.status,expiresAt:{$gt:now}}));
  let source;try{source=await internal(job.module,job.recordId);}catch(e){if([404,422].includes(e?.status))return false;throw e;}
@@ -91,7 +94,7 @@ export async function drainMail(now=new Date(),limit=8,key=null,reminderType=nul
  try{
   for(let i=0;i<limit&&Date.now()-start<25000;i++){
    const at=new Date(),lockId=randomUUID();
-   const job=await OikMail.findOneAndUpdate({...(key?{key}:{}),...(reminderType?{'reminder.type':reminderType}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
+   const job=await OikMail.findOneAndUpdate({...(key?{key:Array.isArray(key)?{$in:key}:key}:{}),...(reminderType?{'reminder.type':reminderType}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
    if(!job)break;
    const patch=async update=>OikMail.updateOne({_id:job._id,status:'sending',lockId},{$set:update,$unset:{lockedUntil:1,lockId:1,...(['sent','skipped'].includes(update.status)?{credentialToken:1}:{})}});
    try{
@@ -127,4 +130,13 @@ export async function deliverAccountMail(key){
  if(!key)return 'not_requested';
  if(!smtpConfigured())return 'queued';
  try{const result=await drainMail(new Date(),1,key);return result.sent===1?'sent':'queued';}catch{return 'queued';}
+}
+
+
+// Only drain the committed assignment notices, not unrelated queued mail.
+// A bounded attempt keeps large bulk assignments responsive; the normal queue retries the rest.
+export async function deliverLeadAssignmentEmails(keys){
+ const unique=[...new Set(keys.filter(Boolean))];if(!unique.length)return {queued:0,sent:0};
+ try{const result=await drainMail(new Date(),Math.min(unique.length,20),unique);return {queued:unique.length,sent:result.sent,skipped:result.skipped,failed:result.failed};}
+ catch{return {queued:unique.length,sent:0};}
 }

@@ -31,6 +31,7 @@ const schema = new Schema(
     notes: { type: String, default: null },
     owner: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     assigned_at: { type: Date, default: null },
+    assignment_notice_revision: { type: String, default: null },
     assignment_method: { type: String, default: null },
     assignment_queue: { type: String, default: 'unassigned' },
     lead_followup_notice: {owner:String,dueAt:String,action:String},
@@ -204,3 +205,4 @@ schema.set('toJSON', {
 });
 
 export default mongoose.models.Lead ?? mongoose.model('Lead', schema);
+

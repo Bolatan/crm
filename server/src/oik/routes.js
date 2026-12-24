@@ -2,7 +2,7 @@ import {Router} from 'express';
 import {DomainError} from '../services/domainError.js';
 import {bulkLeadInput,deleteUserError} from './bulkLeadRules.js';
 import emailMarketingRouter from './emailMarketingRoutes.js';
-import {leadAutomationRouter,sendNearTermLeadReminder,getLeadAutomation} from './leadAutomation.js';
+import {leadAutomationRouter,sendNearTermLeadReminder,getLeadAutomation,queueLeadAssignment} from './leadAutomation.js';
 import websiteListingsRouter from './websiteProperties.js';
 import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
@@ -26,13 +26,14 @@ import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountR
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts,grants,permittedRole} from './access.js';
 import {leadConsentPlan,hasConsentFields,ASSIGNABLE_MODULES,eligibleAssignee,isInternalTelesales,telesalesAvailability} from './leadConsentRules.js';
+import {ownerChanged} from './leadAssignmentNoticeRules.js';
 import {titleOverrideInput,hasUnitTitleOverride} from './unitTitleOverrideRules.js';
 import {create,transition,validateFields,checkEstate,checkUnitTitle,touchEstate} from './workflow.js';
 import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment,requireEvidence} from './files.js';
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
-import {smtpConfigured,deliverAccountMail,sendSmtpTest} from './mailer.js';
+import {smtpConfigured,deliverAccountMail,sendSmtpTest,deliverLeadAssignmentEmails} from './mailer.js';
 import {testRecipient,TEST_LIMIT,testRateKey,testErrorCode} from './smtpTestRules.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
@@ -289,20 +290,22 @@ router.get('/records/:module/:id/assignees',async(req,res)=>{
  }
  res.json({users:eligible.map(u=>({id:String(u._id),name:u.name,role:accountRoleFor(u.role),assignedRoles:accountRolesFor(u),team:u.team||''})),...(telesales?{telesales}:{})});
 });
-async function assignRecord(req,m,id,uid){
+async function assignRecord(req,m,id,uid,{deferEmail=false}={}){
  hardRole(req,'admin','sales_head','telesales_supervisor');
  if(!ASSIGNABLE_MODULES.includes(m))fail(422,'Record cannot be reassigned');
  if(!idValid(uid))fail(422,'Invalid staff member');
- await atomic(async session=>{
+ const assignmentKey=await atomic(async session=>{
   const assignmentRole=await permittedRole(req,m,'edit',ASSIGNMENT_ROLES);
   const doc=await load(req,m,id,session,'edit',ASSIGNMENT_ROLES);
   const config=await OikConfig.findOne({key:'permissions'}).session(session).lean();
   const assignee=await User.findOne({_id:uid,active:true,mustSetPassword:{$ne:true},...assignmentScope(req,assignmentRole)}).session(session).lean();
   if(!eligibleAssignee(assignee,m,config?.value))fail(422,'Select an eligible active staff member in your scope');
   const old=m==='lead'?doc.owner:doc.details.ownerId;
-  if(m==='lead'){doc.owner=uid;doc.assigned_at=new Date();doc.assignment_method='manual';doc.assignment_queue='assigned';}else{doc.details.ownerId=uid;doc.markModified('details');}
+  if(m==='lead'){if(!ownerChanged(old,uid))return null;doc.owner=uid;doc.assigned_at=new Date();doc.assignment_notice_revision=randomUUID();doc.assignment_method='manual';doc.assignment_queue='assigned';}else{doc.details.ownerId=uid;doc.markModified('details');}
   if(m==='lead')doc.$locals.skipAutomation=true;await doc.save({session});await audit(req,'assign',m,id,{before:{owner:old},after:{owner:uid}},session);
- });if(m==='lead')await sendNearTermLeadReminder(id);
+  return m==='lead'?await queueLeadAssignment(doc,assignee,config?.value,session):null;
+ });if(m==='lead'){if(!deferEmail&&assignmentKey)await deliverLeadAssignmentEmails([assignmentKey]);await sendNearTermLeadReminder(id);}
+ return assignmentKey;
 }
 router.post('/records/:module/:id/assign',async(req,res)=>{
  await assignRecord(req,req.params.module,req.params.id,req.body?.userId);res.json({ok:true});
@@ -313,11 +316,11 @@ router.post('/leads/bulk',async(req,res)=>{
  const {ids,action,userId}=bulkLeadInput(req.body);
  if(action==='delete'){hardRole(req,'admin');await allowed(req,'lead','delete');}
  else {await allowed(req,'lead','edit');if(action==='assign')hardRole(req,'admin','sales_head','telesales_supervisor');}
- const results=[];
+ const results=[],assignmentKeys=[];
  for(const id of ids){
   try{
    if(action==='delete')await archiveRecord(req,'lead',id);
-   else if(action==='assign')await assignRecord(req,'lead',id,userId);
+   else if(action==='assign'){const key=await assignRecord(req,'lead',id,userId,{deferEmail:true});if(key)assignmentKeys.push(key);}
    else await atomic(session=>transition(req,'lead',id,action,undefined,session));
    results.push({id,ok:true});
   }catch(error){
@@ -325,7 +328,8 @@ router.post('/leads/bulk',async(req,res)=>{
    else results.push({id,ok:false,error:error.message});
   }
  }
- res.json({results});
+ const assignmentEmail=action==='assign'?await deliverLeadAssignmentEmails(assignmentKeys):undefined;
+ res.json({results,...(assignmentEmail?{assignmentEmail}:{})});
 });
 // Compatibility for existing staff directory callers; record assignment uses the scoped endpoint above.
 router.get('/assignees',async(req,res)=>{
@@ -707,3 +711,4 @@ router.use(async(err,req,res,next)=>{
  next(err);
 });
 export default router;
+
