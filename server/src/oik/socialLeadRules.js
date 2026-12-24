@@ -16,6 +16,35 @@ export function recoveryBackfillCheckpoint(connector,form,days,result,now){
  if(days!==90||!needsMetaInterestRecovery(connector,form)||result.failed!==0||result.incomplete)return {};
  return {recoveryBackfillVersion:META_INTEREST_RECOVERY_VERSION,recoveryBackfillAt:now,recoveryInterestsRestored:(form.recoveryInterestsRestored||0)+(result.interestUpdated||0)};
 }
+// Public diagnostics must never include provider response bodies, tokens or lead data.
+export function recoveryFailureReason(error){
+ const message=String(error?.message||'');
+ if(error?.name==='TimeoutError'||error?.name==='AbortError')return 'Provider request timed out';
+ if(/pagination limit/i.test(message))return 'Meta pagination limit reached; historical retrieval incomplete';
+ if(/No access token/i.test(message))return 'Missing Meta access token';
+ if(/LEAD_FORM_NOT_ENABLED|not enabled|disconnected/i.test(message))return 'Form disabled or connection changed';
+ if(/Graph poll 429/.test(message)||[4,17,32,613].includes(error?.providerCode))return 'Meta API rate limit reached';
+ if(error?.providerCode===190||/Graph poll 401/.test(message))return 'Meta access token rejected or expired';
+ if([10,200,294].includes(error?.providerCode)||/Graph poll 403/.test(message))return 'Meta lead access permission denied';
+ if(/Graph poll 5\d\d/.test(message))return 'Meta API service error';
+ const http=message.match(/^Graph poll (\d{3}):/);
+ if(http)return 'Meta API rejected the request (HTTP '+http[1]+')'+(Number.isInteger(error?.providerCode)?'; provider code '+error.providerCode:'');
+ if(/Meta lead response incomplete/.test(message))return 'Meta returned an incomplete lead response';
+ if(error?.name==='TypeError'&&/fetch failed/i.test(message))return 'Provider network request failed';
+ return 'Lead recovery processing failed; inspect server logs';
+}
+export function recoveryStatus(connector,page,form,now=new Date()){
+ const pending=needsMetaInterestRecovery(connector,form);
+ const eligible=Boolean(selectedLeadForm(connector,String(page.pageId),String(form.formId),now));
+ const attempt=form.recoveryBackfillAttemptAt?new Date(form.recoveryBackfillAttemptAt):null;
+ const running=pending&&form.recoveryAttemptState==='running'&&attempt&&+now-+attempt<120000;
+ const state=!page.enabled||!form.enabled?'disabled':!pending?'complete':!eligible?'blocked':running?'running':attempt?'retry':'pending';
+ // Checked against vercel.json: production poll is daily at 00:00 UTC (01:00 WAT).
+ const next=new Date(now);next.setUTCHours(0,0,0,0);next.setUTCDate(next.getUTCDate()+1);
+ return {recoveryPending:pending,recoveryState:state,recoveryAttemptCount:form.recoveryAttemptCount||0,
+  recoveryLastError:state==='retry'?(form.recoveryLastError||(form.recoveryAttemptState==='running'?'Attempt ended without a completion record (possible timeout)':'Previous attempt did not record a failure reason')):null,
+  recoveryNextRetryAt:eligible&&pending?next:null};
+}
 export function dueLeadForms(connectors,now){
  return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
 }
@@ -81,3 +110,4 @@ export function leadEventIdentity(provider,item){
  if(!LEAD_PROVIDERS.includes(provider)||!providerId(id)||!providerId(pageId)||!providerId(formId))return null;
  return {id,pageId,formId};
 }
+

@@ -298,8 +298,10 @@ export class MetaConnector extends BaseConnector {
         : await graphFetch(`${encodeURIComponent(form.formId)}/leads`, params);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(`Graph poll ${res.status}: ${body?.error?.message ?? 'request failed'}`);
+        const error=new Error(`Graph poll ${res.status}: request failed`);
+        error.providerCode=Number(body?.error?.code);throw error;
       }
+      if(strictComplete&&!Array.isArray(body.data))throw new Error("Meta lead response incomplete");
       for (const item of body.data ?? []) {
         collected.push({
           externalId: String(item.id),
@@ -365,3 +367,4 @@ export class MetaConnector extends BaseConnector {
     }
   }
 }
+

@@ -7,7 +7,7 @@ import {encryptSecret,decryptSecret} from '../services/crypto.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,audit} from './models.js';
 import {hardRole,fail,idValid} from './access.js';
-import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,providerId} from './socialLeadRules.js';
+import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,providerId,needsMetaInterestRecovery,recoveryFailureReason} from './socialLeadRules.js';
 import {syncLeadForm} from './socialLeadIntake.js';
 import {PROVIDERS,REDIRECT_ENV,CALLBACK_PAGE,stateKey,oauthStateFilter,validCallback,publicConnector,mergeDiscoveredPages,SOCIAL_PLATFORMS,channelSettings} from './socialConnectionRules.js';
 
@@ -82,9 +82,10 @@ router.patch('/:id/lead-form',async(req,res)=>{
 });
 router.post('/:id/lead-register',async(req,res)=>res.json(await registerLeadSubscriptions(await getConnector(req.params.id),req)));
 router.post('/:id/lead-sync',async(req,res)=>{
- const c=await getConnector(req.params.id);const {pageId,formId,days}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0)}).strict().parse(req.body);
- if(!selectedLeadForm(c,pageId,formId))fail(422,'Select an enabled discovered form on an active connection');
- let result;try{result=await syncLeadForm(c,pageId,formId,{days});}catch{fail(502,'Provider lead retrieval failed; verify account permissions');}
+ const c=await getConnector(req.params.id);const {pageId,formId,days,recoveryOnly}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0),recoveryOnly:z.boolean().default(false)}).strict().parse(req.body);
+ const binding=selectedLeadForm(c,pageId,formId);if(!binding)fail(422,'Select an enabled discovered form on an active connection');
+ if(recoveryOnly&&(days!==90||!needsMetaInterestRecovery(c,binding.form)))return res.json({skipped:true});
+ let result;try{result=await syncLeadForm(c,pageId,formId,{days});}catch(error){fail(502,c.provider==='meta'?recoveryFailureReason(error):'Provider lead retrieval failed; verify account permissions');}
  await audit(req,'social_lead_sync','social_connections',c.id,{after:{pageId,formId,days,...result}});res.json(result);
 });
 export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
@@ -207,3 +208,4 @@ router.post('/:id/refresh',async(req,res)=>{
  res.json({connector:publicConnector(next)});
 });
 export default router;
+

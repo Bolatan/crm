@@ -14,7 +14,7 @@ import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
 import {metaCaptureRepairs} from './leadCaptureRules.js';
-import {LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms} from './socialLeadRules.js';
+import {META_INTEREST_RECOVERY_VERSION,LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms,recoveryFailureReason} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
 const active={status:{$in:['connected','expiring']},accessToken:{$ne:null}};
@@ -116,7 +116,15 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
  const since=days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
  const recovery=days===90&&needsMetaInterestRecovery(connector,form);
  const result={...stats(),queued:0,interestUpdated:0,recoveryCompleted:false};
- await Connector.updateOne({_id:connector._id,...active},{$set:{'pages.$[p].forms.$[f].lastAttemptAt':now,...(recovery?{'pages.$[p].forms.$[f].recoveryBackfillAttemptAt':now}:{})}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+ const formPath='pages.$[p].forms.$[f].';
+ const attemptFilter={_id:connector._id,...active,accessToken:connector.accessToken};
+ const formFilters=[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}];
+ const attemptUpdate=await Connector.updateOne({...attemptFilter,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true,...(recovery?{$or:[{recoveryAttemptState:{$ne:'running'}},{recoveryBackfillAttemptAt:{$lte:new Date(+now-120000)}}],$and:[{$or:[{recoveryBackfillVersion:{$lt:META_INTEREST_RECOVERY_VERSION}},{recoveryBackfillVersion:{$exists:false}}]}]}:{})}}}}},{$set:{[formPath+'lastAttemptAt']:now,...(recovery?{[formPath+'recoveryBackfillAttemptAt']:now,[formPath+'recoveryAttemptState']:'running',[formPath+'recoveryLastError']:null}:{})},...(recovery?{$inc:{[formPath+'recoveryAttemptCount']:1}}:{})},{arrayFilters:formFilters});
+ if(!attemptUpdate.matchedCount)return {...result,failed:1,incomplete:true};
+ const recordOutcome=async(state,error=null)=>{
+  if(recovery)await Connector.updateOne(attemptFilter,{$set:{[formPath+'recoveryAttemptState']:state,[formPath+'recoveryLastError']:error}},{arrayFilters:[formFilters[0],{...formFilters[1],'f.recoveryBackfillAttemptAt':now}]});
+ };
+ try{
  const items=await getConnectorAdapter(connector.provider).pollLeads({connector,page,form,since,strictComplete:true});
  // Store verified identifiers in bulk so a large provider response cannot starve on its first items.
  const accepted=[];
@@ -166,11 +174,16 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
  // An advanced cursor means every result was durably stored, not necessarily processed yet.
  if(!result.failed){
   const checkpoint=recoveryBackfillCheckpoint(connector,form,days,result,now);
-  const updated=await Connector.updateOne({_id:connector._id,...active,accessToken:connector.accessToken,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true}}}}},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now,...Object.fromEntries(Object.entries(checkpoint).map(([key,value])=>['pages.$[p].forms.$[f].'+key,value]))}},{arrayFilters:[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}]});
+  const updated=await Connector.updateOne({_id:connector._id,...active,accessToken:connector.accessToken,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true,...(recovery?{recoveryBackfillAttemptAt:now,recoveryAttemptState:'running'}:{})}}}}},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now,...Object.fromEntries(Object.entries(checkpoint).map(([key,value])=>['pages.$[p].forms.$[f].'+key,value])),...(checkpoint.recoveryBackfillVersion?{[formPath+'recoveryAttemptState']:'complete',[formPath+'recoveryLastError']:null}:{})}},{arrayFilters:[formFilters[0],{...formFilters[1],...(recovery?{'f.recoveryBackfillAttemptAt':now}:{})}]});
   if(!updated.matchedCount)result.failed++;
   else result.recoveryCompleted=Boolean(checkpoint.recoveryBackfillVersion);
  }
+ if(result.failed)await recordOutcome('failed',result.failed+' lead record(s) could not be safely stored or processed; retry required');
  return result;
+ }catch(error){
+  await recordOutcome('failed',recoveryFailureReason(error));
+  throw error;
+ }
 }
 export async function runSocialLeadSync(now=new Date()){
  const total={...stats(),queued:0,forms:0,errors:0,retried:0,interestUpdated:0,recoveryCompleted:0,recoveryAttempted:0};
@@ -187,3 +200,4 @@ export async function runSocialLeadSync(now=new Date()){
  }
  return total;
 }
+

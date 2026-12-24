@@ -28,6 +28,9 @@ const leadFormSchema = new Schema(
     lastBackfillAt: { type: Date, default: null },
     recoveryBackfillVersion: { type: Number, default: 0 },
     recoveryBackfillAttemptAt: { type: Date, default: null },
+    recoveryAttemptCount: { type: Number, default: 0 },
+    recoveryAttemptState: { type: String, enum: ['running','failed','complete'], default: null },
+    recoveryLastError: { type: String, default: null },
     recoveryBackfillAt: { type: Date, default: null },
     recoveryInterestsRestored: { type: Number, default: 0 },
   },
@@ -109,3 +112,4 @@ connectorSchema.set('toJSON', {
 });
 
 export default mongoose.models.Connector ?? mongoose.model('Connector', connectorSchema);
+
