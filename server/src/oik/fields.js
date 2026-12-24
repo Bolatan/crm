@@ -43,7 +43,7 @@ export const ACTIONS={
  document_template:[['template_approve','Legal: approve version','legal review reference']],
  referral_commission:[['commission_approve','Finance: approve commission','approval evidence / reference'],['commission_paid','Finance: record payout','uploaded payout evidence file ID']],
  export_request:[['export_review','Administrator: approve request','decision reference'],['export_deny','Administrator: deny request','reason'],['export_fulfill','Administrator: record authorized export','secure delivery reference']],
- opportunity:[['qualify','Qualify'],['offer','Offer'],['lost','Close lost','reason']],
+ opportunity:[['qualify','Qualify'],['offer','Offer'],['lost','Close lost','reason'],['move_stage','Move stage']],
  subscription:[['inspection','Confirm attended inspection'],['disclosure','Record written disclosure','evidence'],['reserve','Reserve for 14 days'],['cancel','Cancel unpaid subscription','reason']],
  purchase_receipt:[['confirm','Finance: confirm against bank statement','uploaded bank statement evidence file ID'],['reject','Finance: reject payment claim','reason']],
  title_document:[['verify','Legal: verify title','uploaded title file ID']],
