@@ -82,7 +82,19 @@ async function addHistoricalFormNames(req,m,docs,records){
 async function rows(req,m,limit=500,action='read'){
  if(!Object.hasOwn(FIELDS,m))fail(404,'Unknown record module');
  const filter=await scoped(req,m,null,action);
- const docs=await (m==='lead'?Lead:EnterpriseRecord).find(filter).sort(m==='lead'?{created_at:-1}:{createdAt:-1}).limit(limit).lean();
+ // Cast the scoped filter just as find() does; aggregation does not cast ObjectIds.
+ const docs=m==='lead'
+  ?await Lead.aggregate([
+   {$match:Lead.find(filter).cast(Lead)},
+   {$set:{__captureSort:{$ifNull:[
+    {$cond:[{$and:[{$eq:[{$type:'$submission_time'},'date']},{$gt:['$submission_time',new Date(0)]}]},'$submission_time',null]},
+    {$cond:[{$and:[{$eq:[{$type:'$created_at'},'date']},{$gt:['$created_at',new Date(0)]}]},'$created_at',null]}
+   ]}}},
+   {$sort:{__captureSort:-1,_id:-1}},
+   {$limit:limit},
+   {$unset:'__captureSort'}
+  ]).allowDiskUse(true)
+  :await EnterpriseRecord.find(filter).sort({createdAt:-1}).limit(limit).lean();
  const records=[];
  for(const doc of docs){
   if(['estate','property_unit'].includes(m)){
