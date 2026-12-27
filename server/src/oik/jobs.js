@@ -10,6 +10,7 @@ import {queueTransaction} from './transactionNotices.js';
 import {drainMail} from './mailer.js';
 import {drainMarketing} from './emailMarketingWorker.js';
 import {runLeadAutomation} from './leadAutomation.js';
+import {queueManagementDigests} from './followupOversight.js';
 import {DAY,arrearsBand} from './policy.js';
 import {touchEstate} from './workflow.js';
 const system={user:{role:'system'},ip:null};
@@ -81,7 +82,9 @@ export async function runBlueprintJobs(now=new Date()){
  const mediaDraftsRemoved=await cleanupDraftMedia(now);
  let leadAutomation;try{leadAutomation=await runLeadAutomation(now);}catch{leadAutomation={error:'LEAD_AUTOMATION_ERROR'};}
  const leadFollowupMail=await drainMail(now,25,null,'lead_followup');
+ let followupManagement;try{followupManagement=await queueManagementDigests(now);}catch{followupManagement={error:'FOLLOWUP_MANAGEMENT_QUEUE_ERROR'};}
+ let managementMail;try{managementMail=await drainMail(now,10,null,'lead_management_digest',10000);}catch{managementMail={error:'FOLLOWUP_MANAGEMENT_DELIVERY_ERROR'};}
  const mail=await drainMail(now);
  let emailMarketing;try{emailMarketing=await drainMarketing();}catch{emailMarketing={error:'MARKETING_WORKER_ERROR'};}
- return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,leadAutomation,leadFollowupMail,emailMarketing,socialPublishing,mediaDraftsRemoved};
+ return {expired,reminders,escalated,privacyOverdue:privacy.length,firstResponseOverdue:overdueFirstResponse.length,mail,leadAutomation,leadFollowupMail,followupManagement,managementMail,emailMarketing,socialPublishing,mediaDraftsRemoved};
 }

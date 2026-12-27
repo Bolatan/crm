@@ -53,7 +53,7 @@ export async function queueLeadFollowupReminder(leadId,now=new Date()){
   const user=await User.findById(current.owner).select('role assignedRoles active mustSetPassword passwordResetRequired').session(session).lean();
   if(!eligibleSalesStaff(user,permissions?.value))return;
   const owner=String(current.owner);
-  const key='lead-followup:'+current._id+':'+createHash('sha256').update(JSON.stringify([owner,due.dueAt,due.action])).digest('hex');
+  const key='lead-followup:'+current._id+':'+createHash('sha256').update(JSON.stringify([owner,due.dueAt,due.action,...(current.custom_fields?.followupRevision?[current.custom_fields.followupRevision]:[])])).digest('hex');
   const formatted=new Date(due.dueAt).toLocaleString('en-NG',{timeZone:'Africa/Lagos',dateStyle:'medium',timeStyle:'short'})+' WAT';
   const exact=Boolean(current.custom_fields?.nextActionTime);
   const schedule=exact?formatted:new Date(due.dueAt).toLocaleDateString('en-NG',{timeZone:'Africa/Lagos',dateStyle:'medium'})+' (date only)';
@@ -61,8 +61,8 @@ export async function queueLeadFollowupReminder(leadId,now=new Date()){
   const title=upcoming?'Upcoming lead follow-up':'Lead follow-up due';
   const message='An assigned lead has a follow-up '+(upcoming?'scheduled for ':'due since ')+schedule+'. Open Leads to review it.';
   const notification=await notice(session,key,{userId:owner,title,message,module:'lead',recordId:current.id});
-  await queueMail({key,recipientType:'user',recipientId:owner,kind:'reminder',module:'lead',recordId:current.id,subject:title,text:message+' Sign in to the CRM to review it.',reminder:{type:'lead_followup',dueAt:due.dueAt,action:due.action}},session);
-  await Lead.updateOne({_id:current._id},{$set:{lead_followup_notice:{owner,dueAt:String(current.custom_fields.nextActionDate),action:current.custom_fields.nextAction}}},{session});
+  await queueMail({key,recipientType:'user',recipientId:owner,kind:'reminder',module:'lead',recordId:current.id,subject:title,text:message+' Sign in to the CRM to review it.',reminder:{type:'lead_followup',dueAt:due.dueAt,action:due.action,revision:current.custom_fields?.followupRevision||null}},session);
+  await Lead.updateOne({_id:current._id},{$set:{lead_followup_notice:{owner,dueAt:String(current.custom_fields.nextActionDate),action:current.custom_fields.nextAction,revision:current.custom_fields?.followupRevision||null}}},{session});
   if(notification.upsertedCount)await audit(system,upcoming?'lead_followup_upcoming':'lead_followup_due','lead',current.id,{after:{owner,dueAt:due.dueAt}},session);
   result={key,queued:Boolean(notification.upsertedCount)};
  });
@@ -109,7 +109,7 @@ export async function runLeadAutomation(now=new Date()){
  if(config.followups){
   const enabled=await staff();const owners=new Set(enabled.map(u=>String(u._id)));
   // Find all follow-ups before the next daily run, including missed/overdue ones.
-  const leads=await Lead.find({deletedAt:null,status:{$in:['new','contacted','qualified','nurturing']},owner:{$in:[...owners]},'custom_fields.nextActionDate':{$lte:followupReminderCutoff(now).toISOString()},'custom_fields.nextAction':{$type:'string'},$expr:{$or:[{$ne:[{$ifNull:['$lead_followup_notice.owner','']},{$toString:'$owner'}]},{$ne:[{$ifNull:['$lead_followup_notice.dueAt','']},'$custom_fields.nextActionDate']},{$ne:[{$ifNull:['$lead_followup_notice.action','']},'$custom_fields.nextAction']}]}}).sort({'custom_fields.nextActionDate':1,_id:1}).limit(25).lean();
+  const leads=await Lead.find({deletedAt:null,status:{$in:['new','contacted','qualified','nurturing']},owner:{$in:[...owners]},'custom_fields.nextActionDate':{$lte:followupReminderCutoff(now).toISOString()},'custom_fields.nextAction':{$type:'string'},$expr:{$or:[{$ne:[{$ifNull:['$lead_followup_notice.owner','']},{$toString:'$owner'}]},{$ne:[{$ifNull:['$lead_followup_notice.dueAt','']},'$custom_fields.nextActionDate']},{$ne:[{$ifNull:['$lead_followup_notice.action','']},'$custom_fields.nextAction']},{$ne:[{$ifNull:['$lead_followup_notice.revision','']},{$ifNull:['$custom_fields.followupRevision','']}]}]}}).sort({'custom_fields.nextActionDate':1,_id:1}).limit(25).lean();
   for(const lead of leads){if(Date.now()-started>15000)break;
    const result=await queueLeadFollowupReminder(lead._id,now);
    if(result.queued)results.followups++;
