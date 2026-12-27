@@ -3,6 +3,7 @@ import {OikMail,OikSignature,OikFile} from './artifactModels.js';
 import {roleFor,hasAnyRole} from './policy.js';
 import {assignmentRecipientAllowed,assignmentStillRelevant} from './leadAssignmentNoticeRules.js';
 import {followupStillRelevant,eligibleSalesStaff} from './leadAutomationRules.js';
+import {managementDigestForDelivery} from './followupOversight.js';
 import {OikConfig} from './models.js';
 import {normaliseEmail} from '../services/normalize.js';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
@@ -67,6 +68,7 @@ async function recipient(job){
 }
 async function reminderStillDue(job,now){
  if(!job.reminder)return true;
+ if(job.reminder.type==='lead_management_digest')return true; // Revalidated and rendered below, against live scope.
  if(job.reminder.type==='lead_assignment'){const lead=await Lead.findById(job.recordId).select('owner assignment_notice_revision deletedAt').lean();return assignmentStillRelevant(lead,job);}
  if(job.reminder.type==='lead_followup'){const lead=await Lead.findById(job.recordId).lean(),config=await OikConfig.findOne({key:'lead-automation-settings'}).lean();return config?.value?.followups!==false&&followupStillRelevant(lead,job,now);}
  if(job.reminder.type==='signature')return Boolean(await OikSignature.exists({_id:job.reminder.signatureId,status:job.reminder.status,expiresAt:{$gt:now}}));
@@ -87,12 +89,12 @@ async function reminderStillDue(job,now){
  return true;
 }
 const messageId=job=>'<oik-'+createHash('sha256').update(job.key).digest('hex')+'@'+(process.env.OIK_MAIL_MESSAGE_DOMAIN||'oik-crm.local')+'>';
-export async function drainMail(now=new Date(),limit=8,key=null,reminderType=null){
+export async function drainMail(now=new Date(),limit=8,key=null,reminderType=null,budgetMs=25000){
  if(!smtpConfigured())return {configured:false,sent:0,failed:0,skipped:0};
- const smtp=await transport(Boolean(key));let sent=0,failed=0,skipped=0;
+ const fast=Boolean(key)||budgetMs<=10000;const smtp=await transport(fast);let sent=0,failed=0,skipped=0;
  const start=Date.now();
  try{
-  for(let i=0;i<limit&&Date.now()-start<25000;i++){
+  for(let i=0;i<limit&&Date.now()-start<budgetMs;i++){
    const at=new Date(),lockId=randomUUID();
    const job=await OikMail.findOneAndUpdate({...(key?{key:Array.isArray(key)?{$in:key}:key}:{}),...(reminderType?{'reminder.type':reminderType}:{}),$or:[{status:{$in:['pending','retry']},nextAt:{$lte:at}},{status:'sending',lockedUntil:{$lte:at}}],attempts:{$lt:6}},{$set:{status:'sending',lockedUntil:new Date(+at+120000),lockId},$inc:{attempts:1}},{new:true,sort:{nextAt:1,createdAt:1}}).select('+credentialToken');
    if(!job)break;
@@ -107,9 +109,14 @@ export async function drainMail(now=new Date(),limit=8,key=null,reminderType=nul
      attachments.push({filename:doc.name,content:doc.bytes,contentType:doc.mime});
     }
     let text=job.text;
+    if(job.reminder?.type==='lead_management_digest'){
+     const user=await User.findById(job.recipientId).select('role assignedRoles team active deletedAt mustSetPassword passwordResetRequired email').lean();
+     text=await managementDigestForDelivery(user,job,new Date());
+     if(!text||normaliseEmail(user?.email)!==to){await patch({status:'skipped',lastError:'No eligible management digest for today'});skipped++;continue;}
+    }
     if(job.credential?.kind){const token=decryptSecret(job.credentialToken);if(!token||tokenDigest(token)!==job.credential.tokenHash)throw Error('Credential integrity check failed');text+='\n\n'+credentialLink(accountOrigin(),job.credential.kind,token);}
     const delivery=smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text,attachments,messageId:messageId(job)});
-    let timer;const info=key?await Promise.race([delivery,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('SMTP deadline'),{code:'SMTP_TIMEOUT'})),4500);})]).finally(()=>clearTimeout(timer)):await delivery;
+    let timer;const info=fast?await Promise.race([delivery,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('SMTP deadline'),{code:'SMTP_TIMEOUT'})),4500);})]).finally(()=>clearTimeout(timer)):await delivery;
     if(!info.accepted?.length)throw Error('SMTP recipient not accepted');
     await patch({status:'sent',sentAt:new Date(),messageId:info.messageId||messageId(job),lastError:null});sent++;
    }catch(e){

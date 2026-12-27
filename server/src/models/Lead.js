@@ -34,7 +34,7 @@ const schema = new Schema(
     assignment_notice_revision: { type: String, default: null },
     assignment_method: { type: String, default: null },
     assignment_queue: { type: String, default: 'unassigned' },
-    lead_followup_notice: {owner:String,dueAt:String,action:String},
+    lead_followup_notice: {owner:String,dueAt:String,action:String,revision:String},
     tags: [{ type: String, trim: true, lowercase: true }],
     score: { type: Number, min: 0, max: 100, default: 0 },
     score_breakdown: { type: Schema.Types.Mixed, default: {} },

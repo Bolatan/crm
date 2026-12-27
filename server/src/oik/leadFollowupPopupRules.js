@@ -16,6 +16,6 @@ export function followupPopup(lead,owner,now=new Date()){
  const due=new Date(nextActionDate),{start,end}=windowBounds(now);
  if(!Number.isFinite(+due)||due<start||due>end)return null;
  const dueAt=due.toISOString(),action=nextAction.trim();
- const key=createHash('sha256').update(JSON.stringify([String(owner),String(lead._id),dueAt,action])).digest('hex');
+ const key=createHash('sha256').update(JSON.stringify([String(owner),String(lead._id),dueAt,action,...(lead.custom_fields?.followupRevision?[lead.custom_fields.followupRevision]:[])])).digest('hex');
  return {key,leadId:String(lead._id),leadName:lead.name,action,dueAt,minutesUntil:Math.ceil((+due-+now)/60000)};
 }

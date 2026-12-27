@@ -9,6 +9,7 @@ const schema = new Schema({
 }, { timestamps: { createdAt: 'created_at', updatedAt: false } });
 
 schema.index({ lead: 1, created_at: -1 });
+schema.index({ type: 1, created_at: -1, _id: -1 });
 schema.set('toJSON', {
   transform: (_doc, ret) => { ret.id = ret._id.toString(); delete ret._id; delete ret.__v; return ret; },
 });

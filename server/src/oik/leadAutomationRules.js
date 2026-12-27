@@ -21,5 +21,5 @@ export const followupReminderCutoff=(now=new Date())=>new Date(+now+LEAD_REMINDE
 export const followupReminder=(lead,now=new Date())=>followupDue(lead,followupReminderCutoff(now));
 export function followupStillRelevant(lead,job,now=new Date()){
  const due=followupReminder(lead,now);
- return Boolean(due&&String(lead.owner)===job.recipientId&&due.dueAt===job.reminder?.dueAt&&due.action===job.reminder?.action);
+ return Boolean(due&&String(lead.owner)===job.recipientId&&due.dueAt===job.reminder?.dueAt&&due.action===job.reminder?.action&&(lead.custom_fields?.followupRevision||null)===(job.reminder?.revision||null));
 }

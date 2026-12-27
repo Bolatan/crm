@@ -18,6 +18,8 @@ import {captureFormId,isMetaLead,matchingMetaFormName} from './leadCaptureRules.
 import LeadActivity from '../models/LeadActivity.js';
 import {contactCommentInput,publicContactComment,leadFollowupChanges} from './leadInteractionRules.js';
 import {followupPopupFilter,followupPopup,popupRoleAllowed} from './leadFollowupPopupRules.js';
+import {currentFollowup,outcomeDetails} from './followupOversightRules.js';
+import {managementAlerts,managementSnapshot} from './followupOversight.js';
 import User from '../models/User.js';
 import {requireAuth,requirePassiveAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
@@ -49,7 +51,7 @@ import {oversightRole,staffIds,staffNames,staffName,attribution,activityModules,
 
 const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
-router.use((req,res,next)=>req.method==='GET'&&req.path==='/lead-followup-alerts'?requirePassiveAuth(req,res,next):requireAuth(req,res,next));
+router.use((req,res,next)=>req.method==='GET'&&['/lead-followup-alerts','/lead-followup-management'].includes(req.path)?requirePassiveAuth(req,res,next):requireAuth(req,res,next));
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/email-marketing',emailMarketingRouter);
 router.use('/lead-automation',leadAutomationRouter);
@@ -187,6 +189,30 @@ router.post('/records/lead/:id/contact-comments',async(req,res)=>{
  });
  res.status(201).json({comment:publicContactComment(activity)});
 });
+// Explicit follow-up outcomes are atomic, append-only, and scoped to internal lead editors.
+router.get('/records/lead/:id/followup-history',async(req,res)=>{
+ if(['agent','buyer'].includes(role(req)))fail(403,'Follow-up history is internal');
+ const lead=await load(req,'lead',req.params.id);
+ const before=req.query.before;if(before!==undefined&&!idValid(before))fail(400,'Invalid history cursor');
+ const rows=await LeadActivity.find({lead:lead._id,type:'followup_outcome',...(before?{_id:{$lt:before}}:{})}).sort({_id:-1}).limit(21).lean();
+ res.json({history:rows.slice(0,20).map(a=>({id:String(a._id),...a.details,createdAt:a.created_at})),nextCursor:rows.length>20?String(rows[19]._id):null});
+});
+router.post('/records/lead/:id/followup-outcome',async(req,res)=>{
+ if(['agent','buyer'].includes(role(req)))fail(403,'Follow-up actions are internal');
+ const {key,outcome,note}=req.body||{};
+ if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||!['completed','cancelled'].includes(outcome)||typeof note!=='string'||!note.trim()||note.length>4000)fail(422,'Provide a valid follow-up and outcome note');
+ const doc=await atomic(async session=>{
+  const lead=await load(req,'lead',req.params.id,session,'edit');
+  const item=currentFollowup(lead);if(!item||item.key!==key)fail(409,'Follow-up changed. Refresh the lead before recording an outcome.');
+  const now=new Date(),user=await User.findById(req.user.id).select('name').session(session).lean();
+  await LeadActivity.create([{lead:lead._id,actor:req.user.id,type:'followup_outcome',details:{...outcomeDetails(item,outcome,now,note.trim()),authorName:user?.name||'Staff member'}}],{session});
+  lead.custom_fields={...lead.custom_fields,nextAction:null,nextActionDate:null,nextActionTime:null,followupRevision:randomUUID()};
+  lead.$locals.skipAutomation=true;await lead.save({session});
+  await audit(req,'followup_'+outcome,'lead',lead.id,{after:{followupKey:item.key,dueAt:item.dueAt}},session);
+  return lead;
+ });
+ res.json({record:serialize(req,'lead',doc)});
+});
 router.patch('/records/:module/:id',async(req,res)=>{
  const {module:m,id}=req.params;
  // Locked workflow records have no generic patch endpoint. Changes use transition endpoints.
@@ -212,7 +238,18 @@ router.patch('/records/:module/:id',async(req,res)=>{
     }
     doc.consent_basis=plan.basis;doc.consent_date=plan.date;doc.consent_text=plan.text;doc.consent_evidence_file=fileId;doc.consent_evidence_file_name=fileName;
    }
-   doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>k==='interest')),...leadFollowupChanges(doc.custom_fields,input)};if(d.value!==undefined)doc.value=d.value;
+   const prior=currentFollowup(doc);
+   const changes=leadFollowupChanges(doc.custom_fields,input);
+   doc.custom_fields={...doc.custom_fields,...Object.fromEntries(Object.entries(d).filter(([k])=>k==='interest')),...changes};
+   const next=currentFollowup(doc);
+   if(prior?.key!==next?.key){
+    doc.custom_fields={...doc.custom_fields,followupRevision:randomUUID()};
+    if(prior){
+     const author=await User.findById(req.user.id).select('name').session(session).lean();
+     await LeadActivity.create([{lead:doc._id,actor:req.user.id,type:'followup_outcome',details:{...outcomeDetails(prior,next?'rescheduled':'cancelled',new Date()),authorName:author?.name||'Staff member',...(next?{rescheduledTo:next.dueAt}:{}),note:next?'Schedule changed in Edit Lead':'Schedule cleared in Edit Lead'}}],{session});
+    }
+   }
+   if(d.value!==undefined)doc.value=d.value;
   }else{
    const permit={
     estate:['class','lifecycle','location','lga','state','grossArea','netArea','priceBasis','titleRoute','launchDate','layoutReference','accessRoad'],
@@ -351,14 +388,29 @@ router.get('/assignees',async(req,res)=>{
  res.json({users:users.filter(u=>!['buyer','agent','board'].includes(roleFor(u.role))).map(u=>({id:String(u._id),name:u.name,role:roleFor(u.role)}))});
 });
 router.get('/reporting-team/performance',async(req,res)=>res.json(await reportingPerformance(req,Number(req.query.days??30))));
-// Authoritative read-only polling: only the assigned internal sales executive sees an alert.
+// Passive polling cannot extend the session or trigger email/other writes.
 router.get('/lead-followup-alerts',async(req,res)=>{
- if(!operationalRoles(req.user).some(popupRoleAllowed))return res.json({alerts:[]});
- const p=await allowed(req,'lead','edit');
- if(p.scope==='none'||!(await getLeadAutomation()).followups)return res.json({alerts:[]});
- const now=new Date();
- const leads=await Lead.find(followupPopupFilter(req.user.id,now)).select('name owner status deletedAt custom_fields.nextAction custom_fields.nextActionDate custom_fields.nextActionTime').sort({'custom_fields.nextActionDate':1,_id:1}).limit(100).lean();
- res.json({alerts:leads.map(lead=>followupPopup(lead,req.user.id,now)).filter(Boolean)});
+ if(!(await getLeadAutomation()).followups)return res.json({alerts:[]});
+ const now=new Date(),own=[];
+ if(operationalRoles(req.user).some(popupRoleAllowed)&&(await grants(req,'lead','edit')).length){
+  const leads=await Lead.find(followupPopupFilter(req.user.id,now)).select('name owner status deletedAt custom_fields.nextAction custom_fields.nextActionDate custom_fields.nextActionTime custom_fields.followupRevision').sort({'custom_fields.nextActionDate':1,_id:1}).limit(100).lean();
+  own.push(...leads.map(lead=>followupPopup(lead,req.user.id,now)).filter(Boolean));
+ }
+ const management=await managementAlerts(req,now);
+ res.json({alerts:[...own,...management]});
+});
+router.get('/lead-followup-management/export',async(req,res)=>{
+ const format=req.query.format;if(!['csv','xlsx'].includes(format))fail(422,'Choose CSV or Excel');
+ const result=await managementSnapshot(req,new Date(),'export');if(!result)fail(403,'Follow-up export permission required');
+ const table={headers:['Lead ID','Lead name','Assigned staff','Next action','Scheduled follow-up date (WAT)','Status','Snapshot limited'],rows:result.items.map(i=>[i.leadId,i.leadName,i.staffName,i.action,new Date(i.dueAt).toLocaleString('en-NG',{timeZone:'Africa/Lagos'})+(i.dateOnly?' (end of day)':''),i.state,result.truncated?'Yes':'No'])};
+ const file=format==='xlsx'?buildLeadXlsx(table):buildLeadCsv(table);
+ await audit(req,'followup_report_export','lead',null,{after:{format,count:table.rows.length,truncated:result.truncated}});
+ res.set('Content-Disposition','attachment; filename="lead-followups.'+format+'"').set('X-Content-Type-Options','nosniff').type(format==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'text/csv; charset=utf-8').send(file);
+});
+router.get('/lead-followup-management',async(req,res)=>{
+ const result=await managementSnapshot(req);
+ if(!result)fail(403,'Team or organization follow-up reporting permission required');
+ res.json(result);
 });
 router.get('/dashboard',async(req,res)=>{
  await allowed(req,'dashboard');const p=await permissions(req);const result={};
