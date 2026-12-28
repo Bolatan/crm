@@ -19,7 +19,8 @@ import LeadActivity from '../models/LeadActivity.js';
 import {contactCommentInput,publicContactComment,leadFollowupChanges} from './leadInteractionRules.js';
 import {followupPopupFilter,followupPopup,popupRoleAllowed} from './leadFollowupPopupRules.js';
 import {currentFollowup,outcomeDetails} from './followupOversightRules.js';
-import {managementAlerts,managementSnapshot} from './followupOversight.js';
+import {managementAlerts,managementSnapshot,managerRoles} from './followupOversight.js';
+import {MANUAL_DIGEST_LIMIT,manualDigestRateKey} from './followupDigestEmail.js';
 import User from '../models/User.js';
 import {requireAuth,requirePassiveAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
@@ -35,7 +36,7 @@ import {fileCapabilities,uploadFile,listFiles,downloadFile,sendAttachment,requir
 import {listSignatures,requestSignature,signAgreement,cancelSignature,signingDocument,signingCertificate} from './signatures.js';
 import {downloadDocument} from './documentMail.js';
 import {OikMail} from './artifactModels.js';
-import {smtpConfigured,deliverAccountMail,sendSmtpTest,deliverLeadAssignmentEmails} from './mailer.js';
+import {smtpConfigured,deliverAccountMail,sendSmtpTest,deliverLeadAssignmentEmails,sendManagementDigestNow} from './mailer.js';
 import {testRecipient,TEST_LIMIT,testRateKey,testErrorCode} from './smtpTestRules.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
 import {invitation,hashToken} from './auth.js';
@@ -411,6 +412,27 @@ router.get('/lead-followup-management',async(req,res)=>{
  const result=await managementSnapshot(req);
  if(!result)fail(403,'Team or organization follow-up reporting permission required');
  res.json(result);
+});
+// Send a live, scoped rich-text report to the signed-in manager's own registered mailbox.
+router.post('/lead-followup-management/email',async(req,res)=>{
+ if(req.body!==undefined&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)||Object.keys(req.body).length))fail(422,'The report is sent only to your registered email address');
+ if(!(await managerRoles(req)).length)fail(403,'Team or organization follow-up reporting permission required');
+ if(!smtpConfigured())fail(503,'SMTP is not enabled or configured');
+ const now=new Date(),hour=Math.floor(+now/3600000),key=manualDigestRateKey(req.user.id,+now);
+ let count;
+ try{count=(await OikRecoveryRate.findOneAndUpdate({key},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((hour+2)*3600000)}},{upsert:true,new:true})).count;}
+ catch(e){if(e?.code===11000)fail(429,'Please wait before sending another report');throw e;}
+ if(count>MANUAL_DIGEST_LIMIT)fail(429,'Maximum of three on-demand follow-up reports per account per hour');
+ await audit(req,'followup_report_email_requested','lead',null,{after:{mode:'on_demand'}});
+ let result,code;
+ try{result=await sendManagementDigestNow(req.user.id,now);}catch(e){code=testErrorCode(e);}
+ if(result?.reason==='scope')fail(403,'Follow-up reporting permission changed. Sign in again.');
+ if(result?.reason==='email')fail(422,'Your account does not have a valid registered email address');
+ if(!result?.accepted&&!code)code='DELIVERY_ERROR';
+ let auditWarning=false;
+ try{await audit(req,code?'followup_report_email_unconfirmed':'followup_report_email_accepted','lead',null,{after:{mode:'on_demand',...(code?{code}:{accepted:true})}});}catch{auditWarning=true;}
+ if(code)return res.status(502).json({error:'SMTP acceptance not confirmed ('+code+'). Check your inbox before retrying.',code,...(auditWarning?{auditWarning:true}:{})});
+ res.json({accepted:true,recipient:result.recipient,...(auditWarning?{auditWarning:true}:{})});
 });
 router.get('/dashboard',async(req,res)=>{
  await allowed(req,'dashboard');const p=await permissions(req);const result={};

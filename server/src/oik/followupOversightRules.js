@@ -41,7 +41,7 @@ export function digestText(snapshot,origin){
   'Outstanding: '+(c.overdue+c.today+c.upcoming)+' | Overdue: '+c.overdue+' | Due today: '+c.today+' | Future: '+c.upcoming,
   'Recorded outcomes in the last 30 days: '+c.completed+' completed, '+c.rescheduled+' rescheduled, '+c.cancelled+' cancelled.',
   'By currently assigned staff:',
-  ...snapshot.staff.slice(0,50).map(s=>s.name+': '+s.overdue+' overdue, '+s.today+' due today, '+s.upcoming+' future, '+s.completed+' completed (30 days)'),
+  ...snapshot.staff.slice(0,50).map(s=>s.name+': '+s.overdue+' overdue, '+s.today+' due today, '+s.upcoming+' future, '+s.completed+' completed, '+s.rescheduled+' rescheduled, '+s.cancelled+' cancelled (30 days)'),
   ...(snapshot.staff.length>50?['Additional staff are shown in the CRM.']:[]),
   ...(snapshot.truncated?['This is a bounded summary; additional records may exist.']:[]),
   'Sign in to see lead names, actions, due dates, and history: '+origin+'/oik'
