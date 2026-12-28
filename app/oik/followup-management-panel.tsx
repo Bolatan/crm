@@ -19,6 +19,11 @@ async function request(path:string,body?:unknown,passive=false){
 export default function FollowupManagement({canExport,onOpenLead}:{canExport:boolean;onOpenLead:(id:string)=>void}){
  const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState(''),[filter,setFilter]=useState('all'),[staff,setStaff]=useState(''),[page,setPage]=useState(0);
  const [loading,setLoading]=useState(true);
+ const [emailSending,setEmailSending]=useState(false),[emailStatus,setEmailStatus]=useState(''),[emailError,setEmailError]=useState('');
+ async function sendEmail(){if(emailSending)return;setEmailSending(true);setEmailStatus('');setEmailError('');
+  try{const result=await request('/lead-followup-management/email',{});if(!result.accepted)throw Error('SMTP acceptance not confirmed');setEmailStatus('Report accepted by SMTP for '+result.recipient+'. Check your inbox and spam folder.');}
+  catch(e){setEmailError((e as Error).message);}finally{setEmailSending(false);}
+ }
  useEffect(()=>{let active=true,inFlight=false;
   async function refresh(){if(!active||inFlight||document.visibilityState!=='visible')return;inFlight=true;
    try{const next=await request('/lead-followup-management',undefined,true);if(active){setData(next);setError('');}}
@@ -32,7 +37,8 @@ export default function FollowupManagement({canExport,onOpenLead}:{canExport:boo
  const pages=Math.max(1,Math.ceil(rows.length/15)),currentPage=Math.min(page,pages-1);
  const c=data?.totals,rate=c&&c.completed+c.cancelled+c.rescheduled?Math.round(100*c.completed/(c.completed+c.cancelled+c.rescheduled)):null;
  return <section className="mb-5 space-y-4 rounded-xl border bg-white p-4" aria-label="Lead follow-up oversight">
-  <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-lg">Lead follow-up oversight</h2><p className="text-xs text-slate-600">Current assignments · Recorded outcomes over the last 30 days</p></div>{canExport&&<div className="flex gap-2"><a className={secondary} href={base+'/lead-followup-management/export?format=csv'}>CSV</a><a className={secondary} href={base+'/lead-followup-management/export?format=xlsx'}>Excel</a></div>}</div>
+  <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-lg">Lead follow-up oversight</h2><p className="text-xs text-slate-600">Current assignments · Recorded outcomes over the last 30 days</p></div><div className="flex flex-wrap gap-2"><button type="button" className="rounded-lg bg-emerald-800 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50" disabled={emailSending||!data} onClick={()=>void sendEmail()}>{emailSending?'Sending report…':'Send report to my email'}</button>{canExport&&<><a className={secondary} href={base+'/lead-followup-management/export?format=csv'}>CSV</a><a className={secondary} href={base+'/lead-followup-management/export?format=xlsx'}>Excel</a></>}</div></div>
+  {emailStatus&&<p role="status" className="rounded-md bg-emerald-50 p-2 text-sm text-emerald-900">{emailStatus}</p>}{emailError&&<p role="alert" className="rounded-md bg-red-50 p-2 text-sm text-red-700">{emailError}</p>}
   {loading&&<p className="text-sm text-slate-500">Loading follow-ups…</p>}{error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
   {data&&c&&<>{data.truncated&&<p className="rounded-md bg-amber-50 p-2 text-sm text-amber-900">Showing up to 2,000 schedules and 2,000 recorded outcomes in your scope. Counts may be incomplete.</p>}
   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">{[['Outstanding',c.overdue+c.today+c.upcoming],['Overdue',c.overdue],['Due today',c.today],['Completed (30d)',c.completed],['Completion % (30d)',rate===null?'—':rate+'%'],['Average late completion',c.lateCompleted?Math.round(c.totalLateMinutes/c.lateCompleted)+' min':'—']].map(([label,value])=><div key={label} className={'rounded-lg border p-3 '+(label==='Overdue'?'bg-red-50 text-red-800':'bg-slate-50')}><p className="text-xs font-medium">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></div>)}</div>

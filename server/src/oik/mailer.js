@@ -16,7 +16,9 @@ import {internal} from './access.js';
 import {decryptSecret} from '../services/crypto.js';
 import {accountOrigin,credentialLink} from './onboarding.js';
 import {tokenDigest} from './credentialMail.js';
-import {deliverTestMessage} from './smtpTestRules.js';
+import {deliverTestMessage,testRecipient} from './smtpTestRules.js';
+import {watDay} from './followupOversightRules.js';
+import {deliverDigestNow} from './followupDigestEmail.js';
 
 export function smtpConfigured(){
  return process.env.OIK_SMTP_ENABLED==='true'&&Boolean(process.env.SMTP_HOST&&process.env.SMTP_USER&&process.env.SMTP_PASS&&(process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER));
@@ -108,14 +110,15 @@ export async function drainMail(now=new Date(),limit=8,key=null,reminderType=nul
      if(String(doc.clientId)!==job.recipientId)throw Error('Document owner mismatch');
      attachments.push({filename:doc.name,content:doc.bytes,contentType:doc.mime});
     }
-    let text=job.text;
+    let text=job.text,html;
     if(job.reminder?.type==='lead_management_digest'){
      const user=await User.findById(job.recipientId).select('role assignedRoles team active deletedAt mustSetPassword passwordResetRequired email').lean();
-     text=await managementDigestForDelivery(user,job,new Date());
-     if(!text||normaliseEmail(user?.email)!==to){await patch({status:'skipped',lastError:'No eligible management digest for today'});skipped++;continue;}
+     const digest=await managementDigestForDelivery(user,job,new Date());
+     if(!digest||normaliseEmail(user?.email)!==to){await patch({status:'skipped',lastError:'No eligible management digest for today'});skipped++;continue;}
+     ({text,html}=digest);
     }
     if(job.credential?.kind){const token=decryptSecret(job.credentialToken);if(!token||tokenDigest(token)!==job.credential.tokenHash)throw Error('Credential integrity check failed');text+='\n\n'+credentialLink(accountOrigin(),job.credential.kind,token);}
-    const delivery=smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text,attachments,messageId:messageId(job)});
+    const delivery=smtp.sendMail({from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to,subject:job.subject,text,...(html?{html}:{}),attachments,messageId:messageId(job)});
     let timer;const info=fast?await Promise.race([delivery,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error('SMTP deadline'),{code:'SMTP_TIMEOUT'})),4500);})]).finally(()=>clearTimeout(timer)):await delivery;
     if(!info.accepted?.length)throw Error('SMTP recipient not accepted');
     await patch({status:'sent',sentAt:new Date(),messageId:info.messageId||messageId(job),lastError:null});sent++;
@@ -130,6 +133,22 @@ export async function drainMail(now=new Date(),limit=8,key=null,reminderType=nul
   await OikMail.updateMany({status:'sending',attempts:{$gte:6},lockedUntil:{$lte:new Date()}},{$set:{status:'failed',lastError:'DELIVERY_UNCERTAIN'},$unset:{lockedUntil:1,lockId:1}});
  }finally{smtp.close();}
  return {configured:true,sent,failed,skipped};
+}
+
+// Authenticated, rate-limited callers can test the current report immediately.
+ // No arbitrary recipient and no retry queue: a timed-out SMTP acceptance may
+ // already have reached the receiving server.
+export async function sendManagementDigestNow(userId,now=new Date()){
+ const user=await User.findById(userId).select('role assignedRoles team active deletedAt mustSetPassword passwordResetRequired email').lean();
+ const digest=await managementDigestForDelivery(user,{reminder:{type:'lead_management_digest',day:watDay(now),manual:true}},now);
+ if(!digest)return {accepted:false,reason:'scope'};
+ let recipient;
+ try{recipient=testRecipient({recipient:normaliseEmail(user.email)});}catch{return {accepted:false,reason:'email'};}
+ const smtp=await transport(true);
+ try{
+  await deliverDigestNow(smtp,{from:process.env.SMTP_FROM||process.env.REPORT_FROM_EMAIL||process.env.SMTP_USER,to:{address:recipient,name:''},subject:'Lead follow-up management report (on demand) — '+watDay(now),...digest});
+  return {accepted:true,recipient};
+ }finally{smtp.close();}
 }
 
 // Only attempt the particular account message, not unrelated queued client mail.

@@ -4,8 +4,9 @@ import User from '../models/User.js';
 import {OikConfig} from './models.js';
 import {grants,scoped} from './access.js';
 import {queueMail} from './queue.js';
-import {MANAGEMENT_ROLES,currentFollowup,escalationAlert,supervisorDelay,followupState,watDay,emptyCounts,addOutcome,digestText} from './followupOversightRules.js';
+import {MANAGEMENT_ROLES,currentFollowup,escalationAlert,supervisorDelay,followupState,watDay,emptyCounts,addOutcome} from './followupOversightRules.js';
 import {accountOrigin} from './onboarding.js';
+import {digestEmail,shouldSendDigest} from './followupDigestEmail.js';
 
 const scheduleFields='name owner status deletedAt custom_fields.nextAction custom_fields.nextActionDate custom_fields.nextActionTime custom_fields.followupRevision';
 const scheduleFilter={status:{$in:['new','contacted','qualified','nurturing']},'custom_fields.nextActionDate':{$type:'string'}};
@@ -84,9 +85,10 @@ export async function queueManagementDigests(now=new Date()){
 // Resolve the report at delivery time: never email a stale snapshot after role/scope changes.
 export async function managementDigestForDelivery(user,job,now=new Date()){
  if(!activeManager(user)||job.reminder?.day!==watDay(now))return null;
- const config=await OikConfig.findOne({key:'lead-automation-settings'}).lean();
- if(config?.value?.followups===false)return null;
+ const manual=job.reminder?.manual===true;
+ // An explicit, authenticated on-demand request is independent of scheduling.
+ if(!manual){const config=await OikConfig.findOne({key:'lead-automation-settings'}).lean();if(config?.value?.followups===false)return null;}
  const snapshot=await managementSnapshot({user:{...user,id:String(user._id)}},now);
- if(!snapshot||!(snapshot.totals.overdue+snapshot.totals.today))return null;
- return digestText(snapshot,accountOrigin());
+ if(!shouldSendDigest(snapshot,manual))return null;
+ return digestEmail(snapshot,accountOrigin(),{manual});
 }
