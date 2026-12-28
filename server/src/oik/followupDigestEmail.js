@@ -49,7 +49,7 @@ export function digestEmail(snapshot,origin,{manual=false}={}){
   ((snapshot.staff||[]).length>50?'<p style="font-size:13px;color:#475569">First 50 staff shown. View the dashboard for additional staff.</p>':'');
  const statusSection=bars('Outstanding follow-ups',pairs(data,metrics));
  const outcomeSection=bars('Recorded outcomes · last 30 days',pairs(data,outcomes));
- const compare=staffOverdue.length?bars('Staff with overdue follow-ups · up to 8',staffOverdue):'<p style="font-size:14px;color:#475569">No staff currently have overdue follow-ups in this report.</p>';
+ const compare=staffOverdue.length?bars('Staff with overdue follow-ups · up to 8 staff',staffOverdue):'<p style="font-size:14px;color:#475569">No staff currently have overdue follow-ups in this report.</p>';
  const details=staff.length?staffTable('Outstanding follow-ups by staff',staff,metrics)+staffTable('Recorded outcomes by staff · last 30 days',staff,outcomes):'<p style="font-size:14px;color:#475569">No follow-up activity in your current reporting scope.</p>';
  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily lead follow-up management report</title></head>'+
   '<body style="margin:0;padding:0;background:#f1f5f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif"><table role="presentation" '+table+' bgcolor="#f1f5f9"><tr><td align="center" style="padding:14px 8px">'+
