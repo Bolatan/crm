@@ -16,19 +16,53 @@ import {enabled} from './policy.js';
 import {metaCaptureRepairs} from './leadCaptureRules.js';
 import {assignCapturedLeads} from './leadAutomation.js';
 import {leadSyncSince,processLeadBatch} from './realtimeLeadRules.js';
-import {META_INTEREST_RECOVERY_VERSION,LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms,recoveryFailureReason} from './socialLeadRules.js';
+import {autoFormPage,newMetaForms,discoveryPages,pendingInitialSync} from './metaFormDiscoveryRules.js';
+import {META_INTEREST_RECOVERY_VERSION,LEAD_PROVIDERS,usableConnection,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms,recoveryFailureReason} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
 const active={status:{$in:['connected','expiring']},accessToken:{$ne:null}};
 const eventFilter={provider:{$in:LEAD_PROVIDERS},externalId:/^oik:/};
 const hookFor=(provider,id,pageId,formId)=>provider==='meta'?{leadgen_id:id,page_id:pageId,form_id:formId}:{linkedinResponseId:id,pageId,formId};
-async function persistEvent(connector,identity){
+async function persistEvent(connector,identity,awaitingFormDiscovery=false){
  const {id,pageId,formId}=identity;
- const event=await recordWebhookEvent({provider:connector.provider,externalId:prefix+id,payload:{...hookFor(connector.provider,id,pageId,formId),id,pageId,formId},connectorId:connector._id,formId,eventType:'lead'});
+ const event=await recordWebhookEvent({provider:connector.provider,externalId:prefix+id,payload:{...hookFor(connector.provider,id,pageId,formId),id,pageId,formId},connectorId:connector._id,formId,eventType:'lead',awaitingFormDiscovery});
  if(event.status!=='processed'&&String(event.connectorId)!==String(connector._id)&&event.payload?.pageId===pageId&&event.payload?.formId===formId){
-  return await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'},connectorId:event.connectorId},{$set:{connectorId:connector._id,attempts:0,deadLetter:false,nextRetryAt:null,status:'received'}},{new:true})||await WebhookEvent.findById(event._id);
+  return await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'},connectorId:event.connectorId},{$set:{connectorId:connector._id,attempts:0,deadLetter:false,nextRetryAt:null,status:'received',awaitingFormDiscovery}},{new:true})||await WebhookEvent.findById(event._id);
+ }
+ if(!awaitingFormDiscovery&&event.awaitingFormDiscovery&&event.status!=='processed'&&event.payload?.pageId===pageId&&event.payload?.formId===formId){
+  return await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'},awaitingFormDiscovery:true,connectorId:connector._id},{$set:{awaitingFormDiscovery:false,nextRetryAt:null}},{new:true})||event;
  }
  return event;
+}
+// Release held identifiers only for forms now explicitly enabled by discovery
+// or the admin. No lead is created outside the existing verified intake.
+export async function releaseDiscoveredLeadReceipts(connector){
+ const allowed=(connector.pages||[]).flatMap(p=>(p.forms||[]).filter(f=>selectedLeadForm(connector,p.pageId,f.formId)).map(f=>({'payload.pageId':p.pageId,'payload.formId':f.formId})));
+ if(!allowed.length)return 0;
+ const r=await WebhookEvent.updateMany({...eventFilter,provider:connector.provider,connectorId:connector._id,status:'received',awaitingFormDiscovery:true,$or:allowed},{$set:{awaitingFormDiscovery:false,nextRetryAt:null}});
+ return r.modifiedCount||0;
+}
+async function discoverMetaForms(connector,pageId,{formId=null,deadline=Date.now()+6000,now=new Date()}={}){
+ const page=autoFormPage(connector,pageId,now);if(!page)return {added:0,connector};
+ let added=0;
+ const pageFilter={pageId,enabled:true,pageAccessToken:page.pageAccessToken,autoImportNewLeadForms:{$ne:false}};
+ const accountFilter={_id:connector._id,...active,accessToken:connector.accessToken,$or:[{tokenExpiresAt:null},{tokenExpiresAt:{$gt:now}}]};
+ try{
+  const result=await getConnectorAdapter('meta').discoverPageLeadForms({page,formId,deadline});
+  for(const form of newMetaForms(connector,pageId,result.forms,now)){
+   // Atomic append only: do not replace forms, resurrect disabled forms or
+   // override a Page/token/auto-import setting changed during the API request.
+   const r=await Connector.updateOne({...accountFilter,pages:{$elemMatch:{...pageFilter,forms:{$not:{$elemMatch:{formId:form.formId}}}}}},{$push:{'pages.$.forms':form}},{runValidators:true});
+   added+=r.modifiedCount||0;
+  }
+  if(!formId)await Connector.updateOne({...accountFilter,pages:{$elemMatch:pageFilter}},{$set:{'pages.$.lastFormDiscoveryAt':now,'pages.$.lastFormDiscoveryError':result.complete?null:'Provider form pagination incomplete; will retry'}});
+ }catch(error){
+  if(!formId)await Connector.updateOne({...accountFilter,pages:{$elemMatch:pageFilter}},{$set:{'pages.$.lastFormDiscoveryAt':now,'pages.$.lastFormDiscoveryError':recoveryFailureReason(error)}});
+  throw error;
+ }
+ const current=await Connector.findById(connector._id);
+ if(current&&usableConnection(current,now))await releaseDiscoveredLeadReceipts(current);
+ return {added,connector:current};
 }
 async function formMapping(connector,form,formId){
  let mapping=null;
@@ -76,7 +110,7 @@ async function processEvent(event,rawOverride=null,createdIds=[]){
     const repairs=metaCaptureRepairs(identity,data,old._id);
     if(repairs.length)await Lead.bulkWrite(repairs,{ordered:false,session});
    }
-   await WebhookEvent.updateOne({_id:event._id},{$set:{status:'processed',leadId:lead._id,processedAt:new Date(),deadLetter:false,nextRetryAt:null},$unset:{error:1}},{session});
+   await WebhookEvent.updateOne({_id:event._id},{$set:{status:'processed',leadId:lead._id,processedAt:new Date(),deadLetter:false,nextRetryAt:null,awaitingFormDiscovery:false},$unset:{error:1}},{session});
   });
   if(createdId)createdIds.push(createdId);
   return outcome;
@@ -99,7 +133,7 @@ export function controlledSocialWebhook(provider){
   const verified=provider==='meta'?Boolean(process.env.META_APP_SECRET&&verifyHmacSignature(req.rawBody,req.get('x-hub-signature-256'),process.env.META_APP_SECRET,{prefix:'sha256='})):adapter.verifyWebhook(req);
   if(!verified)return res.sendStatus(401);
   const items=adapter.parseWebhookEvents(req.body);if(!items.length)return res.sendStatus(200);
-  await connectDB();const events=new Map(),bindings=new Map(),received=new Set(),unmatched=new Set();
+  await connectDB();const events=new Map(),held=new Map(),bindings=new Map(),received=new Set(),unmatched=new Set();
   // Persist each authorized identity before doing any provider I/O. Cache the
   // connector candidates per page, not across requests or tenants.
   for(const item of items){
@@ -111,10 +145,18 @@ export function controlledSocialWebhook(provider){
    const candidates=bindings.get(identity.pageId);
    const c=candidates.find(c=>selectedLeadForm(c,identity.pageId,identity.formId));
    if(!c){
-    // Monitor signed deliveries for known pages without importing disabled or
-    // undiscovered forms. Never store their answers or auto-enable the form.
-    const known=candidates.find(c=>c.pages.some(p=>p.pageId===identity.pageId&&p.enabled));
-    if(known){received.add(String(known._id));unmatched.add(String(known._id));}
+    // An unknown form on an already authorized, usable Meta Page is held
+    // durably before discovery. Existing intentionally disabled forms remain
+    // excluded. Only provider IDs are stored, never unverified lead answers.
+    const known=candidates.find(c=>usableConnection(c)&&c.pages.some(p=>p.pageId===identity.pageId&&p.enabled&&(provider!=='meta'||p.pageAccessToken)));
+    if(known){
+     received.add(String(known._id));unmatched.add(String(known._id));
+     const page=known.pages.find(p=>p.pageId===identity.pageId);
+     if(provider==='meta'&&!page.forms.some(f=>f.formId===identity.formId)){
+      const event=await persistEvent(known,identity,true);
+      if(event.status!=='processed'&&event.awaitingFormDiscovery)held.set(String(event._id),{event,connector:known,identity});
+     }
+    }
     continue;
    }
    const event=await persistEvent(c,identity);
@@ -124,17 +166,36 @@ export function controlledSocialWebhook(provider){
   // Diagnostic writes must not prevent a durable lead receipt being processed.
   await Promise.allSettled([...received].map(id=>Connector.updateOne({_id:id},{$max:{lastWebhookAt:at,...(unmatched.has(id)?{lastUnmatchedWebhookAt:at}:{})}})));
   const createdIds=[],deadline=Date.now()+10000;
+  // Process known forms first so new-form discovery cannot delay a normal lead.
   const result=await processLeadBatch([...events.values()],e=>processEvent(e,null,createdIds),{deadline});
+  // Discover unknown forms through the provider Page, only while budget
+  // remains. A subsequent valid webhook or daily discovery can release holds.
+  const resolved=new Map(),released=[];
+  for(const [key,{event,connector,identity}] of held){
+   if(Date.now()>=deadline)break;
+   const formKey=String(connector._id)+':'+identity.pageId+':'+identity.formId;
+   if(!resolved.has(formKey)){
+    try{const found=await discoverMetaForms(connector,identity.pageId,{formId:identity.formId,deadline});resolved.set(formKey,found.connector);}catch{resolved.set(formKey,null);}
+   }
+   if(selectedLeadForm(resolved.get(formKey),identity.pageId,identity.formId)){
+    const fresh=await WebhookEvent.findById(event._id);
+    if(fresh&&!fresh.awaitingFormDiscovery){events.set(key,fresh);released.push(fresh);held.delete(key);}
+   }
+  }
+  if(released.length){
+   const more=await processLeadBatch(released,e=>processEvent(e,null,createdIds),{deadline});
+   for(const k of ['created','duplicate','failed','queued'])result[k]+=more[k];
+  }
   // New webhook traffic also helps drain older durable receipts. Work is
   // restricted to the same matched connectors and only due, non-dead events.
   if(events.size&&Date.now()<deadline){
    const connectorIds=[...new Set([...events.values()].map(e=>String(e.connectorId)))];
-   const backlog=await WebhookEvent.find({...eventFilter,provider,connectorId:{$in:connectorIds},_id:{$nin:[...events.values()].map(e=>e._id)},status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:at}}]}).sort({createdAt:1}).limit(6);
+   const backlog=await WebhookEvent.find({...eventFilter,provider,connectorId:{$in:connectorIds},_id:{$nin:[...events.values()].map(e=>e._id)},status:{$in:['received','failed']},awaitingFormDiscovery:{$ne:true},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:at}}]}).sort({createdAt:1}).limit(6);
    await processLeadBatch(backlog,e=>processEvent(e,null,createdIds),{deadline});
   }
   if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
   // Acknowledgement means durably accepted, not necessarily fully processed.
-  res.status(200).json({ok:true,received:events.size,...result});
+  res.status(200).json({ok:true,received:events.size+held.size,awaitingFormDiscovery:held.size,...result});
  });
  return router;
 }
@@ -215,22 +276,47 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,today=false,n
   throw error;
  }
 }
+export async function syncNewlyDiscoveredForms(connectors,now=new Date(),{deadline=Date.now()+8000,limit=6}={}){
+ const result={...stats(),queued:0,forms:0,errors:0,interestUpdated:0,recoveryCompleted:0};
+ const due=dueLeadForms(connectors,now).filter(({f})=>pendingInitialSync(f)).slice(0,limit);
+ await processLeadBatch(due,async({c,p,f})=>{
+  try{const r=await syncLeadForm(c,p.pageId,f.formId,{now,days:0});for(const k of ['created','duplicate','failed','fetched','queued','interestUpdated'])result[k]+=r[k];result.forms++;if(r.failed||r.incomplete)result.errors++;return 'created';}
+  catch{result.errors++;return 'failed';}
+ },{deadline,concurrency:3});
+ return result;
+}
 export async function retrySocialLeadQueue(connector,now=new Date()){
  if(!LEAD_PROVIDERS.includes(connector.provider))throw Error('Unsupported lead provider');
- const events=await WebhookEvent.find({...eventFilter,provider:connector.provider,connectorId:connector._id,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
+ const events=await WebhookEvent.find({...eventFilter,provider:connector.provider,connectorId:connector._id,status:{$in:['received','failed']},awaitingFormDiscovery:{$ne:true},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
  const createdIds=[],result=await processLeadBatch(events,e=>processEvent(e,null,createdIds),{deadline:Date.now()+10000});
  if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
  return {...result,picked:events.length};
 }
 export async function runSocialLeadSync(now=new Date()){
- const total={...stats(),queued:0,forms:0,errors:0,retried:0,interestUpdated:0,recoveryCompleted:0,recoveryAttempted:0};
+ const total={...stats(),queued:0,forms:0,errors:0,retried:0,interestUpdated:0,recoveryCompleted:0,recoveryAttempted:0,newForms:0,pagesDiscovered:0};
  const start=Date.now(),createdIds=[];
- const events=await WebhookEvent.find({...eventFilter,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
- const recovered=await processLeadBatch(events,e=>processEvent(e,null,createdIds),{deadline:start+12000});
- for(const k of ['created','duplicate','failed','queued'])total[k]+=recovered[k];total.retried=recovered.created+recovered.duplicate+recovered.failed;
+ const discover=async()=>{
+  const initial=await Connector.find({provider:'meta',...active}).limit(100);
+  const pages=discoveryPages(initial,now).slice(0,6);
+  const discoveryDeadline=start+6000;
+  await Promise.allSettled(pages.map(async({c,p})=>{
+   if(Date.now()>=discoveryDeadline)return;
+   try{const r=await discoverMetaForms(c,p.pageId,{now,deadline:discoveryDeadline});total.newForms+=r.added;total.pagesDiscovered++;}
+   catch{total.errors++;}
+  }));
+ };
+ const retry=async()=>{
+  const events=await WebhookEvent.find({...eventFilter,status:{$in:['received','failed']},awaitingFormDiscovery:{$ne:true},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
+  const recovered=await processLeadBatch(events,e=>processEvent(e,null,createdIds),{deadline:start+12000});
+  for(const k of ['created','duplicate','failed','queued'])total[k]+=recovered[k];total.retried=recovered.created+recovered.duplicate+recovered.failed;
+ };
+ await Promise.all([discover(),retry()]);
  const connectors=await Connector.find({provider:{$in:LEAD_PROVIDERS},...active}).limit(100);
  const due=dueLeadForms(connectors,now);
- for(const {c,p,f} of due.slice(0,3)){
+ const newForms=due.filter(({f})=>pendingInitialSync(f));
+ const otherForms=due.filter(({f})=>!pendingInitialSync(f));
+ const selected=[...newForms.slice(0,otherForms.length?2:3),...otherForms].slice(0,3);
+ for(const {c,p,f} of selected){
   if(Date.now()-start>15000)break;
   const days=scheduledLeadSyncDays(c,f);if(days)total.recoveryAttempted++;
   try{const result=await syncLeadForm(c,p.pageId,f.formId,{now,days});for(const k of ['created','duplicate','failed','fetched','queued','interestUpdated'])total[k]+=result[k];total.forms++;if(result.recoveryCompleted)total.recoveryCompleted++;if(result.incomplete||result.failed)total.errors++;}

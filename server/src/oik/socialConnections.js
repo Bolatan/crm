@@ -9,7 +9,7 @@ import {runInTransaction} from '../services/tx.js';
 import {OikConfig,audit} from './models.js';
 import {hardRole,fail,idValid} from './access.js';
 import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,providerId,needsMetaInterestRecovery,recoveryFailureReason} from './socialLeadRules.js';
-import {syncLeadForm,retrySocialLeadQueue} from './socialLeadIntake.js';
+import {syncLeadForm,retrySocialLeadQueue,releaseDiscoveredLeadReceipts,syncNewlyDiscoveredForms} from './socialLeadIntake.js';
 import {PROVIDERS,REDIRECT_ENV,CALLBACK_PAGE,stateKey,oauthStateFilter,validCallback,publicConnector,mergeDiscoveredPages,SOCIAL_PLATFORMS,channelSettings} from './socialConnectionRules.js';
 
 const router=Router();
@@ -47,7 +47,7 @@ router.use((req,_res,next)=>{admin(req);next();});
 async function registerLeadSubscriptions(c,req){
  if(!usableConnection(c))fail(422,'Reconnect the lead advertising account first');
  const results=[];const started=Date.now();
- const pages=c.pages.filter(p=>p.enabled&&p.forms.some(f=>f.enabled)).sort((a,b)=>Number(a.subscribedWebhook)-Number(b.subscribedWebhook));
+ const pages=c.pages.filter(p=>p.enabled&&(p.forms.some(f=>f.enabled)||c.provider==='meta'&&p.pageAccessToken&&p.autoImportNewLeadForms!==false)).sort((a,b)=>Number(a.subscribedWebhook)-Number(b.subscribedWebhook));
  for(const page of pages){if(results.length>=6||Date.now()-started>12000)break;
   let result;try{result=await adapterFor(c.provider).subscribePageOrForm({pageId:page.pageId,pageAccessToken:page.pageAccessToken,accessToken:c.accessToken,connector:c,leadOnly:true});}catch{result={subscribed:false};}
   results.push({pageId:page.pageId,subscribed:result.subscribed===true,subscriptionId:result.subscriptionId||null});
@@ -56,7 +56,7 @@ async function registerLeadSubscriptions(c,req){
   await lockProvider(c.provider,session);
   const current=await Connector.findOne({_id:c.id,accessToken:c.accessToken,status:{$in:['connected','expiring']}}).session(session);if(!current)fail(409,'Connection changed; reload account');
   for(const result of results){const page=current.pages.find(p=>p.pageId===result.pageId);if(!page)continue;page.subscribedWebhook=result.subscribed;page.webhookSubscriptionId=result.subscriptionId;page.webhookError=result.subscribed?null:'Provider did not confirm subscription; check permissions and webhook settings';}
-  const eligible=current.pages.filter(p=>p.enabled&&p.forms.some(f=>f.enabled));current.webhookStatus=eligible.length&&eligible.every(p=>p.subscribedWebhook)?'active':results.some(r=>!r.subscribed)?'error':'pending';await current.save({session});
+  const eligible=current.pages.filter(p=>p.enabled&&(p.forms.some(f=>f.enabled)||current.provider==='meta'&&p.pageAccessToken&&p.autoImportNewLeadForms!==false));current.webhookStatus=eligible.length&&eligible.every(p=>p.subscribedWebhook)?'active':results.some(r=>!r.subscribed)?'error':'pending';await current.save({session});
   await audit(req,'social_lead_webhook_registration','social_connections',current.id,{after:{provider:c.provider,subscribed:results.filter(r=>r.subscribed).length,failed:results.filter(r=>!r.subscribed).length}},session);
  });
  return {subscribed:results.filter(r=>r.subscribed).length,failed:results.filter(r=>!r.subscribed).length,remaining:Math.max(0,pages.length-results.length)};
@@ -67,10 +67,12 @@ router.post('/:id/lead-discover',async(req,res)=>{
  await atomic(async session=>{
   await lockProvider(c.provider,session);
   const current=await Connector.findOne({_id:c.id,accessToken:c.accessToken,status:{$in:['connected','expiring']}}).session(session);if(!current)fail(409,'Connection changed; reload account');
-  current.pages=mergeDiscoveredPages(current.pages.map(p=>p.toObject()),pages,encrypt);await current.save({session});
+  current.pages=mergeDiscoveredPages(current.pages.map(p=>p.toObject()),pages,encrypt,{meta:c.provider==='meta'});await current.save({session});
   await audit(req,'social_lead_discovery','social_connections',c.id,{after:{pages:pages.length}},session);
  });
- res.json({ok:true});
+ const current=await getConnector(c.id);const released=await releaseDiscoveredLeadReceipts(current);
+ const sync=current.provider==='meta'?await syncNewlyDiscoveredForms([current],new Date(),{limit:6}):null;
+ res.json({ok:true,released,sync});
 });
 router.patch('/:id/lead-form',async(req,res)=>{
  const c=await getConnector(req.params.id);const {pageId,formId,enabled}=z.object({pageId:z.string(),formId:z.string(),enabled:z.boolean()}).strict().parse(req.body);
@@ -79,9 +81,20 @@ router.patch('/:id/lead-form',async(req,res)=>{
   await lockProvider(c.provider,session);
   const current=await Connector.findById(c.id).session(session),form=current?.pages.find(p=>p.pageId===pageId)?.forms.find(f=>f.formId===formId);if(!form)fail(404,'Form not discovered');
   form.enabled=enabled;await current.save({session});await audit(req,'social_lead_form_settings','social_connections',c.id,{after:{pageId,formId,enabled}},session);
- });res.json({ok:true});
+ });if(enabled)await releaseDiscoveredLeadReceipts(await getConnector(c.id));res.json({ok:true});
 });
 router.post('/:id/lead-register',async(req,res)=>res.json(await registerLeadSubscriptions(await getConnector(req.params.id),req)));
+router.get('/:id/lead-webhook-check',async(req,res)=>{
+ const c=await getConnector(req.params.id);
+ if(c.provider!=='meta'||!usableConnection(c))fail(422,'Select an active Meta connection');
+ const origins=[];
+ for(const raw of ['https://'+req.get('host'),process.env.META_OAUTH_REDIRECT_URI]){
+  try{const url=new URL(raw);if(url.protocol==='https:'&&!url.username&&!url.password)origins.push(url.origin);}catch{}
+ }
+ const adapter=adapterFor('meta'),pages=c.pages.filter(p=>p.enabled&&p.pageAccessToken);
+ const [app,checked]=await Promise.all([adapter.checkLeadWebhookApp(origins),Promise.all(pages.slice(0,6).map(async p=>({pageId:p.pageId,state:await adapter.checkLeadWebhookPage(p)})))]);
+ res.json({app,pages:checked,remaining:Math.max(0,pages.length-checked.length),expectedCallback:origins[0]?origins[0]+'/backend/webhooks/meta':null});
+});
 router.post('/:id/lead-sync',async(req,res)=>{
  const c=await getConnector(req.params.id);const {pageId,formId,days,today,recoveryOnly}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0),today:z.boolean().default(false),recoveryOnly:z.boolean().default(false)}).strict().parse(req.body);
  if(today&&(days||recoveryOnly))fail(422,'Today recovery cannot be combined with historical backfill');
@@ -97,9 +110,10 @@ router.post('/:id/lead-retry',async(req,res)=>{
 export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
 router.get('/',async(req,res)=>{
  const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
- const queue=await WebhookEvent.aggregate([{$match:{connectorId:{$in:rows.map(c=>c._id)},externalId:/^oik:/,status:{$in:['received','failed']}}},{$group:{_id:'$connectorId',pending:{$sum:{$cond:[{$and:[{$ne:['$deadLetter',true]},{$lt:[{$ifNull:['$attempts',0]},6]}]},1,0]}},failed:{$sum:{$cond:[{$eq:['$status','failed']},1,0]}},deadLetter:{$sum:{$cond:[{$or:[{$eq:['$deadLetter',true]},{$gte:[{$ifNull:['$attempts',0]},6]}]},1,0]}}}}]);
- const queueByConnector=new Map(queue.map(q=>[String(q._id),{pending:q.pending,failed:q.failed,deadLetter:q.deadLetter}]));
- res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>({...publicConnector(c),leadQueue:queueByConnector.get(String(c._id))||{pending:0,failed:0,deadLetter:0}})),providers:PROVIDERS.map(provider=>({
+ const now=new Date(),retryable={$and:[{$ne:['$awaitingFormDiscovery',true]},{$ne:['$deadLetter',true]},{$lt:[{$ifNull:['$attempts',0]},6]}]},due={$and:[retryable,{$or:[{$eq:[{$ifNull:['$nextRetryAt',null]},null]},{$lte:['$nextRetryAt',now]}]}]};
+ const queue=await WebhookEvent.aggregate([{$match:{connectorId:{$in:rows.map(c=>c._id)},externalId:/^oik:/,status:{$in:['received','failed']}}},{$group:{_id:'$connectorId',pending:{$sum:{$cond:[retryable,1,0]}},due:{$sum:{$cond:[due,1,0]}},held:{$sum:{$cond:[{$eq:['$awaitingFormDiscovery',true]},1,0]}},failed:{$sum:{$cond:[{$eq:['$status','failed']},1,0]}},deadLetter:{$sum:{$cond:[{$or:[{$eq:['$deadLetter',true]},{$gte:[{$ifNull:['$attempts',0]},6]}]},1,0]}},nextRetryAt:{$min:{$cond:[{$and:[retryable,{$gt:['$nextRetryAt',now]}]},'$nextRetryAt',null]}}}}]);
+ const queueByConnector=new Map(queue.map(q=>[String(q._id),{pending:q.pending,due:q.due,held:q.held,failed:q.failed,deadLetter:q.deadLetter,nextRetryAt:q.nextRetryAt}]));
+ res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>({...publicConnector(c),leadQueue:queueByConnector.get(String(c._id))||{pending:0,due:0,held:0,failed:0,deadLetter:0,nextRetryAt:null}})),providers:PROVIDERS.map(provider=>({
   provider,configured:configReady(provider),callbackValid:validCallback(callbackUri(provider),provider,req.get('host')),redirectUri:validCallback(callbackUri(provider),provider,req.get('host'))?callbackUri(provider):null,redirectEnv:REDIRECT_ENV[provider]
  })),environment:{tiktokContentToken:!!process.env.TIKTOK_CONTENT_ACCESS_TOKEN,whatsappToken:!!process.env.WHATSAPP_ACCESS_TOKEN,whatsappPhone:process.env.WHATSAPP_PHONE_NUMBER_ID||null,whatsappBusinessAccountId:process.env.WHATSAPP_BUSINESS_ACCOUNT_ID||null,linkedinAuthor:process.env.LINKEDIN_AUTHOR_URN||null}});
 });
@@ -165,7 +179,7 @@ export async function controlledOAuthCallback(req,res){
    old.accessToken=token;old.refreshToken=exchange.refreshToken?encrypt(exchange.refreshToken):null;old.tokenExpiresAt=exchange.expiresAt||null;
    old.scopes=exchange.scopes||[];old.status='connected';
    old.config={...(old.config||{}),...(exchange.config||{})};old.markModified('config');
-   if(pages)old.pages=mergeDiscoveredPages((old.pages||[]).map(p=>p.toObject()),pages,encrypt);
+   if(pages)old.pages=mergeDiscoveredPages((old.pages||[]).map(p=>p.toObject()),pages,encrypt,{meta:old.provider==='meta'});
    if(old.isNew)old.webhookStatus='pending';
    await old.save({session});connectedId=old.id;
    await audit(req,'social_oauth_connected','social_connections',old.id,{after:{provider,accountId:old.accountId,assets:old.pages.length}},session);
@@ -179,17 +193,18 @@ export async function controlledOAuthCallback(req,res){
 }
 router.get('/:provider/oauth/callback',controlledOAuthCallback);
 router.patch('/:id/settings',async(req,res)=>{
- const p=z.object({authorUrn:z.string().regex(/^urn:li:(person|organization):[A-Za-z0-9_-]+$/).or(z.literal('')).optional(),phoneNumberId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),whatsappBusinessAccountId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),pageId:z.string().optional(),enabled:z.boolean().optional()}).strict().parse(req.body);
+ const p=z.object({authorUrn:z.string().regex(/^urn:li:(person|organization):[A-Za-z0-9_-]+$/).or(z.literal('')).optional(),phoneNumberId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),whatsappBusinessAccountId:z.string().regex(/^\d{1,64}$/).or(z.literal('')).optional(),pageId:z.string().optional(),enabled:z.boolean().optional(),autoImportNewLeadForms:z.boolean().optional()}).strict().parse(req.body);
  const row=await getConnector(req.params.id);
  const updated=await atomic(async session=>{
   await lockProvider(row.provider,session);
   const c=await Connector.findById(row.id).session(session);if(!c)fail(404,'Connector not found');
   if(p.authorUrn!==undefined){if(c.provider!=='linkedin')fail(422,'LinkedIn settings only');c.config={...(c.config||{}),marketing:{...(c.config?.marketing||{}),authorUrn:p.authorUrn}};}
   if(p.phoneNumberId!==undefined){if(c.provider!=='meta')fail(422,'Meta settings only');c.config={...(c.config||{}),phoneNumberId:p.phoneNumberId};}
-  if(p.pageId!==undefined||p.enabled!==undefined){if(c.provider!=='meta'||p.pageId===undefined||p.enabled===undefined)fail(422,'Select a discovered Meta Page');const page=c.pages.find(x=>x.pageId===p.pageId);if(!page)fail(404,'Page was not discovered');page.enabled=p.enabled;}
+  if(p.pageId!==undefined||p.enabled!==undefined||p.autoImportNewLeadForms!==undefined){if(c.provider!=='meta'||p.pageId===undefined||(p.enabled===undefined&&p.autoImportNewLeadForms===undefined))fail(422,'Select a discovered Meta Page');const page=c.pages.find(x=>x.pageId===p.pageId);if(!page)fail(404,'Page was not discovered');if(p.enabled!==undefined)page.enabled=p.enabled;if(p.autoImportNewLeadForms!==undefined)page.autoImportNewLeadForms=p.autoImportNewLeadForms;}
   if(p.whatsappBusinessAccountId!==undefined){if(c.provider!=='meta')fail(422,'Meta settings only');c.config={...(c.config||{}),whatsappBusinessAccountId:p.whatsappBusinessAccountId};}
   c.markModified('config');await c.save({session});await audit(req,'social_connector_settings','social_connections',c.id,{after:{provider:c.provider,...p}},session);return c;
  });
+ if(p.enabled===true)await releaseDiscoveredLeadReceipts(updated);
  res.json({connector:publicConnector(updated)});
 });
 router.post('/:id/disconnect',async(req,res)=>{

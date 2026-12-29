@@ -4,7 +4,7 @@ export function watDayStart(now=new Date()){
  return new Date(Math.floor(ms/86400000)*86400000-3600000);
 }
 export function leadSyncSince(form,{days=0,today=false,now=new Date()}={}){
- return today?watDayStart(now):days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
+ return today?watDayStart(now):days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):form.autoDiscoveredAt&&form.initialSyncFrom?new Date(form.initialSyncFrom):new Date(+now-86400000);
 }
 // A soft start deadline: await every started task, never detach work from a
 // serverless invocation. Unstarted events have already been durably stored.

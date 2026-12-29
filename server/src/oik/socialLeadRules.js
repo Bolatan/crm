@@ -11,7 +11,8 @@ export function selectedLeadForm(connector,pageId,formId,now=new Date()){
 // Increment the version for a future intentional recovery migration, not each deployment.
 export const META_INTEREST_RECOVERY_VERSION=2;
 export const needsMetaInterestRecovery=(connector,form)=>connector.provider==='meta'&&(form.recoveryBackfillVersion||0)<META_INTEREST_RECOVERY_VERSION;
-export const scheduledLeadSyncDays=(connector,form)=>needsMetaInterestRecovery(connector,form)?90:0;
+// First pull newly discovered forms using their incremental startup window.
+export const scheduledLeadSyncDays=(connector,form)=>form.autoDiscoveredAt&&!form.lastSyncedAt?0:needsMetaInterestRecovery(connector,form)?90:0;
 export function recoveryBackfillCheckpoint(connector,form,days,result,now){
  if(days!==90||!needsMetaInterestRecovery(connector,form)||result.failed!==0||result.incomplete)return {};
  return {recoveryBackfillVersion:META_INTEREST_RECOVERY_VERSION,recoveryBackfillAt:now,recoveryInterestsRestored:(form.recoveryInterestsRestored||0)+(result.interestUpdated||0)};
@@ -46,7 +47,7 @@ export function recoveryStatus(connector,page,form,now=new Date()){
   recoveryNextRetryAt:eligible&&pending?next:null};
 }
 export function dueLeadForms(connectors,now){
- return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
+ return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>Number(Boolean(b.f.autoDiscoveredAt&&!b.f.lastSyncedAt))-Number(Boolean(a.f.autoDiscoveredAt&&!a.f.lastSyncedAt))||(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
 }
 const txt=(v,max=500)=>typeof v==='string'?v.trim().slice(0,max):v==null?null:String(v).slice(0,max);
 function safeFields(value){
