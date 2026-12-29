@@ -18,7 +18,7 @@ export async function getLeadAutomation(session=null){
 }
 async function staff(session=null){
  const config=await OikConfig.findOne({key:'permissions'}).session(session).lean();
- const users=await User.find({active:true,mustSetPassword:{$ne:true},$or:[{role:{$in:[...SALES_ROLES,'manager','rep']}},{assignedRoles:{$in:SALES_ROLES}}]}).select('name role assignedRoles team active mustSetPassword passwordResetRequired').sort({name:1,_id:1}).session(session).lean();
+ const users=await User.find({active:true,deletedAt:null,mustSetPassword:{$ne:true},$or:[{role:{$in:[...SALES_ROLES,'manager','rep']}},{assignedRoles:{$in:SALES_ROLES}}]}).select('name role assignedRoles team active mustSetPassword passwordResetRequired').sort({name:1,_id:1}).session(session).lean();
  return users.filter(u=>eligibleSalesStaff(u,config?.value));
 }
 export const leadAutomationRouter=Router();
@@ -80,21 +80,18 @@ export async function queueLeadAssignment(lead,user,overrides,session){
  await queueMail(job,session);
  return job.key;
 }
-export async function runLeadAutomation(now=new Date()){
- const results={assigned:0,followups:0};const started=Date.now();const assignmentKeys=[];
- const config=await getLeadAutomation();
- if(config.autoAssign&&config.staffIds.length){
-  const candidates=await Lead.find({owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}}).sort({created_at:1,_id:1}).select('_id').limit(20).lean();
-  for(const lead of candidates){if(Date.now()-started>10000)break;
+// Shared by real-time capture and scheduled recovery. The configuration lock
+// serializes rotation; the conditional lead update prevents reassignment.
+export async function assignInboundLead(leadId,now=new Date()){
    let assigned=false,assignmentKey=null;
    await runInTransaction(async session=>{
     assigned=false;assignmentKey=null;
     // The shared settings row serializes rotation across parallel scheduled invocations.
-    const row=await OikConfig.findOneAndUpdate({key,'value.autoAssign':true},{$inc:{'value.revision':1}},{new:true,session});
+    const row=await OikConfig.findOneAndUpdate({key,'value.autoAssign':true,'value.staffIds.0':{$exists:true}},{$inc:{'value.revision':1}},{new:true,session});
     if(!row)return;
     const users=await staff(session);const chosen=nextStaff(row.value.staffIds,row.value.last,new Set(users.map(u=>String(u._id))));
     if(!chosen)return;
-    const doc=await Lead.findOneAndUpdate({_id:lead._id,owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}},{$set:{owner:chosen,assigned_at:now,assignment_notice_revision:randomUUID(),assignment_method:'oik_round_robin',assignment_queue:'assigned'}},{new:true,session});
+    const doc=await Lead.findOneAndUpdate({_id:leadId,owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}},{$set:{owner:chosen,assigned_at:now,assignment_notice_revision:randomUUID(),assignment_method:'oik_round_robin',assignment_queue:'assigned'}},{new:true,session});
     if(!doc)return;
     await OikConfig.updateOne({key},{$set:{'value.last':chosen}},{session});
     await audit(system,'lead_auto_assigned','lead',doc.id,{after:{owner:chosen,method:'round_robin'}},session);
@@ -103,6 +100,32 @@ export async function runLeadAutomation(now=new Date()){
     assignmentKey=await queueLeadAssignment(doc,users.find(u=>String(u._id)===chosen),permissions?.value,session);
     assigned=true;
    });
+
+ return {assigned,assignmentKey};
+}
+// Capture has already committed. Assignment or SMTP outages must never roll
+// back an enquiry; the existing daily automation/mail jobs recover it.
+export async function assignCapturedLeads(ids,{now=new Date(),budgetMs=8000}={}){
+ const keys=[];let assigned=0;const started=Date.now();
+ try{
+  const config=await getLeadAutomation();
+  if(!config.autoAssign||!config.staffIds.length)return {assigned,queued:0,sent:0};
+  for(const id of new Set(ids.map(String))){
+   if(Date.now()-started>=budgetMs)break;
+   try{const result=await assignInboundLead(id,now);if(result.assigned)assigned++;if(result.assignmentKey)keys.push(result.assignmentKey);}catch{/* scheduled automation retries unassigned records */}
+  }
+  const remaining=budgetMs-(Date.now()-started);
+  const delivery=remaining>0?await deliverLeadAssignmentEmails(keys,remaining):{queued:keys.length,sent:0};
+  return {assigned,...delivery};
+ }catch{return {assigned,queued:keys.length,sent:0};}
+}
+export async function runLeadAutomation(now=new Date()){
+ const results={assigned:0,followups:0};const started=Date.now();const assignmentKeys=[];
+ const config=await getLeadAutomation();
+ if(config.autoAssign&&config.staffIds.length){
+  const candidates=await Lead.find({owner:null,deletedAt:null,status:'new',source:{$in:INBOUND_SOURCES}}).sort({created_at:1,_id:1}).select('_id').limit(20).lean();
+  for(const lead of candidates){if(Date.now()-started>10000)break;
+   const {assigned,assignmentKey}=await assignInboundLead(lead._id,now);
    if(assigned){results.assigned++;if(assignmentKey)assignmentKeys.push(assignmentKey);}
   }
  }

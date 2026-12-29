@@ -23,11 +23,11 @@ export function recoveryFailureReason(error){
  if(/pagination limit/i.test(message))return 'Meta pagination limit reached; historical retrieval incomplete';
  if(/No access token/i.test(message))return 'Missing Meta access token';
  if(/LEAD_FORM_NOT_ENABLED|not enabled|disconnected/i.test(message))return 'Form disabled or connection changed';
- if(/Graph poll 429/.test(message)||[4,17,32,613].includes(error?.providerCode))return 'Meta API rate limit reached';
- if(error?.providerCode===190||/Graph poll 401/.test(message))return 'Meta access token rejected or expired';
- if([10,200,294].includes(error?.providerCode)||/Graph poll 403/.test(message))return 'Meta lead access permission denied';
- if(/Graph poll 5\d\d/.test(message))return 'Meta API service error';
- const http=message.match(/^Graph poll (\d{3}):/);
+ if(/Graph (?:poll|API) 429/.test(message)||[4,17,32,613].includes(error?.providerCode))return 'Meta API rate limit reached';
+ if(error?.providerCode===190||/Graph (?:poll|API) 401/.test(message))return 'Meta access token rejected or expired';
+ if([10,200,294].includes(error?.providerCode)||/Graph (?:poll|API) 403/.test(message))return 'Meta lead access permission denied';
+ if(/Graph (?:poll|API) 5\d\d/.test(message))return 'Meta API service error';
+ const http=message.match(/^Graph (?:poll|API) (\d{3}):/);
  if(http)return 'Meta API rejected the request (HTTP '+http[1]+')'+(Number.isInteger(error?.providerCode)?'; provider code '+error.providerCode:'');
  if(/Meta lead response incomplete/.test(message))return 'Meta returned an incomplete lead response';
  if(error?.name==='TypeError'&&/fetch failed/i.test(message))return 'Provider network request failed';

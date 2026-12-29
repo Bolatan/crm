@@ -161,8 +161,8 @@ export async function deliverAccountMail(key){
 
 // Only drain the committed assignment notices, not unrelated queued mail.
 // A bounded attempt keeps large bulk assignments responsive; the normal queue retries the rest.
-export async function deliverLeadAssignmentEmails(keys){
+export async function deliverLeadAssignmentEmails(keys,budgetMs=25000){
  const unique=[...new Set(keys.filter(Boolean))];if(!unique.length)return {queued:0,sent:0};
- try{const result=await drainMail(new Date(),Math.min(unique.length,20),unique);return {queued:unique.length,sent:result.sent,skipped:result.skipped,failed:result.failed};}
+ try{const result=await drainMail(new Date(),Math.min(unique.length,20),unique,null,budgetMs);return {queued:unique.length,sent:result.sent,skipped:result.skipped,failed:result.failed};}
  catch{return {queued:unique.length,sent:0};}
 }

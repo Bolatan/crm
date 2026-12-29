@@ -10,6 +10,7 @@ import {audit} from './models.js';
 import {runInTransaction} from '../services/tx.js';
 import {websiteLeadFields} from './websiteLeadFields.js';
 import {secretList} from './webhookSecrets.js';
+import {assignCapturedLeads} from './leadAutomation.js';
 
 const matches = (given, expected) => {
   if (!given || !expected) return false;
@@ -49,7 +50,7 @@ export async function websiteLeadIntake(req,res) {
     status:'new',raw_payload:mapped.answers};
   let lead;
   // An enquiry is not marketing consent or authority to act on the lead.
-  // Keep controlled-mode automation disabled until the usual workflow permits it.
+  // Suppress legacy automation; use only explicitly configured OiK round-robin.
   const controlled=enabled();
   const create=async(session)=>{
     lead=new Lead(document);
@@ -64,5 +65,6 @@ export async function websiteLeadIntake(req,res) {
     if(!old) throw err;
     return res.json({ok:true,idempotent:true,leadId:String(old._id)});
   }
+  if(controlled)await assignCapturedLeads([lead.id]);
   return res.status(201).json({ok:true,leadId:lead.id});
 }
