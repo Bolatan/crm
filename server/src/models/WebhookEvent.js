@@ -38,6 +38,7 @@ const webhookEventSchema = new Schema(
 webhookEventSchema.index({ provider: 1, externalId: 1 }, { unique: true });
 webhookEventSchema.index({ status: 1, updatedAt: 1 });
 webhookEventSchema.index({ status: 1, deadLetter: 1, nextRetryAt: 1 });
+webhookEventSchema.index({connectorId:1,status:1,deadLetter:1,nextRetryAt:1});
 
 webhookEventSchema.set('toJSON', {
   transform: (_d, r) => {

@@ -1,3 +1,4 @@
+import {metaWebhookEvents} from '../oik/realtimeLeadRules.js';
 import { BaseConnector, BACKFILL_MAX_DAYS } from './base.js';
 import { applyFieldMapping, safeKey } from '../services/mapping.js';
 import { decryptSecret, verifyHmacSignature } from '../services/crypto.js';
@@ -171,17 +172,7 @@ export class MetaConnector extends BaseConnector {
     return verifyHmacSignature(req.rawBody, req.get('x-hub-signature-256'), secret);
   }
 
-  parseWebhookEvents(body) {
-    return (body?.entry ?? [])
-      .flatMap((entry) => entry.changes ?? [])
-      .filter((change) => change.field === 'leadgen' && change.value?.leadgen_id)
-      .map((change) => ({
-        externalId: String(change.value.leadgen_id),
-        formId: change.value.form_id ? String(change.value.form_id) : null,
-        pageId: change.value.page_id ? String(change.value.page_id) : null,
-        payload: change.value,
-      }));
-  }
+  parseWebhookEvents(body) { return metaWebhookEvents(body); }
 
   async fetchLead({ externalId, connector, payload }) {
     let token = null;
@@ -202,7 +193,7 @@ export class MetaConnector extends BaseConnector {
     }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      throw new Error(`Graph API ${res.status}: ${body?.error?.message ?? 'request failed'}`);
+      const error=new Error(`Graph API ${res.status}: request failed`);error.providerCode=Number(body?.error?.code);throw error;
     }
     return res.json();
   }
@@ -285,7 +276,7 @@ export class MetaConnector extends BaseConnector {
       access_token: token,
     };
     if (sinceEpoch) {
-      params.filtering = JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: sinceEpoch }]);
+      params.filtering = JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: sinceEpoch - 1 }]);
     }
 
     const collected = [];

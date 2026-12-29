@@ -2,13 +2,14 @@ import {Router} from 'express';
 import {randomBytes} from 'node:crypto';
 import {z} from 'zod';
 import Connector from '../models/Connector.js';
+import WebhookEvent from '../models/WebhookEvent.js';
 import {getConnectorAdapter} from '../connectors/registry.js';
 import {encryptSecret,decryptSecret} from '../services/crypto.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,audit} from './models.js';
 import {hardRole,fail,idValid} from './access.js';
 import {LEAD_PROVIDERS,usableConnection,selectedLeadForm,providerId,needsMetaInterestRecovery,recoveryFailureReason} from './socialLeadRules.js';
-import {syncLeadForm} from './socialLeadIntake.js';
+import {syncLeadForm,retrySocialLeadQueue} from './socialLeadIntake.js';
 import {PROVIDERS,REDIRECT_ENV,CALLBACK_PAGE,stateKey,oauthStateFilter,validCallback,publicConnector,mergeDiscoveredPages,SOCIAL_PLATFORMS,channelSettings} from './socialConnectionRules.js';
 
 const router=Router();
@@ -82,16 +83,23 @@ router.patch('/:id/lead-form',async(req,res)=>{
 });
 router.post('/:id/lead-register',async(req,res)=>res.json(await registerLeadSubscriptions(await getConnector(req.params.id),req)));
 router.post('/:id/lead-sync',async(req,res)=>{
- const c=await getConnector(req.params.id);const {pageId,formId,days,recoveryOnly}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0),recoveryOnly:z.boolean().default(false)}).strict().parse(req.body);
+ const c=await getConnector(req.params.id);const {pageId,formId,days,today,recoveryOnly}=z.object({pageId:z.string(),formId:z.string(),days:z.number().int().min(0).max(90).default(0),today:z.boolean().default(false),recoveryOnly:z.boolean().default(false)}).strict().parse(req.body);
+ if(today&&(days||recoveryOnly))fail(422,'Today recovery cannot be combined with historical backfill');
  const binding=selectedLeadForm(c,pageId,formId);if(!binding)fail(422,'Select an enabled discovered form on an active connection');
  if(recoveryOnly&&(days!==90||!needsMetaInterestRecovery(c,binding.form)))return res.json({skipped:true});
- let result;try{result=await syncLeadForm(c,pageId,formId,{days});}catch(error){fail(502,c.provider==='meta'?recoveryFailureReason(error):'Provider lead retrieval failed; verify account permissions');}
- await audit(req,'social_lead_sync','social_connections',c.id,{after:{pageId,formId,days,...result}});res.json(result);
+ let result;try{result=await syncLeadForm(c,pageId,formId,{days,today});}catch(error){fail(502,c.provider==='meta'?recoveryFailureReason(error):'Provider lead retrieval failed; verify account permissions');}
+ await audit(req,'social_lead_sync','social_connections',c.id,{after:{pageId,formId,days,today,...result}});res.json(result);
+});
+router.post('/:id/lead-retry',async(req,res)=>{
+ const c=await getConnector(req.params.id);if(!usableConnection(c))fail(422,'Reconnect the lead advertising account first');
+ const result=await retrySocialLeadQueue(c);await audit(req,'social_lead_queue_retry','social_connections',c.id,{after:result});res.json(result);
 });
 export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
 router.get('/',async(req,res)=>{
  const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
- res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>publicConnector(c)),providers:PROVIDERS.map(provider=>({
+ const queue=await WebhookEvent.aggregate([{$match:{connectorId:{$in:rows.map(c=>c._id)},externalId:/^oik:/,status:{$in:['received','failed']}}},{$group:{_id:'$connectorId',pending:{$sum:{$cond:[{$and:[{$ne:['$deadLetter',true]},{$lt:[{$ifNull:['$attempts',0]},6]}]},1,0]}},failed:{$sum:{$cond:[{$eq:['$status','failed']},1,0]}},deadLetter:{$sum:{$cond:[{$or:[{$eq:['$deadLetter',true]},{$gte:[{$ifNull:['$attempts',0]},6]}]},1,0]}}}}]);
+ const queueByConnector=new Map(queue.map(q=>[String(q._id),{pending:q.pending,failed:q.failed,deadLetter:q.deadLetter}]));
+ res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>({...publicConnector(c),leadQueue:queueByConnector.get(String(c._id))||{pending:0,failed:0,deadLetter:0}})),providers:PROVIDERS.map(provider=>({
   provider,configured:configReady(provider),callbackValid:validCallback(callbackUri(provider),provider,req.get('host')),redirectUri:validCallback(callbackUri(provider),provider,req.get('host'))?callbackUri(provider):null,redirectEnv:REDIRECT_ENV[provider]
  })),environment:{tiktokContentToken:!!process.env.TIKTOK_CONTENT_ACCESS_TOKEN,whatsappToken:!!process.env.WHATSAPP_ACCESS_TOKEN,whatsappPhone:process.env.WHATSAPP_PHONE_NUMBER_ID||null,whatsappBusinessAccountId:process.env.WHATSAPP_BUSINESS_ACCOUNT_ID||null,linkedinAuthor:process.env.LINKEDIN_AUTHOR_URN||null}});
 });

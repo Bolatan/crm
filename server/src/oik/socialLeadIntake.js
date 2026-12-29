@@ -14,6 +14,8 @@ import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
 import {metaCaptureRepairs} from './leadCaptureRules.js';
+import {assignCapturedLeads} from './leadAutomation.js';
+import {leadSyncSince,processLeadBatch} from './realtimeLeadRules.js';
 import {META_INTEREST_RECOVERY_VERSION,LEAD_PROVIDERS,selectedLeadForm,controlledLeadFields,leadEventIdentity,metaInterestRepair,needsMetaInterestRecovery,scheduledLeadSyncDays,recoveryBackfillCheckpoint,dueLeadForms,recoveryFailureReason} from './socialLeadRules.js';
 const system={user:{role:'system'},ip:null};
 const prefix='oik:';
@@ -41,9 +43,9 @@ function mapVerifiedLead(connector,identity,page,form,raw,mapping){
  const mapped=getConnectorAdapter(connector.provider).mapLead(raw,{hook,mapping});
  return controlledLeadFields(mapped,connector.provider,identity.id,page,form);
 }
-async function processEvent(event,rawOverride=null){
+async function processEvent(event,rawOverride=null,createdIds=[]){
  if(event.status==='processed')return 'duplicate';
- let outcome='duplicate';
+ let outcome='duplicate',createdId=null;
  try{
   const identity={id:event.payload.id,pageId:event.payload.pageId,formId:event.payload.formId};
   const connector=await Connector.findById(event.connectorId);
@@ -57,7 +59,7 @@ async function processEvent(event,rawOverride=null){
   const em=normaliseEmail(data.email),ph=normalisePhone(data.phone);
   const duplicate=await findDuplicate({email:em,phone:ph});
   await runInTransaction(async session=>{
-   outcome='duplicate';
+   outcome='duplicate';createdId=null;
    // Serialize receipt and lead creation for the same provider identity.
    const locked=await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'}},{$inc:{attempts:1}},{new:true,session});
    if(!locked)return;
@@ -69,16 +71,17 @@ async function processEvent(event,rawOverride=null){
     lead=new Lead({...data,email:em,phone:ph||data.phone,normalised_email:em,normalised_phone:ph,validation_flags:[...(data.email&&!em?['invalid_email']:[]),...(data.phone&&!ph?['invalid_phone']:[])],is_duplicate:Boolean(duplicate),duplicate_of:duplicate?._id||null,duplicate_resolution:duplicate?'pending':null});
     lead.$locals.skipAutomation=true;await lead.save({session});
     await audit(system,'social_lead_received','lead',lead.id,{after:{provider:connector.provider,pageId:identity.pageId,formId:identity.formId}},session);
-    outcome='created';
+    outcome='created';createdId=lead.id;
    }else if(connector.provider==='meta'){
     const repairs=metaCaptureRepairs(identity,data,old._id);
     if(repairs.length)await Lead.bulkWrite(repairs,{ordered:false,session});
    }
    await WebhookEvent.updateOne({_id:event._id},{$set:{status:'processed',leadId:lead._id,processedAt:new Date(),deadLetter:false,nextRetryAt:null},$unset:{error:1}},{session});
   });
+  if(createdId)createdIds.push(createdId);
   return outcome;
  }catch(error){
-  const code=['LEAD_IDENTITY_MISMATCH','LEAD_FORM_NOT_ENABLED'].includes(error.message)?error.message:'SOCIAL_LEAD_SYNC_FAILED';
+  const code=['LEAD_IDENTITY_MISMATCH','LEAD_FORM_NOT_ENABLED'].includes(error.message)?error.message:recoveryFailureReason(error);
   const latest=await WebhookEvent.findOneAndUpdate({_id:event._id,status:{$ne:'processed'}},{$inc:{attempts:1},$set:{status:'failed',error:code,lastAttemptAt:new Date(),nextRetryAt:new Date(Date.now()+5*60*1000)}},{new:true});
   if(latest?.attempts>=6)await WebhookEvent.updateOne({_id:event._id,status:'failed'},{$set:{deadLetter:true,nextRetryAt:null}});
   return latest?'failed':'duplicate';
@@ -96,33 +99,59 @@ export function controlledSocialWebhook(provider){
   const verified=provider==='meta'?Boolean(process.env.META_APP_SECRET&&verifyHmacSignature(req.rawBody,req.get('x-hub-signature-256'),process.env.META_APP_SECRET,{prefix:'sha256='})):adapter.verifyWebhook(req);
   if(!verified)return res.sendStatus(401);
   const items=adapter.parseWebhookEvents(req.body);if(!items.length)return res.sendStatus(200);
-  await connectDB();const events=[];
+  await connectDB();const events=new Map(),bindings=new Map(),received=new Set(),unmatched=new Set();
+  // Persist each authorized identity before doing any provider I/O. Cache the
+  // connector candidates per page, not across requests or tenants.
   for(const item of items){
    const identity=leadEventIdentity(provider,item);if(!identity)continue;
-   const connectors=await Connector.find({provider,...active,pages:{$elemMatch:{pageId:identity.pageId,enabled:true,forms:{$elemMatch:{formId:identity.formId,enabled:true}}}}}).sort({updatedAt:-1}).limit(20);
-   const c=connectors.find(c=>selectedLeadForm(c,identity.pageId,identity.formId));if(!c)continue;
-   events.push(await persistEvent(c,identity));
+   if(!bindings.has(identity.pageId)){
+    const candidates=await Connector.find({provider,...active,pages:{$elemMatch:{pageId:identity.pageId,enabled:true}}}).sort({updatedAt:-1}).limit(20);
+    bindings.set(identity.pageId,candidates);
+   }
+   const candidates=bindings.get(identity.pageId);
+   const c=candidates.find(c=>selectedLeadForm(c,identity.pageId,identity.formId));
+   if(!c){
+    // Monitor signed deliveries for known pages without importing disabled or
+    // undiscovered forms. Never store their answers or auto-enable the form.
+    const known=candidates.find(c=>c.pages.some(p=>p.pageId===identity.pageId&&p.enabled));
+    if(known){received.add(String(known._id));unmatched.add(String(known._id));}
+    continue;
+   }
+   const event=await persistEvent(c,identity);
+   events.set(String(event._id),event);received.add(String(c._id));
   }
-  // Persist the entire signed batch first; the scheduled worker handles the remainder.
-  if(events.length)await processEvent(events[0]);
-  res.status(200).json({ok:true,queued:events.length});
+  const at=new Date();
+  // Diagnostic writes must not prevent a durable lead receipt being processed.
+  await Promise.allSettled([...received].map(id=>Connector.updateOne({_id:id},{$max:{lastWebhookAt:at,...(unmatched.has(id)?{lastUnmatchedWebhookAt:at}:{})}})));
+  const createdIds=[],deadline=Date.now()+10000;
+  const result=await processLeadBatch([...events.values()],e=>processEvent(e,null,createdIds),{deadline});
+  // New webhook traffic also helps drain older durable receipts. Work is
+  // restricted to the same matched connectors and only due, non-dead events.
+  if(events.size&&Date.now()<deadline){
+   const connectorIds=[...new Set([...events.values()].map(e=>String(e.connectorId)))];
+   const backlog=await WebhookEvent.find({...eventFilter,provider,connectorId:{$in:connectorIds},_id:{$nin:[...events.values()].map(e=>e._id)},status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:at}}]}).sort({createdAt:1}).limit(6);
+   await processLeadBatch(backlog,e=>processEvent(e,null,createdIds),{deadline});
+  }
+  if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
+  // Acknowledgement means durably accepted, not necessarily fully processed.
+  res.status(200).json({ok:true,received:events.size,...result});
  });
  return router;
 }
 const stats=()=>({created:0,duplicate:0,failed:0,fetched:0});
-export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date()}={}){
+export async function syncLeadForm(connector,pageId,formId,{days=0,today=false,now=new Date()}={}){
  const binding=selectedLeadForm(connector,pageId,formId);if(!binding)throw Error('Lead form is not enabled or account is disconnected');
  const {page,form}=binding;
- const since=days?new Date(+now-days*86400000):form.lastSyncedAt?new Date(+new Date(form.lastSyncedAt)-5*60000):new Date(+now-86400000);
+ const since=leadSyncSince(form,{days,today,now});
  const recovery=days===90&&needsMetaInterestRecovery(connector,form);
- const result={...stats(),queued:0,interestUpdated:0,recoveryCompleted:false};
+ const result={...stats(),queued:0,interestUpdated:0,recoveryCompleted:false};const createdIds=[];
  const formPath='pages.$[p].forms.$[f].';
  const attemptFilter={_id:connector._id,...active,accessToken:connector.accessToken};
  const formFilters=[{'p.pageId':pageId,'p.enabled':true},{'f.formId':formId,'f.enabled':true}];
  const attemptUpdate=await Connector.updateOne({...attemptFilter,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true,...(recovery?{$or:[{recoveryAttemptState:{$ne:'running'}},{recoveryBackfillAttemptAt:{$lte:new Date(+now-120000)}}],$and:[{$or:[{recoveryBackfillVersion:{$lt:META_INTEREST_RECOVERY_VERSION}},{recoveryBackfillVersion:{$exists:false}}]}]}:{})}}}}},{$set:{[formPath+'lastAttemptAt']:now,...(recovery?{[formPath+'recoveryBackfillAttemptAt']:now,[formPath+'recoveryAttemptState']:'running',[formPath+'recoveryLastError']:null}:{})},...(recovery?{$inc:{[formPath+'recoveryAttemptCount']:1}}:{})},{arrayFilters:formFilters});
  if(!attemptUpdate.matchedCount)return {...result,failed:1,incomplete:true};
  const recordOutcome=async(state,error=null)=>{
-  if(recovery)await Connector.updateOne(attemptFilter,{$set:{[formPath+'recoveryAttemptState']:state,[formPath+'recoveryLastError']:error}},{arrayFilters:[formFilters[0],{...formFilters[1],'f.recoveryBackfillAttemptAt':now}]});
+  await Connector.updateOne(attemptFilter,{$set:{[formPath+'lastSyncError']:error,...(recovery?{[formPath+'recoveryAttemptState']:state,[formPath+'recoveryLastError']:error}:{})}},{arrayFilters:[formFilters[0],{...formFilters[1],'f.lastAttemptAt':now}]});
  };
  try{
  const items=await getConnectorAdapter(connector.provider).pollLeads({connector,page,form,since,strictComplete:true});
@@ -168,28 +197,37 @@ export async function syncLeadForm(connector,pageId,formId,{days=0,now=new Date(
    if(event.status==='processed'){result.duplicate++;continue;}
    if(String(event.connectorId)!==String(connector._id))event=await persistEvent(connector,identity);
    if(Date.now()>deadline){if(event.deadLetter||event.attempts>=6)result.failed++;else result.queued++;continue;}
-   result[await processEvent(event,raw)]++;
+   result[await processEvent(event,raw,createdIds)]++;
   }
  }
  // An advanced cursor means every result was durably stored, not necessarily processed yet.
  if(!result.failed){
   const checkpoint=recoveryBackfillCheckpoint(connector,form,days,result,now);
-  const updated=await Connector.updateOne({_id:connector._id,...active,accessToken:connector.accessToken,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true,...(recovery?{recoveryBackfillAttemptAt:now,recoveryAttemptState:'running'}:{})}}}}},{$set:{'pages.$[p].forms.$[f].lastSyncedAt':now,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now,...Object.fromEntries(Object.entries(checkpoint).map(([key,value])=>['pages.$[p].forms.$[f].'+key,value])),...(checkpoint.recoveryBackfillVersion?{[formPath+'recoveryAttemptState']:'complete',[formPath+'recoveryLastError']:null}:{})}},{arrayFilters:[formFilters[0],{...formFilters[1],...(recovery?{'f.recoveryBackfillAttemptAt':now}:{})}]});
+  const updated=await Connector.updateOne({_id:connector._id,...active,accessToken:connector.accessToken,pages:{$elemMatch:{pageId,enabled:true,forms:{$elemMatch:{formId,enabled:true,...(recovery?{recoveryBackfillAttemptAt:now,recoveryAttemptState:'running'}:{})}}}}},{$set:{...(!today?{'pages.$[p].forms.$[f].lastSyncedAt':now}:{}),[formPath+'lastSyncError']:null,...(days?{'pages.$[p].forms.$[f].lastBackfillAt':now}:{}),lastPollAt:now,...Object.fromEntries(Object.entries(checkpoint).map(([key,value])=>['pages.$[p].forms.$[f].'+key,value])),...(checkpoint.recoveryBackfillVersion?{[formPath+'recoveryAttemptState']:'complete',[formPath+'recoveryLastError']:null}:{})}},{arrayFilters:[formFilters[0],{...formFilters[1],...(recovery?{'f.recoveryBackfillAttemptAt':now}:{})}]});
   if(!updated.matchedCount)result.failed++;
   else result.recoveryCompleted=Boolean(checkpoint.recoveryBackfillVersion);
  }
  if(result.failed)await recordOutcome('failed',result.failed+' lead record(s) could not be safely stored or processed; retry required');
+ if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
  return result;
  }catch(error){
   await recordOutcome('failed',recoveryFailureReason(error));
   throw error;
  }
 }
+export async function retrySocialLeadQueue(connector,now=new Date()){
+ if(!LEAD_PROVIDERS.includes(connector.provider))throw Error('Unsupported lead provider');
+ const events=await WebhookEvent.find({...eventFilter,provider:connector.provider,connectorId:connector._id,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
+ const createdIds=[],result=await processLeadBatch(events,e=>processEvent(e,null,createdIds),{deadline:Date.now()+10000});
+ if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
+ return {...result,picked:events.length};
+}
 export async function runSocialLeadSync(now=new Date()){
  const total={...stats(),queued:0,forms:0,errors:0,retried:0,interestUpdated:0,recoveryCompleted:0,recoveryAttempted:0};
- const start=Date.now();
+ const start=Date.now(),createdIds=[];
  const events=await WebhookEvent.find({...eventFilter,status:{$in:['received','failed']},deadLetter:{$ne:true},attempts:{$lt:6},$or:[{nextRetryAt:null},{nextRetryAt:{$lte:now}}]}).sort({createdAt:1}).limit(20);
- for(const event of events){if(Date.now()-start>12000)break;total[await processEvent(event)]++;total.retried++;}
+ const recovered=await processLeadBatch(events,e=>processEvent(e,null,createdIds),{deadline:start+12000});
+ for(const k of ['created','duplicate','failed','queued'])total[k]+=recovered[k];total.retried=recovered.created+recovered.duplicate+recovered.failed;
  const connectors=await Connector.find({provider:{$in:LEAD_PROVIDERS},...active}).limit(100);
  const due=dueLeadForms(connectors,now);
  for(const {c,p,f} of due.slice(0,3)){
@@ -198,6 +236,7 @@ export async function runSocialLeadSync(now=new Date()){
   try{const result=await syncLeadForm(c,p.pageId,f.formId,{now,days});for(const k of ['created','duplicate','failed','fetched','queued','interestUpdated'])total[k]+=result[k];total.forms++;if(result.recoveryCompleted)total.recoveryCompleted++;if(result.incomplete||result.failed)total.errors++;}
   catch{total.errors++;}
  }
+ if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
  return total;
 }
 
