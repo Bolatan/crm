@@ -23,6 +23,7 @@ export async function recordWebhookEvent({
   eventType = 'lead',
   connectorId = null,
   formId = null,
+  awaitingFormDiscovery=false,
 }) {
   const filter = { provider, externalId: String(externalId) };
   try {
@@ -35,6 +36,7 @@ export async function recordWebhookEvent({
           connectorId,
           formId: formId ? String(formId) : null,
           status: 'received',
+          awaitingFormDiscovery,
         },
       },
       { upsert: true, new: true },

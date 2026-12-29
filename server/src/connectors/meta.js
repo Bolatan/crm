@@ -1,4 +1,5 @@
 import {metaWebhookEvents} from '../oik/realtimeLeadRules.js';
+import {confirmedSubscribe,appWebhookDiagnostic,pageWebhookDiagnostic} from '../oik/metaFormDiscoveryRules.js';
 import { BaseConnector, BACKFILL_MAX_DAYS } from './base.js';
 import { applyFieldMapping, safeKey } from '../services/mapping.js';
 import { decryptSecret, verifyHmacSignature } from '../services/crypto.js';
@@ -160,10 +161,40 @@ export class MetaConnector extends BaseConnector {
       { method: 'POST' },
     );
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || body.success === false) {
+    if (!res.ok || !confirmedSubscribe(body)) {
       return { subscribed: false, error: body?.error?.message || `Webhook subscribe failed (${res.status})` };
     }
     return { subscribed: true };
+  }
+
+  // Use the authorized Page's forms edge, not a user-supplied name or account.
+  // Pagination is bounded and partial results are surfaced, not treated as complete.
+  async discoverPageLeadForms({page,formId=null,deadline=Date.now()+6000}){
+    const token=decryptSecret(page.pageAccessToken);if(!token)throw Error('No access token');
+    const forms=[];let after=null;
+    for(let i=0;i<4&&Date.now()<deadline;i++){
+      const response=await graphFetch(`${encodeURIComponent(page.pageId)}/leadgen_forms`,{fields:'id,name,status,questions',limit:100,...(after?{after}:{})},{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(Math.max(1,Math.min(4000,deadline-Date.now())))});
+      if(!response.ok){const e=Error('Graph API '+response.status+': request failed');e.providerCode=Number((await response.json().catch(()=>({})))?.error?.code);throw e;}
+      const body=await response.json();if(!Array.isArray(body.data))throw Error('Meta lead response incomplete');
+      for(const raw of body.data){
+       if(!raw?.id)continue;
+       const id=String(raw.id);if(formId&&id!==formId)continue;
+       forms.push({formId:id,formName:String(raw.name||'Form '+id).slice(0,200),status:raw.status||'ACTIVE',placement:page.instagramAccountId?'both':'facebook',questions:(Array.isArray(raw.questions)?raw.questions:[]).filter(q=>q&&(q.key||q.type||q.label)).map(q=>({key:safeKey(q.key||q.type||q.label),label:q.label||q.key||q.type||'',type:q.type||'CUSTOM'}))});
+       if(formId)return {forms,complete:true};
+      }
+      if(!body.paging?.next)return {forms,complete:true};
+      if(!body.paging?.cursors?.after)break;after=body.paging.cursors.after;
+    }
+    return {forms,complete:false};
+  }
+
+  async checkLeadWebhookApp(origins){
+    const appId=process.env.META_APP_ID,secret=process.env.META_APP_SECRET;
+    if(!appId||!secret||!process.env.META_VERIFY_TOKEN)return {state:'environment_missing',callback:null};
+    try{const r=await graphFetch(encodeURIComponent(appId)+'/subscriptions',{},{headers:{Authorization:'Bearer '+appId+'|'+secret},signal:AbortSignal.timeout(6000)});return r.ok?appWebhookDiagnostic(await r.json(),origins):{state:'unavailable',callback:null};}catch{return {state:'unavailable',callback:null};}
+  }
+  async checkLeadWebhookPage(page){
+    try{const token=decryptSecret(page.pageAccessToken),appId=process.env.META_APP_ID;if(!token||!appId)return 'unavailable';const r=await graphFetch(encodeURIComponent(page.pageId)+'/subscribed_apps',{limit:100},{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(6000)});return r.ok?pageWebhookDiagnostic(await r.json(),appId):'unavailable';}catch{return 'unavailable';}
   }
 
   verifyWebhook(req) {
