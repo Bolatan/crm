@@ -9,6 +9,7 @@ import LeadFollowupPopups from './lead-followup-popups';
 import FollowupManagement,{FollowupHistory,FollowupReportEmailAction} from './followup-management-panel';
 import SalesPerformanceChart,{type AgentPerformance,type PerformanceMetrics} from './sales-performance-chart';
 import { apiFetch, signOut } from '@/lib/api';
+import { temporaryPasswordRequirements,generateTemporaryPassword } from '@/lib/temporary-password.mjs';
 import Image from 'next/image';
 import { ChevronDown, ChevronRight, ClipboardCheck, GripVertical, LayoutDashboard, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
 
@@ -275,12 +276,17 @@ function RoleEditor({user,options,disabled,onSave,meta}:{user:Staff,options:[str
 }
 function TemporaryPasswordForm({user,busy,onCancel,onSubmit}:{user:Staff,busy:boolean,onCancel:()=>void,onSubmit:(password:string)=>Promise<void>}){
  const [password,setPassword]=useState(''),[confirm,setConfirm]=useState(''),[visible,setVisible]=useState(false),[validation,setValidation]=useState('');
- const valid=password.length>=12&&new TextEncoder().encode(password).length<=72&&/[a-z]/.test(password)&&/[A-Z]/.test(password)&&/\d/.test(password)&&/[^a-zA-Z0-9]/.test(password);
- return <form className="mb-4 space-y-3 rounded-xl border border-amber-200 bg-white p-4" onSubmit={async e=>{e.preventDefault();setValidation('');if(!valid){setValidation('Enter a strong temporary password with at least 12 characters, uppercase, lowercase, number and symbol (maximum 72 bytes).');return;}if(password!==confirm){setValidation('Passwords do not match.');return;}if(!window.confirm('Reset the password for '+user.name+'? Existing sessions and reset links will be revoked immediately.'))return;await onSubmit(password);setPassword('');setConfirm('');setVisible(false);}}>
+ const requirements=temporaryPasswordRequirements(password,confirm),valid=requirements.every(rule=>rule.met);
+ const generate=()=>{
+  setValidation('');
+  try{const generated=generateTemporaryPassword();setPassword(generated);setConfirm(generated);setVisible(true);}catch{setValidation('Unable to generate a password securely. Enter one manually.');}
+ };
+ return <form noValidate className="mb-4 space-y-3 rounded-xl border border-amber-200 bg-white p-4" onSubmit={async e=>{e.preventDefault();setValidation('');if(!valid){setValidation('Complete the password requirements shown below before resetting.');return;}if(!window.confirm('Reset the password for '+user.name+'? Existing sessions and reset links will be revoked immediately.'))return;await onSubmit(password);setPassword('');setConfirm('');setVisible(false);}}>
   <h3 className="font-semibold">Reset password — {user.name}</h3><p className="text-sm text-slate-600">{user.email} · Verify the user’s identity first. Share the temporary password privately. It expires after 24 hours and must be replaced at sign-in with MFA. The existing password will stop working.</p>
-  <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Temporary password<input className={inputClass} type={visible?'text':'password'} autoComplete="new-password" required value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/></label><label className="text-sm">Confirm temporary password<input className={inputClass} type={visible?'text':'password'} autoComplete="new-password" required value={confirm} onChange={e=>setConfirm(e.target.value)} disabled={busy}/></label></div>
-  <p className="text-xs text-slate-500">12+ characters, uppercase, lowercase, digit and symbol; maximum 72 bytes.</p><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={visible} onChange={e=>setVisible(e.target.checked)} disabled={busy}/>Show temporary password</label>
-  {validation&&<p role="alert" className="text-sm text-red-700">{validation}</p>}<div className="flex flex-wrap gap-2"><button className={buttonClass+' disabled:opacity-50'} disabled={busy||!valid||password!==confirm} type="submit">{busy?'Resetting…':'Set temporary password'}</button><button className={secondary} type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
+  <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Temporary password<input className={inputClass} type={visible?'text':'password'} autoComplete="new-password" required aria-describedby="temporary-password-requirements" value={password} onChange={e=>{setPassword(e.target.value);setValidation('');}} disabled={busy}/></label><label className="text-sm">Confirm temporary password<input className={inputClass} type={visible?'text':'password'} autoComplete="new-password" required aria-describedby="temporary-password-requirements" value={confirm} onChange={e=>{setConfirm(e.target.value);setValidation('');}} disabled={busy}/></label></div>
+  <div id="temporary-password-requirements" className="rounded-lg border bg-slate-50 p-3 text-sm"><p className="mb-2 font-medium">Password requirements</p><ul className="grid gap-1 sm:grid-cols-2">{requirements.map(rule=><li key={rule.id} className={rule.met?'text-emerald-800':'text-slate-600'}><span aria-hidden="true">{rule.met?'✓':'○'}</span> {rule.label}<span className="sr-only">{rule.met?' (met)':' (not met)'}</span></li>)}</ul></div>
+  <div className="flex flex-wrap items-center gap-3"><button className={secondary} type="button" disabled={busy} onClick={generate}>Generate strong password</button><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={visible} onChange={e=>setVisible(e.target.checked)} disabled={busy}/>Show temporary password</label></div>
+  {validation&&<p role="alert" className="text-sm text-red-700">{validation}</p>}<div className="flex flex-wrap gap-2"><button className={buttonClass+' disabled:opacity-50'} disabled={busy} type="submit">{busy?'Resetting…':'Set temporary password'}</button><button className={secondary} type="button" disabled={busy} onClick={onCancel}>Cancel</button></div>
  </form>;
 }
 function UsersPanel({meta,onTeams}:{meta:Meta,onTeams:()=>void}){
