@@ -24,7 +24,7 @@ router.post('/login', async (req, res) => {
   await connectDB();
   const user = await User.findOne({ email: parsed.data.email.toLowerCase(), active: true }).select('+passwordHash');
   const ok = await bcrypt.compare(parsed.data.password, user?.passwordHash ?? DUMMY_HASH);
-  if (!user || !ok || user.mustSetPassword || user.passwordResetRequired || !['admin','manager','rep'].includes(user.role)) return res.status(401).json({ error: 'Invalid email or password' });
+  if (!user || !ok || user.mustSetPassword || user.passwordResetRequired || user.mustChangePassword || !['admin','manager','rep'].includes(user.role)) return res.status(401).json({ error: 'Invalid email or password' });
 
   await issueSession(res, req, user);
   res.json({ user });

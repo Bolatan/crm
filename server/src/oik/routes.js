@@ -39,10 +39,10 @@ import {OikMail} from './artifactModels.js';
 import {smtpConfigured,deliverAccountMail,sendSmtpTest,deliverLeadAssignmentEmails,sendManagementDigestNow} from './mailer.js';
 import {testRecipient,TEST_LIMIT,testRateKey,testErrorCode} from './smtpTestRules.js';
 import {REPORT_SOURCES,reportWindow,summarizeReport,rentRoll,GOVERNANCE_ITEMS,validateGovernance} from './reporting.js';
-import {invitation,hashToken} from './auth.js';
-import {queueCredential} from './credentialMail.js';
+import {invitation,hashToken,passwordValid} from './auth.js';
+import {queueCredential,queuePasswordNotice} from './credentialMail.js';
 import {queueInspection} from './transactionNotices.js';
-import {adminResetRequest,adminResetPlan} from './passwordResetRules.js';
+import {adminResetRequest,adminResetPlan,temporaryPasswordError,temporaryPasswordUpdate} from './passwordResetRules.js';
 import {reportingAssignmentError,reportingTeamQuery,isSupervisorRole,isReportRole} from './reportingTeamRules.js';
 import {teamInput,teamNameExists,teamDirectory,selectableTeam,teamEditPlan} from './teamRules.js';
 import {reportingPerformance} from './reportingTeam.js';
@@ -60,7 +60,7 @@ router.use('/social-publishing',socialPublishingRouter);
 router.use('/website-listings',websiteListingsRouter);
 router.use('/social-connections',socialConnectionsRouter);
 const atomic=async fn=>{let result;await runInTransaction(async session=>{result=await fn(session);});return result;};
-const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),assignedRoles:accountRolesFor(u),active:u.active,team:u.team||'',supervisorId:u.supervisorId?String(u.supervisorId):null,supervisorConfigured:u.supervisorId!==undefined,clientId:u.clientId||null,pending:u.mustSetPassword||false,resetRequired:u.passwordResetRequired===true,bootstrapPending:u.superAdminBootstrapPending===true});
+const safeUser=u=>({id:String(u._id),name:u.name,email:u.email,role:accountRoleFor(u.role),assignedRoles:accountRolesFor(u),active:u.active,team:u.team||'',supervisorId:u.supervisorId?String(u.supervisorId):null,supervisorConfigured:u.supervisorId!==undefined,clientId:u.clientId||null,pending:u.mustSetPassword||false,resetRequired:u.passwordResetRequired===true,temporaryPasswordPending:u.mustChangePassword===true,bootstrapPending:u.superAdminBootstrapPending===true});
 const persistent=['estate','block','property_unit','lead','client','company','opportunity','referral','inspection','ticket','maintenance','privacy_request'];
 async function namesFor(ids){
  const unique=staffIds(ids);
@@ -517,7 +517,7 @@ router.put('/permissions/:role/:module',async(req,res)=>{
 // transaction. The unique config key prevents two simultaneous bootstrap grants.
 async function lockUserAdministration(req,session){
  await OikConfig.updateOne({key:'user-administration-lock'},{$inc:{value:1}},{upsert:true,session});
- const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true},passwordResetRequired:{$ne:true}}).select('role sessionVersion').session(session);
+ const actor=await User.findOne({_id:req.user.id,active:true,mustSetPassword:{$ne:true},passwordResetRequired:{$ne:true},mustChangePassword:{$ne:true}}).select('role sessionVersion').session(session);
  if(!actor||!['admin','super_admin','hr'].includes(actor.role)||accountRoleFor(actor.role)!==req.user.accountRole||(actor.sessionVersion||0)!==req.user.sessionVersion)fail(403,'User administration access changed; sign in again');
  return actor.role;
 }
@@ -584,7 +584,7 @@ router.patch('/teams',async(req,res)=>{
 router.get('/users',async(req,res)=>{
  hardRole(req,'admin','hr');await allowed(req,'users');
  const hr=role(req)==='hr';
- const users=await User.find({deletedAt:null,...(hr?{role:{$nin:['agent','buyer']}}:{})}).select('name email role assignedRoles active team supervisorId clientId mustSetPassword passwordResetRequired superAdminBootstrapPending').sort({name:1,email:1});
+ const users=await User.find({deletedAt:null,...(hr?{role:{$nin:['agent','buyer']}}:{})}).select('name email role assignedRoles active team supervisorId clientId mustSetPassword passwordResetRequired mustChangePassword superAdminBootstrapPending').sort({name:1,email:1});
  const superCount=users.filter(u=>u.role==='super_admin').length;
  res.json({users:users.map(safeUser),teams:await listTeams(),actorId:req.user.id,canInviteSuper:canInviteRole(req.user.accountRole,'super_admin',superCount),canInviteAdmin:canInviteRole(req.user.accountRole,'admin',superCount),canManagePrivileged:isSuperAdmin(req),canRecoverPendingSuper:!hr&&!isSuperAdmin(req)&&superCount===1,smtpAvailable:smtpConfigured(),...(hr?{manageableRoles:hrManagedRoles}:{})});
 });
@@ -609,6 +609,30 @@ router.post('/users',async(req,res)=>{
  const emailDelivery=await deliverAccountMail(mailKey);
  res.status(201).json({user:safeUser(user),emailDelivery,...(role(req)!=='hr'&&emailDelivery!=='sent'?{inviteToken:token}:{})});
 });
+// A separate command: no role/activation changes can be smuggled into a credential reset.
+router.post('/users/:id/temporary-password',async(req,res)=>{
+ hardRole(req,'admin');await allowed(req,'users','edit');
+ const {id}=req.params;if(!idValid(id))fail(422,'Invalid user');
+ const body=req.body||{};
+ if(Object.keys(body).length!==1||!passwordValid(body.password))fail(422,'Enter a strong temporary password (12+ characters, upper/lowercase, digit, symbol; maximum 72 bytes)');
+ let noticeKey=null;
+ const user=await atomic(async session=>{
+  const actor=await lockUserAdministration(req,session);
+  const target=await User.findOne({_id:id,deletedAt:null}).select('+passwordHash +passwordHistory +temporaryPasswordExpiresAt').session(session);
+  if(!target)fail(404,'User not found');
+  const error=temporaryPasswordError({actor,user:target,self:String(target._id)===String(req.user.id)});
+  if(error)fail(error.status,error.error);
+  for(const old of [target.passwordHash,...(target.passwordHistory||[])])if(old&&await bcrypt.compare(body.password,old))fail(422,'Choose a temporary password the user has not used before');
+  const passwordHash=await bcrypt.hash(body.password,12),before=safeUser(target);
+  const updated=await User.findOneAndUpdate({_id:target._id,active:true,deletedAt:null,passwordHash:target.passwordHash,role:target.role},temporaryPasswordUpdate(target,passwordHash),{new:true,session});
+  if(!updated)fail(409,'Account changed; reload and try again');
+  await OikSession.deleteMany({user:target._id},{session});
+  await audit(req,'password_reset_temporary','users',id,{before,after:safeUser(updated)},session);
+  noticeKey=smtpConfigured()?await queuePasswordNotice(updated,session):null;
+  return updated;
+ });
+ res.json({user:safeUser(user),noticeQueued:Boolean(noticeKey)});
+});
 router.patch('/users/:id',async(req,res)=>{
  hardRole(req,'admin','hr');await allowed(req,'users','edit');const {id}=req.params;if(!idValid(id)||String(id).toLowerCase()===String(req.user.id).toLowerCase())fail(422,'You cannot change your own account here');
  const p=req.body||{};if(Object.keys(p).some(k=>!['name','role','roles','team','active','clientId','resetPassword','resetDelivery','supervisorId'].includes(k)))fail(422,'Unknown user setting');
@@ -624,6 +648,7 @@ router.patch('/users/:id',async(req,res)=>{
   const rolesChanged=Object.hasOwn(p,'role')||Object.hasOwn(p,'roles');
   let selection;try{selection=rolesChanged?parseAssignedRoles(p.roles,p.role??accountRoleFor(u.role)):{role:u.role,assignedRoles:accountRolesFor(u)};}catch(e){fail(422,e.message);}
   const nextRole=selection.role,nextActive=p.active??u.active;
+  if(rolesChanged&&u.mustChangePassword&&selection.assignedRoles.some(r=>['admin','super_admin'].includes(r)))fail(409,'The user must replace their temporary password before being granted administrator access');
   const superCount=await User.countDocuments({role:'super_admin',deletedAt:null}).session(session);
   if(actor==='hr'){
    if(!accountRolesFor(u).every(hrManagedRole)||!selection.assignedRoles.every(hrManagedRole))fail(403,'This account or role requires an administrator');
