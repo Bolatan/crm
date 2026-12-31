@@ -27,6 +27,8 @@ const schema = new Schema({
   resetHash: {type:String,select:false},
   resetExpiresAt: {type:Date,select:false},
   passwordResetRequired: {type:Boolean,default:false},
+  mustChangePassword: {type:Boolean,default:false},
+  temporaryPasswordExpiresAt: {type:Date,select:false},
   mustSetPassword: {type:Boolean,default:false},
   superAdminBootstrapPending: {type:Boolean,default:false},
   passwordHistory: {type:[String],select:false,default:[]},
@@ -49,7 +51,7 @@ schema.set('toJSON', {
     ret.id = ret._id.toString();
     delete ret._id;
     delete ret.__v;
-    for(const key of ['passwordHash','mfaSecret','mfaPending','mfaLastStep','loginFailures','loginLockedUntil','inviteHash','inviteExpiresAt','resetHash','resetExpiresAt','passwordHistory'])delete ret[key];
+    for(const key of ['passwordHash','mfaSecret','mfaPending','mfaLastStep','loginFailures','loginLockedUntil','inviteHash','inviteExpiresAt','resetHash','resetExpiresAt','passwordHistory','temporaryPasswordExpiresAt'])delete ret[key];
     return ret;
   },
 });

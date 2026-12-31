@@ -85,8 +85,8 @@ async function authenticate(req, res, next, touchSession) {
   if(!payload.sid)return res.status(401).json({error:'MFA sign-in required'});
   try {
     await connectDB();
-    const user=await User.findOne({_id:payload.sub,active:true}).select('role assignedRoles team clientId sessionVersion mustSetPassword passwordResetRequired deletedAt');
-    if(!user||user.deletedAt||user.mustSetPassword||user.passwordResetRequired||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
+    const user=await User.findOne({_id:payload.sub,active:true}).select('role assignedRoles team clientId sessionVersion mustSetPassword passwordResetRequired mustChangePassword deletedAt');
+    if(!user||user.deletedAt||user.mustSetPassword||user.passwordResetRequired||user.mustChangePassword||(user.sessionVersion||0)!==(payload.version||0))return res.status(401).json({error:'Access revoked. Sign in again.'});
     if(enabled()){
       const idle=operationalRoles(user).some(r=>['admin','finance','hr'].includes(r))?15:60;
       const now=new Date();
