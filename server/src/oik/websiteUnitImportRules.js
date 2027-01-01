@@ -7,6 +7,7 @@ export function websiteImportBlockReason(listing){
  if(listing.importedUnitId)return 'This website listing has already been imported';
  if(listing.unitId)return 'This listing is already linked to a CRM unit; use the existing unit';
  if(listing.snapshot.listingStatus!=='available'||!['for-sale','rent','lease'].includes(listing.snapshot.status))return 'Only available website listings can be imported as new available CRM units';
+ if(listing.snapshot.variants?.length>1)return 'Variable listings have multiple options. Review the options and create or link actual CRM inventory separately.';
  if(!websiteAssetType(listing.snapshot.type))return 'Unsupported website property type';
  return null;
 }
