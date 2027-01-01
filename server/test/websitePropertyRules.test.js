@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
-import {normalizeWebsiteProperty,validSignature,isNewRevision,canRepairVariants,VARIANT_SYNC_VERSION} from '../src/oik/websitePropertyRules.js';
+import {normalizeWebsiteProperty,validSignature,isNewRevision,canRepairVariants,VARIANT_SYNC_VERSION,variantReceiptVersion} from '../src/oik/websitePropertyRules.js';
 const id='0123456789abcdef01234567', secret='x'.repeat(40);
 const event={sourceId:id,revision:1,operation:'upsert',snapshot:{title:'Plot',type:'land',status:'for-sale',listingStatus:'available',currency:'NGN',priceMinor:10000,ownerId:'private',image:'javascript:alert(1)',images:['https://example.org/cover.jpg','http://example.org/no.jpg']}};
 test('signed raw bytes must match',()=>{const b=Buffer.from(JSON.stringify(event)),sig=createHmac('sha256',secret).update(b).digest('hex');assert.equal(validSignature(b,sig,secret),true);assert.equal(validSignature(Buffer.from('{}'),sig,secret),false);assert.equal(validSignature(b,'bad',secret),false);assert.equal(validSignature(b,sig,'short'),false);});
@@ -45,7 +45,7 @@ test('all ordered individual options are normalized without private fields or fa
  assert.equal(result.snapshot.variants[1].ownerId,undefined);
  assert.equal(result.snapshot.variants[1].listingStatus,undefined);
  assert.equal(result.sourceId,id);
- assert.equal(VARIANT_SYNC_VERSION,1);
+ assert.equal(VARIANT_SYNC_VERSION,2);
  const bytes=Buffer.from(JSON.stringify(variantEvent));
  assert.equal(validSignature(bytes,createHmac('sha256',secret).update(bytes).digest('hex'),secret),true);
 });
@@ -68,4 +68,27 @@ test('same-revision repair is limited to missing options; stale revisions and to
  assert.equal(canRepairVariants({...prior,snapshot:{...prior.snapshot,variants:[]}},incoming),false);
  assert.equal(canRepairVariants(prior,normalizeWebsiteProperty(event)),false);
  assert.equal(canRepairVariants(prior,normalizeWebsiteProperty({...event,operation:'delete'})),false);
+});
+
+test('option availability v2 accepts mixed options while keeping older sender acknowledgements compatible',()=>{
+ const modern={...variantEvent,snapshot:{...variantEvent.snapshot,variantSyncVersion:2,variants:options.map((option,index)=>({...option,availabilityStatus:index?'available':'not available'}))}};
+ const received=normalizeWebsiteProperty(modern);
+ assert.ok(received);
+ assert.deepEqual(received.snapshot.variants.map(v=>v.availabilityStatus),['not available','available']);
+ assert.equal(variantReceiptVersion(received),2);
+ const legacy=normalizeWebsiteProperty(variantEvent);
+ assert.equal(variantReceiptVersion(legacy),1);
+ assert.equal(legacy.snapshot.variants[0].availabilityStatus,undefined);
+ assert.equal(variantReceiptVersion(normalizeWebsiteProperty(event)),undefined);
+ assert.equal(normalizeWebsiteProperty({...modern,snapshot:{...modern.snapshot,listingStatus:'withdrawn'}}),null);
+ assert.equal(normalizeWebsiteProperty({...modern,snapshot:{...modern.snapshot,variants:options}}),null);
+ assert.equal(normalizeWebsiteProperty({...modern,snapshot:{...modern.snapshot,variants:modern.snapshot.variants.map(v=>({...v,availabilityStatus:'sold'}))}}),null);
+ const withdrawn=normalizeWebsiteProperty({...modern,snapshot:{...modern.snapshot,listingStatus:'withdrawn',variants:modern.snapshot.variants.map(v=>({...v,availabilityStatus:'not available'}))}});
+ assert.deepEqual(withdrawn.snapshot.variants.map(v=>v.availabilityStatus),['not available','not available']);
+ assert.equal(variantReceiptVersion(normalizeWebsiteProperty({...modern,snapshot:{...modern.snapshot,variants:[]}})),2);
+ const prior={revision:modern.revision,snapshot:legacy.snapshot,removed:false};
+ assert.equal(canRepairVariants(prior,received),true);
+ assert.equal(canRepairVariants({...prior,snapshot:received.snapshot},received),false);
+ assert.equal(canRepairVariants({...prior,revision:modern.revision+1},received),false);
+ assert.equal(canRepairVariants({...prior,removed:true},received),false);
 });

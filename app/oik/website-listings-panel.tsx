@@ -1,7 +1,7 @@
 'use client';
 import {useCallback,useEffect,useState,type FormEvent} from 'react';
 import {apiFetch} from '@/lib/api';
-type ListingOption={optionNumber:number;priceMinor:number;priceLabel?:string;description?:string;bedrooms?:number;bqRooms?:number;bathrooms?:number;parkingSpaces?:number;areaSqm?:number};
+type ListingOption={optionNumber:number;availabilityStatus?:'available'|'not available';priceMinor:number;priceLabel?:string;description?:string;bedrooms?:number;bqRooms?:number;bathrooms?:number;parkingSpaces?:number;areaSqm?:number};
 type Snapshot={variants?:ListingOption[];title:string;listingId?:string;location?:string;state?:string;type:string;status:string;listingStatus:string;priceMinor:number;priceLabel?:string;description?:string;bedrooms?:number;bqRooms?:number;bathrooms?:number;parkingSpaces?:number;areaSqm?:number;featured?:boolean;verified?:boolean;verificationStatus?:string;image?:string;images?:string[];virtualTourUrl?:string;media?:{id:string;type:string;name?:string;url:string}[]};
 type Listing={id:string;revision:number;removed:boolean;snapshot:Snapshot|null;unitId?:string|null;importedUnitId?:string|null;importBlockReason?:string|null;receivedAt:string};
 type Unit={id:string;title:string;status:string;details?:{estateId?:string;blockCode?:string;unitCount?:number;code?:string}};
@@ -12,13 +12,14 @@ const money=(n:number)=>new Intl.NumberFormat('en-NG',{style:'currency',currency
 function ListingSpecs({details}:{details:Pick<ListingOption,'areaSqm'|'bedrooms'|'bqRooms'|'bathrooms'|'parkingSpaces'>}){
  return <><p className="text-sm">{details.areaSqm==null?'Area not specified':details.areaSqm+' m²'} · {details.bedrooms??'—'} beds · {details.bathrooms??'—'} baths · {details.parkingSpaces??'—'} parking</p><p className="text-sm">Boys’ Quarters (BQ): {details.bqRooms==null?'Not specified':details.bqRooms===0?'None':details.bqRooms+' room'+(details.bqRooms===1?'':'s')}</p></>;
 }
-function ListingOptions({snapshot}:{snapshot:Snapshot}){
+function ListingOptions({snapshot,removed}:{snapshot:Snapshot;removed:boolean}){
  const options=snapshot.variants||[];
+ const available=(option:ListingOption)=>!removed&&snapshot.listingStatus==='available'&&snapshot.status!=='sold'&&option.availabilityStatus!=='not available';
  if(options.length<2)return <><p className="font-semibold">{money(snapshot.priceMinor)} {snapshot.priceLabel||''}</p><ListingSpecs details={snapshot}/><p className="text-sm whitespace-pre-wrap">{snapshot.description}</p></>;
  return <section aria-label="Property options" className="space-y-3">
-  <h3 className="text-sm font-semibold text-emerald-800">{options.length} property options</h3>
-  <div className="space-y-2">{options.map(option=><div key={option.optionNumber} className="rounded-lg border bg-slate-50 p-3 space-y-1"><p className="text-sm font-semibold">Option {option.optionNumber} · {money(option.priceMinor)} {option.priceLabel||''}</p><ListingSpecs details={option}/>{option.description&&<p className="text-sm whitespace-pre-wrap">{option.description}</p>}</div>)}</div>
-  <p className="text-xs text-slate-600">Options share this listing's identity and availability. Synchronization does not create or update CRM units.</p>
+  <h3 className="text-sm font-semibold text-emerald-800">{options.filter(available).length} of {options.length} property options available</h3>
+  <div className="space-y-2">{options.map(option=><div key={option.optionNumber} className="rounded-lg border bg-slate-50 p-3 space-y-1"><div className="flex flex-wrap justify-between gap-2"><p className="text-sm font-semibold">Option {option.optionNumber} · {money(option.priceMinor)} {option.priceLabel||''}</p><span className={available(option)?"rounded-full bg-emerald-100 px-2 py-1 text-xs font-medium text-emerald-800":"rounded-full bg-slate-200 px-2 py-1 text-xs font-medium text-slate-700"}>{available(option)?'Available':'Not available'}</span></div><ListingSpecs details={option}/>{option.description&&<p className="text-sm whitespace-pre-wrap">{option.description}</p>}</div>)}</div>
+  <p className="text-xs text-slate-600">Options share the listing identity but each has its own availability. Synchronization does not create or update CRM units.</p>
  </section>;
 }
 function Link({href,label}:{href:string;label:string}){return <a className="text-emerald-800 underline break-all" href={href} target="_blank" rel="noopener noreferrer">{label}</a>}
@@ -95,7 +96,7 @@ export default function WebsiteListingsPanel({canLink}:{canLink:boolean}){
   {!busy&&!visible.length&&<p className="rounded-lg border bg-white p-5 text-slate-600">No matching website listings on the loaded pages.</p>}
   <div className="grid gap-4 xl:grid-cols-2">{visible.map(row=>{const p=row.snapshot;return <article key={row.id} className="rounded-xl border bg-white p-4 space-y-3">
    <div className="flex flex-wrap justify-between gap-2"><h2 className="font-semibold">{p?.title||'Removed website listing'}</h2><span className="rounded-full bg-slate-100 px-3 py-1 text-xs">{row.removed?'Removed':p?.listingStatus}</span></div>
-   {p&&<><p className="text-sm text-slate-600">{[p.location,p.state,categoryLabel(p.type),p.status].filter(Boolean).join(' · ')}</p><ListingOptions snapshot={p}/>
+   {p&&<><p className="text-sm text-slate-600">{[p.location,p.state,categoryLabel(p.type),p.status].filter(Boolean).join(' · ')}</p><ListingOptions snapshot={p} removed={row.removed}/>
     <p className="text-sm">Website verification: {p.verificationStatus||(p.verified?'verified':'not verified')}{p.featured?' · Featured':''}</p>
     {!row.removed&&<div className="flex flex-wrap gap-3 text-sm">{p.image&&<Link href={p.image} label="Cover image"/>}{p.images?.map((href,i)=><Link key={i} href={href} label={'Gallery '+(i+1)}/>)}{p.media?.map(m=><Link key={m.id} href={m.url} label={m.name||m.type}/>)}{p.virtualTourUrl&&<Link href={p.virtualTourUrl} label="Virtual tour"/>}</div>}</>}
    <p className="text-xs text-slate-500 break-all">Website reference: {p?.listingId||row.id} · Synced {new Date(row.receivedAt).toLocaleString()}</p>

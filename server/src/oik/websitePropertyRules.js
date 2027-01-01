@@ -13,8 +13,8 @@ function link(v){
  if(typeof v!=='string'||v.length>2200)return undefined;
  try{const u=new URL(v);if(u.protocol==='https:'&&!u.username&&!u.password)return u.href;}catch{}
 }
-export const VARIANT_SYNC_VERSION=1;
-function normalizeVariants(value){
+export const VARIANT_SYNC_VERSION=2;
+function normalizeVariants(value,version){
  if(!Array.isArray(value)||value.length===1||value.length>20)return null;
  const variants=[];
  for(let i=0;i<value.length;i++){
@@ -23,7 +23,9 @@ function normalizeVariants(value){
   for(const key of ['bedrooms','bathrooms','parkingSpaces','bqRooms'])if(v[key]!=null&&roomCount(v[key])===undefined)return null;
   if(v.areaSqm!=null&&num(v.areaSqm)===undefined)return null;
   for(const key of ['priceLabel','description'])if(v[key]!=null&&typeof v[key]!=='string')return null;
-  variants.push({optionNumber:i+1,priceMinor:v.priceMinor,priceLabel:trim(v.priceLabel,100),description:trim(v.description,6000),
+  const availabilityStatus=enumOf(v.availabilityStatus,['available','not available']);
+  if(version===VARIANT_SYNC_VERSION&&!availabilityStatus)return null;
+  variants.push({optionNumber:i+1,...(version===VARIANT_SYNC_VERSION?{availabilityStatus}:{}),priceMinor:v.priceMinor,priceLabel:trim(v.priceLabel,100),description:trim(v.description,6000),
    bedrooms:roomCount(v.bedrooms),bqRooms:roomCount(v.bqRooms),bathrooms:roomCount(v.bathrooms),parkingSpaces:roomCount(v.parkingSpaces),areaSqm:num(v.areaSqm)});
  }
  return variants;
@@ -39,8 +41,15 @@ export function normalizeWebsiteProperty(body){
  const listingStatus=enumOf(p.listingStatus,['draft','pending','available','sold','rented','withdrawn','suspended']);
  if(!listingStatus)return null;
  // Legacy senders omit variants; modern senders use [] to clear the array.
- const variants=Object.hasOwn(p,'variants')?normalizeVariants(p.variants):undefined;
- if(variants===null)return null;
+ const version=p.variantSyncVersion??1;
+ if(version!==1&&version!==VARIANT_SYNC_VERSION)return null;
+ const variants=Object.hasOwn(p,'variants')?normalizeVariants(p.variants,version):undefined;
+ if(variants===null||(version===VARIANT_SYNC_VERSION&&!Array.isArray(variants)))return null;
+ if(version===VARIANT_SYNC_VERSION&&variants.length){
+  const parentAvailable=listingStatus==='available'&&status!=='sold';
+  const hasAvailable=variants.some(option=>option.availabilityStatus==='available');
+  if(parentAvailable!==hasAvailable)return null;
+ }
  const media=Array.isArray(p.media)?p.media.slice(0,50).flatMap(m=>{
   if(!m||typeof m!=='object')return [];
   const url=link(m.url),type=enumOf(m.type,['image','video']),id=trim(m.id,100);
@@ -51,6 +60,7 @@ export function normalizeWebsiteProperty(body){
   priceMinor:p.priceMinor,currency:'NGN',priceLabel:trim(p.priceLabel,100),description:trim(p.description,6000),
   bedrooms:num(p.bedrooms),bqRooms:roomCount(p.bqRooms),bathrooms:num(p.bathrooms),parkingSpaces:num(p.parkingSpaces),areaSqm:num(p.areaSqm),
   ...(variants!==undefined?{variants}:{}),
+  ...(version===VARIANT_SYNC_VERSION?{variantSyncVersion:version}:{}),
   featured:p.featured===true,verified:p.verified===true,verificationStatus:enumOf(p.verificationStatus,['pending','verified','rejected']),
   image:link(p.image),images:Array.isArray(p.images)?p.images.slice(0,50).map(link).filter(Boolean):[],virtualTourUrl:link(p.virtualTourUrl),media,
  }};
@@ -60,4 +70,6 @@ export const isNewRevision=(existing,incoming)=>!existing||incoming>existing.rev
 // A rollout race can deliver a revision to an older receiver that stripped
 // its options. Repair just those missing fields once, never a stale revision,
 // a tombstone or an already option-aware snapshot.
-export const canRepairVariants=(prior,event)=>Boolean(prior&&!prior.removed&&prior.revision===event.revision&&event.operation==='upsert'&&prior.snapshot&&!Object.hasOwn(prior.snapshot,'variants')&&Array.isArray(event.snapshot?.variants));
+export const canRepairVariants=(prior,event)=>Boolean(prior&&!prior.removed&&prior.revision===event.revision&&event.operation==='upsert'&&prior.snapshot&&Array.isArray(event.snapshot?.variants)&&
+ (!Object.hasOwn(prior.snapshot,'variants')||(event.snapshot.variantSyncVersion===VARIANT_SYNC_VERSION&&prior.snapshot.variantSyncVersion!==VARIANT_SYNC_VERSION)));
+export const variantReceiptVersion=event=>Array.isArray(event.snapshot?.variants)?event.snapshot.variantSyncVersion??1:undefined;
