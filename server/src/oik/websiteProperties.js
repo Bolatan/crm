@@ -6,7 +6,7 @@ import {audit} from './models.js';
 import {allowed,fail,load,role} from './access.js';
 import {create} from './workflow.js';
 import {websiteAssetType,websiteImportBlockReason,websiteUnitInput} from './websiteUnitImportRules.js';
-import {normalizeWebsiteProperty,validSignature,validSourceId,isNewRevision,canRepairVariants,VARIANT_SYNC_VERSION} from './websitePropertyRules.js';
+import {normalizeWebsiteProperty,validSignature,validSourceId,isNewRevision,canRepairVariants,variantReceiptVersion} from './websitePropertyRules.js';
 import {secretList} from './webhookSecrets.js';
 
 const schema=new mongoose.Schema({
@@ -33,7 +33,8 @@ export async function websitePropertyIntake(req,res,next){
      const prior=await WebsiteListing.findById(event.sourceId).session(session);
      if(!isNewRevision(prior,event.revision)){
       if(canRepairVariants(prior,event)){
-       prior.snapshot={...prior.snapshot,variants:event.snapshot.variants};
+       prior.snapshot={...prior.snapshot,variants:event.snapshot.variants,...(event.snapshot.variantSyncVersion?{variantSyncVersion:event.snapshot.variantSyncVersion}:{})};
+       prior.receivedAt=new Date();
        prior.markModified('snapshot');
        await prior.save({session});
        await audit(req,'website_listing_variants_repaired','website_listing',event.sourceId,{after:{revision:event.revision,optionCount:event.snapshot.variants.length}},session);
@@ -47,7 +48,7 @@ export async function websitePropertyIntake(req,res,next){
      await audit(req,'website_listing_'+event.operation,'website_listing',event.sourceId,{after:{revision:event.revision,removed:change.removed}},session);
      applied=true;
     });
-    return res.json({ok:true,idempotent:!applied,...(Array.isArray(event.snapshot?.variants)?{variantSyncVersion:VARIANT_SYNC_VERSION}:{})});
+    return res.json({ok:true,idempotent:!applied,...(Array.isArray(event.snapshot?.variants)?{variantSyncVersion:variantReceiptVersion(event)}:{})});
    }catch(err){if(err?.code!==11000||attempt===2)throw err;}
   }
  }catch(err){next(err);}
