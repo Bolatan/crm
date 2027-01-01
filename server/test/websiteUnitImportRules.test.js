@@ -17,3 +17,9 @@ test('all canonical types and legacy snapshots remain importable',()=>{
  assert.equal(websiteAssetType('flat'),'flat');
  for(const type of ['__proto__','constructor',null,{}])assert.equal(websiteAssetType(type),undefined);
 });
+
+test('variable listing options are catalogue data, never automatically treated as a single inventory unit',()=>{
+ const variable={...available,snapshot:{...available.snapshot,variants:[{optionNumber:1,priceMinor:100},{optionNumber:2,priceMinor:200}]}};
+ assert.match(websiteImportBlockReason(variable),/multiple options/);
+ assert.equal(websiteImportBlockReason({...available,snapshot:{...available.snapshot,variants:[]}}),null);
+});

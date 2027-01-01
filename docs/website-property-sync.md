@@ -7,3 +7,8 @@ Test: create a website listing, refresh Website Listings, edit price/description
 
 ## Property category compatibility
 The receiver accepts `house`, `plot`, `flat`, and `commercial`, as well as legacy `land` (Plot) and `apartment` (Flat). New snapshots store canonical codes and existing snapshots display canonical names without a data migration or revision change. Deploy the receiver before the website sender switches codes. Website listings still never overwrite CRM inventory.
+
+## Variable listing options
+The signed snapshot now accepts an optional ordered `variants` array (empty or 2–20 entries, each with a one-based optionNumber and priceMinor). The CRM stores every option with its individual price, description, room counts including BQ, parking, and optional area. Listing identity, media and availability stay shared. The Website Listings panel displays each option. Sync never creates or updates CRM inventory units: the existing single-unit import action is disabled for variable listings to prevent importing only the first option inadvertently. Existing manual links are retained.
+
+Legacy senders without variants remain supported. An explicit empty array removes previous options. The CRM returns `variantSyncVersion: 1` when it accepts an option-aware payload; a same-revision delivery can repair only previously stripped options, not restore deleted listings or overwrite newer snapshots. Deploy this receiver first, then the companion property sender. The existing property retry job and manual Sync to CRM button backfill previously synced variable listings; no environment changes or MongoDB migration are required.
