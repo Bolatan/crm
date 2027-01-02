@@ -20,14 +20,15 @@ export function useOikVisibleRefresh({intervalMs,enabled=true,initial=true,load}
   setRefreshing(false);
   if(!enabled)return;
   const scheduler=createVisibleRefresh({
-   intervalMs,initial,isVisible:()=>!document.hidden,
+   intervalMs,initial,isVisible:()=>!document.hidden&&document.hasFocus(),
    schedule:(callback,delay)=>window.setTimeout(callback,delay),
    cancel:handle=>window.clearTimeout(handle),
    load:(manual,isCurrent)=>loadRef.current(manual,isCurrent),onRefreshing:setRefreshing,
   });
   trigger.current=scheduler.refreshNow;
   document.addEventListener('visibilitychange',scheduler.visibilityChanged);
-  return()=>{trigger.current=null;scheduler.stop();document.removeEventListener('visibilitychange',scheduler.visibilityChanged);};
+  window.addEventListener('focus',scheduler.visibilityChanged);window.addEventListener('blur',scheduler.visibilityChanged);
+  return()=>{trigger.current=null;scheduler.stop();document.removeEventListener('visibilitychange',scheduler.visibilityChanged);window.removeEventListener('focus',scheduler.visibilityChanged);window.removeEventListener('blur',scheduler.visibilityChanged);};
  },[enabled,initial,intervalMs]);
  const refreshNow=useCallback(()=>trigger.current?.(),[]);
  return {refreshing,refreshNow};

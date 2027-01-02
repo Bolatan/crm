@@ -39,7 +39,7 @@ test('verified backfill updates exact live identity only and preserves old form 
   assert.equal(op.filter._id,'record1');assert.equal(op.filter.platform_lead_id,'lead1');assert.equal(op.filter.page_id,'p1');assert.equal(op.filter.form_id,'123');assert.equal(op.filter.deletedAt,null);assert.equal(op.upsert,undefined);assert.equal(op.timestamps,false);
  }
  assert.deepEqual(ops[0].updateOne.update,{$set:{form_name:'Real form'}});
- assert.deepEqual(ops[1].updateOne.update,{$set:{submission_time:new Date(submitted)}});
+ assert.deepEqual(ops[1].updateOne.update,{$set:{submission_time:new Date(submitted),capture_sort_at:new Date(submitted)}});
  assert.deepEqual(metaCaptureRepairs(identity,{form_name:'Form 123',submission_time:null},'record1'),[]);
  assert.deepEqual(metaCaptureRepairs({...identity,id:'bad id'},{form_name:'Real form'},'record1'),[]);
 });

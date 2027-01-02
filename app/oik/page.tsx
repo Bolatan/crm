@@ -49,6 +49,15 @@ async function call(path:string,method='GET',body?:any){
  if(!res.ok)throw new Error(data.error||'Request failed');
  return data;
 }
+type LeadPageCriteria={cursor:string|null;q:string};
+async function callLeadPage(criteria:LeadPageCriteria,etag?:string,passive=false){
+ const params=new URLSearchParams({limit:'50',q:criteria.q});if(criteria.cursor)params.set('cursor',criteria.cursor);if(passive)params.set('passive','1');
+ const res=await apiFetch(base+'/lead-page?'+params,{cache:'no-store',headers:etag?{'If-None-Match':etag}:{}});
+ if(res.status===304)return null;
+ const data=await res.json().catch(()=>({}));
+ if(!res.ok)throw Error(data.error||'Unable to load leads');
+ return {records:data.records as RecordRow[],nextCursor:data.nextCursor as string|null,etag:res.headers.get('ETag')||undefined};
+}
 const inputClass='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600';
 const pipelineStages=['enquiry','qualified','offer','won','lost'];
 const buttonClass='rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900 disabled:opacity-50';
@@ -394,6 +403,9 @@ function PasswordPanel({onClose}:{onClose:()=>void}){
 export default function OikWorkspace(){
  const [meta,setMeta]=useState<Meta|null>(null);const [module,setModule]=useState('dashboard');const [records,setRecords]=useState<RecordRow[]>([]);const [search,setSearch]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<{row?:RecordRow}|null>(null);const [assignment,setAssignment]=useState<RecordRow|null>(null);const [conversion,setConversion]=useState<RecordRow|null>(null);const [opened,setOpened]=useState<string|null>(null);const [nav,setNav]=useState(false);const [passwordForm,setPasswordForm]=useState(false);
  const [requestedLead,setRequestedLead]=useState<string|null>(null);
+ const leadCriteria=useRef<LeadPageCriteria>({cursor:null,q:''});
+ const leadPageEtag=useRef<string|undefined>(undefined),loadVersion=useRef(0);
+ const [leadPrevious,setLeadPrevious]=useState<(string|null)[]>([]),[leadNext,setLeadNext]=useState<string|null>(null);
  const [draggingOpportunity,setDraggingOpportunity]=useState<string|null>(null),[hoverStage,setHoverStage]=useState<string|null>(null);
  const dragOpportunityRef=useRef<string|null>(null),pipelineMoveRef=useRef(false);
  const [selected,setSelected]=useState<string[]>([]);const [bulkAction,setBulkAction]=useState('');const [bulkStaff,setBulkStaff]=useState<Staff[]>([]);const [bulkOwner,setBulkOwner]=useState('');const [bulkBusy,setBulkBusy]=useState(false);const [bulkLoading,setBulkLoading]=useState(false);const [bulkMessage,setBulkMessage]=useState('');const [bulkFailures,setBulkFailures]=useState<string[]>([]);
@@ -409,25 +421,59 @@ export default function OikWorkspace(){
   document.addEventListener('pointerdown',outside);desktop.addEventListener('change',closeOnDesktop);closeOnDesktop();
   return()=>{document.removeEventListener('pointerdown',outside);desktop.removeEventListener('change',closeOnDesktop);};
  },[nav]);
- const refresh=useCallback(async()=>{if(!meta?.fields[module])return;setBusy(true);setError('');try{const data=await call('/records/'+module);let rows:RecordRow[]=data.records;if(module==='lead'&&requestedLead){if(!rows.some(r=>r.id===requestedLead)){const single=await call('/record/lead/'+requestedLead);rows=[single.record,...rows];}setOpened(requestedLead);setSearch(requestedLead);}setRecords(rows);}catch(e){setRecords([]);setError((e as Error).message);}finally{setBusy(false);}},[meta,module,requestedLead]);
+ const refresh=useCallback(async()=>{
+  const version=++loadVersion.current;
+  if(!meta?.fields[module])return;
+  setBusy(true);setError('');
+  try{
+   if(module==='lead'){
+    const data=await callLeadPage(leadCriteria.current);
+    if(version!==loadVersion.current||!data)return;
+    leadPageEtag.current=data.etag;setRecords(data.records);setLeadNext(data.nextCursor);
+   }else{
+    const data=await call('/records/'+module);
+    if(version===loadVersion.current)setRecords(data.records);
+   }
+  }catch(e){if(version===loadVersion.current){setRecords([]);setLeadNext(null);setError((e as Error).message);}}
+  finally{if(version===loadVersion.current)setBusy(false);}
+ },[meta,module]);
  useEffect(()=>{call('/meta').then(setMeta).catch(e=>setError(e.message));},[]);
- useEffect(()=>{setRecords([]);setOpened(null);setSearch('');setSelected([]);setBulkAction('');setBulkMessage('');setBulkFailures([]);refresh();},[refresh]);
- // Revalidate only while viewing leads; preserve filters, selections, opened
- // records and unsaved edits. Manual and scheduled refresh share one request.
- const leadRefreshEnabled=module==='lead'&&Boolean(meta?.fields.lead)&&!busy&&!form&&!assignment&&!conversion&&!bulkBusy&&!passwordForm;
+ useEffect(()=>{
+  loadVersion.current++;leadCriteria.current={cursor:null,q:module==='lead'?(requestedLead||''):''};leadPageEtag.current=undefined;
+  setLeadPrevious([]);setLeadNext(null);setRecords([]);setBusy(false);setOpened(module==='lead'?requestedLead:null);setSearch(module==='lead'?(requestedLead||''):'');setSelected([]);setBulkAction('');setBulkMessage('');setBulkFailures([]);void refresh();
+  return()=>{loadVersion.current++;};
+ },[refresh,module,requestedLead]);
+ useEffect(()=>{
+  if(module!=='lead')return;
+  const q=search.trim();
+  if(q===leadCriteria.current.q)return;
+  const timer=window.setTimeout(()=>{
+   leadCriteria.current={cursor:null,q};leadPageEtag.current=undefined;setLeadPrevious([]);setLeadNext(null);setSelected([]);setOpened(q===requestedLead?requestedLead:null);void refresh();
+  },350);
+  return()=>window.clearTimeout(timer);
+ },[search,module,refresh,requestedLead]);
+ function changeLeadPage(next:boolean){
+  const cursor=next?leadNext:leadPrevious[leadPrevious.length-1];
+  if(cursor===undefined||next&&!cursor)return;
+  const previousCursor=leadCriteria.current.cursor;setLeadPrevious(old=>next?[...old,previousCursor]:old.slice(0,-1));
+  leadCriteria.current={...leadCriteria.current,cursor};leadPageEtag.current=undefined;
+  setSelected([]);setOpened(null);setLeadNext(null);void refresh();
+ }
+ // Revalidate only the current page, never a 500-row lead list.
+ const leadRefreshEnabled=module==='lead'&&Boolean(meta?.fields.lead)&&!busy&&!form&&!assignment&&!conversion&&!bulkBusy&&!passwordForm&&search.trim()===leadCriteria.current.q;
  const {refreshing:leadRefreshing,refreshNow:refreshLeadsNow}=useOikVisibleRefresh({
   intervalMs:OIK_REFRESH_MS.leads,enabled:leadRefreshEnabled,initial:false,
   load:async(manual,isCurrent)=>{
+   const version=loadVersion.current;
    if(manual)setError('');
    try{
-    const d=await call('/records/lead');let rows:RecordRow[]=d.records;
-    if(requestedLead&&!rows.some(r=>r.id===requestedLead)){const single=await call('/record/lead/'+requestedLead);rows=[single.record,...rows];}
-    if(isCurrent())setRecords(rows);
-   }catch(e){if(manual&&isCurrent())setError((e as Error).message);}
+    const data=await callLeadPage(leadCriteria.current,manual?undefined:leadPageEtag.current,!manual);
+    if(data&&isCurrent()&&version===loadVersion.current){leadPageEtag.current=data.etag;setRecords(data.records);setLeadNext(data.nextCursor);}
+   }catch(e){if(manual&&isCurrent()&&version===loadVersion.current)setError((e as Error).message);}
   },
  });
  if(!meta)return <main className="p-8"><h1 className="text-xl font-bold">OiK Client & Property Management</h1><p className="mt-3 text-slate-600">{error||'Loading workspace…'}</p>{error&&<a href="/" className="underline">Return to existing CRM</a>}</main>;
- const p=meta.permissions[module];const filtered=records.filter(x=>[x.id,x.title,x.status,JSON.stringify(x.details)].join(' ').toLowerCase().includes(search.toLowerCase()));
+ const p=meta.permissions[module];const filtered=module==='lead'?records:records.filter(x=>[x.id,x.title,x.status,JSON.stringify(x.details)].join(' ').toLowerCase().includes(search.toLowerCase()));
  const canBulk=module==='lead'&&(p.edit||p.delete);const canBulkAssign=p.edit&&hasRole(meta,['admin','sales_head','telesales_supervisor']);const canBulkDelete=module==='lead'&&p.delete&&meta.role==='admin';
  const chosen=selected.filter(id=>filtered.some(row=>row.id===id));
  const toggleLead=(id:string)=>setSelected(previous=>previous.includes(id)?previous.filter(x=>x!==id):[...previous,id]);
@@ -520,7 +566,8 @@ export default function OikWorkspace(){
  <section className="p-4 lg:p-8"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-semibold tracking-tight">{meta.modules[module]}</h1>{manageFollowups&&['dashboard','reports'].includes(module)&&<FollowupReportEmailAction/>}{meta.fields[module]&&p.create&&(meta.accountRole==='super_admin'?module!=='export_request':(!createRoles[module]||hasRole(meta,createRoles[module])))&&<button className={buttonClass} onClick={()=>setForm({})}>+ Add record</button>}</div>
  {error&&<div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
  {module==='dashboard'?<><Dashboard meta={meta}/>{manageFollowups&&<FollowupManagement canExport={meta.permissions.lead.export} onOpenLead={openLead}/>}{meta.role==='admin'&&<><LeadAutomationPanel roles={meta.roles}/><MailQueuePanel/></>}</>:module==='reports'?<>{manageFollowups&&<FollowupManagement canExport={meta.permissions.lead.export} onOpenLead={openLead}/>}{hasRole(meta,['hr'])?<><HrPerformancePanel meta={meta}/>{assigned(meta).length>1&&<ReportsPanel meta={meta}/>}</>:<ReportsPanel meta={meta}/>}</>:module==='governance'?<GovernancePanel meta={meta}/>:module==='permissions'?<PermissionGrid meta={meta}/>:module==='teams'?<TeamsPanel onUsers={()=>select('users')}/>:module==='users'?<UsersPanel meta={meta} onTeams={()=>select('teams')}/>:module==='activity'?<ActivityPanel hr={hasRole(meta,['hr'])&&!oversight(meta)}/>:module==='audit'?<AuditPanel/>:module==='migration'?<MigrationPanel/>:module==='email_marketing'?<EmailMarketingPanel permissions={p} leadPermissions={meta.permissions.lead}/>:module==='website_listing'?<WebsiteListingsPanel canLink={meta.role==='admin'&&p.edit}/>:<>
- {module==='lead'&&<p className="mb-2 text-xs text-slate-500">Lead list refreshes automatically every 60 seconds while this tab is visible and not editing.</p>}<div className="mb-4 flex flex-wrap gap-2"><div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border bg-white px-3"><Search className="h-4 w-4 text-slate-400"/><input className="w-full py-2 text-sm outline-none" placeholder="Search records" value={search} disabled={bulkBusy} onChange={e=>{setSearch(e.target.value);setSelected([]);setBulkMessage('');setBulkFailures([]);}}/></div><button type="button" className={secondary+' disabled:opacity-50'} disabled={busy||bulkBusy||(module==='lead'&&(!leadRefreshEnabled||leadRefreshing))} onClick={module==='lead'?refreshLeadsNow:()=>void refresh()}>{module==='lead'?(leadRefreshing?'Refreshing…':'Refresh now'):'Refresh'}</button>{p.export&&<><a className={secondary} href={base+'/export/'+module}>Export JSON</a>{module==='lead'&&<><a className={secondary} href={base+'/export/lead?format=xlsx'}>Export Excel (.xlsx)</a><a className={secondary} href={base+'/export/lead?format=csv'}>Export CSV</a></>}</>}</div>
+ {module==='lead'&&<p className="mb-2 text-xs text-slate-500">Lead list refreshes every 60 seconds while this window is focused and not editing. Search covers matching leads across all pages.</p>}<div className="mb-4 flex flex-wrap gap-2"><div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border bg-white px-3"><Search className="h-4 w-4 text-slate-400"/><input className="w-full py-2 text-sm outline-none" placeholder={module==='lead'?'Search leads by name, contact, status or form':'Search records'} value={search} maxLength={module==='lead'?200:undefined} disabled={bulkBusy} onChange={e=>{setSearch(e.target.value);setSelected([]);setBulkMessage('');setBulkFailures([]);}}/></div><button type="button" className={secondary+' disabled:opacity-50'} disabled={busy||bulkBusy||(module==='lead'&&(!leadRefreshEnabled||leadRefreshing))} onClick={module==='lead'?refreshLeadsNow:()=>void refresh()}>{module==='lead'?(leadRefreshing?'Refreshing…':'Refresh now'):'Refresh'}</button>{p.export&&<><a className={secondary} href={base+'/export/'+module}>Export JSON</a>{module==='lead'&&<><a className={secondary} href={base+'/export/lead?format=xlsx'}>Export Excel (.xlsx)</a><a className={secondary} href={base+'/export/lead?format=csv'}>Export CSV</a></>}</>}</div>
+ {module==='lead'&&<div className="mb-4 flex flex-wrap items-center justify-between gap-2" aria-label="Lead pages"><span className="text-sm text-slate-600">{busy?'Loading leads…':'Page '+(leadPrevious.length+1)+' · '+records.length+' leads'}{leadNext?' · More results available':''}</span><div className="flex gap-2"><button type="button" className={secondary+' disabled:opacity-50'} disabled={busy||bulkBusy||leadRefreshing||!leadPrevious.length||search.trim()!==leadCriteria.current.q} onClick={()=>changeLeadPage(false)}>Previous</button><button type="button" className={secondary+' disabled:opacity-50'} disabled={busy||bulkBusy||leadRefreshing||!leadNext||search.trim()!==leadCriteria.current.q} onClick={()=>changeLeadPage(true)}>Next</button></div></div>}
  {canBulk&&<section className="mb-4 space-y-3 rounded-xl border bg-white p-4" aria-label="Bulk lead actions">
    <div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-emerald-700" disabled={busy||bulkBusy||!filtered.length} checked={filtered.length>0&&chosen.length===filtered.length} onChange={e=>setSelected(e.target.checked?filtered.map(row=>row.id):[])}/>Select all displayed leads ({filtered.length})</label><span className="text-sm font-medium">{chosen.length} selected</span><button type="button" disabled={bulkBusy||!chosen.length} className={secondary+' disabled:opacity-50'} onClick={()=>setSelected([])}>Clear selection</button></div>
    <div className="flex flex-wrap items-center gap-2"><select aria-label="Bulk action" className={inputClass+' sm:w-auto'} value={bulkAction} disabled={bulkBusy||!chosen.length} onChange={e=>setBulkAction(e.target.value)}><option value="">Choose bulk action</option>{canBulkAssign&&<option value="assign">Assign / reassign</option>}{p.edit&&<><option value="contact">Mark contacted</option><option value="qualify">Mark qualified</option></>}{canBulkDelete&&<option value="delete">Delete leads</option>}</select>{bulkAction==='assign'&&<select aria-label="Assign selected leads to" className={inputClass+' sm:w-auto'} disabled={bulkBusy||bulkLoading} value={bulkOwner} onChange={e=>setBulkOwner(e.target.value)}><option value="">{bulkLoading?'Loading staff…':'Select eligible staff'}</option>{bulkStaff.map(u=><option key={u.id} value={u.id}>{u.name} — {meta.roles[u.role]||u.role}</option>)}</select>}<button type="button" className={(bulkAction==='delete'?'rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white':buttonClass)+' disabled:opacity-50'} disabled={busy||bulkBusy||!chosen.length||!bulkAction||(bulkAction==='assign'&&!bulkOwner)} onClick={()=>void runBulk()}>{bulkBusy?'Applying…':'Apply to selected'}</button></div>

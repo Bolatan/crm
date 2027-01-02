@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {captureSortDate} from '../oik/cpuReadRules.js';
 
 const { Schema } = mongoose;
 
@@ -68,6 +69,7 @@ const schema = new Schema(
     li_fat_id: { type: String, default: null },
     click_id: { type: String, default: null },
     submission_time: { type: Date, default: null },
+    capture_sort_at: { type: Date },
 
     // Consent, duplicate management and normalized identity.
     consent_basis: {type:String, enum:['consent','contract','legal_obligation','legitimate_interest','vital_interest','public_interest']},
@@ -115,6 +117,10 @@ schema.index({ platform: 1, platform_lead_id: 1 }, {
   unique: true,
   partialFilterExpression: { platform_lead_id: { $type: 'string' } },
 });
+schema.index({ deletedAt: 1, capture_sort_at: -1, _id: -1 });
+schema.index({ owner: 1, deletedAt: 1, capture_sort_at: -1, _id: -1 });
+schema.index({ capture_sort_at: 1, _id: 1 });
+schema.index({ referralAgent: 1, deletedAt: 1, capture_sort_at: -1, _id: -1 });
 schema.index({ email: 1 });
 schema.index({ phone: 1 });
 schema.index({ normalised_email: 1 });
@@ -126,6 +132,9 @@ schema.index({ name: 1, company: 1 });
 schema.index({ sla_due_at: 1, first_response_at: 1, sla_breached: 1 });
 
 schema.pre('save', function captureAutomationChanges() {
+  if (this.isNew || this.isModified('submission_time') || !this.capture_sort_at) {
+    this.capture_sort_at = captureSortDate(this.submission_time, this.created_at || (this.isNew ? new Date() : null));
+  }
   const attributionFields = [
     'source', 'platform', 'campaign', 'campaign_id', 'adset_id', 'ad_set', 'ad_id', 'ad_name',
     'form_id', 'form_name', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
@@ -157,7 +166,7 @@ schema.pre('save', function captureAutomationChanges() {
   if (this.$locals.skipAutomation) return;
   this.$locals.automationEvent = {
     created: this.isNew,
-    changedFields: [...new Set([...this.modifiedPaths(), ...(this.$locals.automationChangedFields || [])])],
+    changedFields: [...new Set([...this.modifiedPaths(), ...(this.$locals.automationChangedFields || [])])].filter(field=>field!=='capture_sort_at'),
     previousStatus: this.isNew ? null : this.$locals.previousStatus,
   };
   delete this.$locals.automationChangedFields;

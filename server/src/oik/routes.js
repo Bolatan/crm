@@ -8,7 +8,8 @@ import socialPublishingRouter from './socialPublishing.js';
 import socialConnectionsRouter from './socialConnections.js';
 import {draftTemplates,renderDraft} from './templateDocuments.js';
 import {batchItems} from './completionRules.js';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {captureSortExpression,parseLeadPage,cursorClause,mergeLeadPages,escapeSearch,searchFields,dashboardPipeline,dashboardTotals} from './cpuReadRules.js';
 import bcrypt from 'bcryptjs';
 import EnterpriseRecord from '../models/EnterpriseRecord.js';
 import Lead from '../models/Lead.js';
@@ -25,7 +26,7 @@ import User from '../models/User.js';
 import {requireAuth,requirePassiveAuth} from '../middleware/session.js';
 import {runInTransaction} from '../services/tx.js';
 import {OikConfig,OikSession,OikAudit,OikNotice,OikRecoveryRate,audit} from './models.js';
-import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,arrearsBand,accountRoleFor,isSuperAdmin,accountRolesFor,operationalRoles,hasAnyRole,parseAssignedRoles} from './policy.js';
+import {ROLES,MODULES,effective,ceiling,roleFor,enabled,DAY,accountRoleFor,isSuperAdmin,accountRolesFor,operationalRoles,hasAnyRole,parseAssignedRoles} from './policy.js';
 import {FIELDS,ACTIONS} from './fields.js';
 import {role,allowed,permissions,scoped,serialize,load,internal,fail,hardRole,idValid,kindOf,bankAccounts,grants,permittedRole} from './access.js';
 import {leadConsentPlan,hasConsentFields,ASSIGNABLE_MODULES,eligibleAssignee,isInternalTelesales,telesalesAvailability} from './leadConsentRules.js';
@@ -52,7 +53,7 @@ import {oversightRole,staffIds,staffNames,staffName,attribution,activityModules,
 
 const router=Router();
 router.use((req,res,next)=>enabled()?next():res.status(404).json({error:'OiK controlled mode is not enabled'}));
-router.use((req,res,next)=>req.method==='GET'&&['/lead-followup-alerts','/lead-followup-management'].includes(req.path)?requirePassiveAuth(req,res,next):requireAuth(req,res,next));
+router.use((req,res,next)=>req.method==='GET'&&(['/lead-followup-alerts','/lead-followup-management'].includes(req.path)||req.path==='/lead-page'&&req.query.passive==='1')?requirePassiveAuth(req,res,next):requireAuth(req,res,next));
 router.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 router.use('/email-marketing',emailMarketingRouter);
 router.use('/lead-automation',leadAutomationRouter);
@@ -125,6 +126,48 @@ router.get('/meta',async(req,res)=>{
 router.get('/draft-templates/:module/:id',async(req,res)=>res.json({templates:await draftTemplates(req,req.params.module,req.params.id)}));
 router.get('/draft-templates/:module/:id/:templateId/pdf',async(req,res)=>{
  const pdf=await renderDraft(req,req.params.templateId,req.params.module,req.params.id);sendAttachment(res,pdf,pdf.bytes);
+});
+// Cursor pagination is independent of exports and the legacy record API.
+router.get('/lead-page',async(req,res)=>{
+ let options;try{options=parseLeadPage(req.query);}catch(e){fail(422,e.message);}
+ const {limit,q,cursor}=options,scope=await scoped(req,'lead');
+ const parts=[scope];
+ if(q){
+  const regex=new RegExp(escapeSearch(q),'i'),clauses=searchFields(role(req)==='agent').filter(k=>!['submission_time','created_at'].includes(k)).map(k=>({[k]:regex}));
+  if(idValid(q))clauses.push({_id:q});
+  if(/^\d{4}-\d{2}-\d{2}$/.test(q)&&Number.isFinite(Date.parse(q))){
+   const from=new Date(q+'T00:00:00.000Z'),to=new Date(+from+DAY);
+   clauses.push({created_at:{$gte:from,$lt:to}});
+   if(role(req)!=='agent')clauses.push({submission_time:{$gte:from,$lt:to}});
+  }
+  if(role(req)!=='agent'){
+   if(Number.isFinite(Number(q)))clauses.push({value:Number(q)});
+   clauses.push({source:'website',$or:[{message:regex},{'answers.property_title':regex},{'custom_fields.property_title':regex},{'answers.property_id':regex},{'custom_fields.property_id':regex},{platform_lead_id:regex}]});
+   if(operationalRoles(req.user).some(oversightRole)){
+    const staff=await User.find({name:regex}).select('_id').limit(500).lean();
+    if(staff.length)clauses.push({owner:{$in:staff.map(u=>u._id)}});
+   }
+   const connectors=await Connector.find({provider:'meta','pages.forms.formName':regex}).select('pages.pageId pages.forms.formId pages.forms.formName').lean();
+   for(const c of connectors)for(const p of c.pages||[])for(const f of p.forms||[])if(regex.test(f.formName||''))clauses.push({platform:{$in:['facebook','instagram']},page_id:p.pageId,form_id:f.formId});
+  }
+  parts.push({$or:clauses});
+ }
+ const base={$and:parts};
+ const legacyPipeline=[{$match:Lead.find({$and:[base,{capture_sort_at:null}]}).cast(Lead)},{$set:{__captureSort:captureSortExpression}}];
+ if(cursor)legacyPipeline.push({$match:{$or:[{__captureSort:{$lt:cursor.date}},{__captureSort:cursor.date,_id:{$lt:new Lead.base.Types.ObjectId(cursor.id)}}]}});
+ legacyPipeline.push({$sort:{__captureSort:-1,_id:-1}},{$limit:limit+1},{$project:{raw_payload:0,touch_history:0}});
+ const legacy=await Lead.aggregate(legacyPipeline).allowDiskUse(true);
+ const indexed=await Lead.find({$and:[base,{capture_sort_at:{$type:'date'}},cursorClause('capture_sort_at',cursor)]}).sort({capture_sort_at:-1,_id:-1}).limit(limit+1).select('-touch_history').lean();
+ const {page,nextCursor}=mergeLeadPages(indexed,legacy,limit);
+ const records=page.map(doc=>serialize(req,'lead',doc));
+ await addHistoricalFormNames(req,'lead',page,records);
+ await addStaffAttribution(req,'lead',page,records);
+ const payload={records,nextCursor};
+ // Always authorize and re-evaluate the page before issuing 304, including role and attribution changes.
+ const etag='"'+createHash('sha256').update(JSON.stringify(payload)).digest('hex')+'"';
+ res.set('ETag',etag);
+ if(req.get('If-None-Match')===etag)return res.status(304).end();
+ res.json(payload);
 });
 router.get('/records/:module',async(req,res)=>res.json({records:await rows(req,req.params.module)}));
 router.get('/record/:module/:id',async(req,res)=>{const m=req.params.module;const doc=await load(req,m,req.params.id);if(role(req)==='agent'&&['estate','property_unit'].includes(m)){const records=await rows(req,m);const found=records.find(x=>x.id===doc.id);if(!found)fail(404,'Record is not public');return res.json({record:found});}const record=serialize(req,m,doc);if(m==='property_unit')Object.assign(record.details,await checkUnitTitle(doc).catch(()=>({titleLocked:true,legalTitleClear:false,titleOverrideActive:false})));await addHistoricalFormNames(req,m,[doc],[record]);await addStaffAttribution(req,m,[doc],[record]);res.json({record});});
@@ -439,12 +482,10 @@ router.get('/dashboard',async(req,res)=>{
  for(const m of ['lead','property_unit','subscription','purchase_receipt','tenancy','ticket','marketing_item','maintenance','inspection']){
   if(p[m].scope==='none')continue;
   const filter=await scoped(req,m),model=m==='lead'?Lead:EnterpriseRecord;
-  const docs=await model.find(filter).select('status amountMinor paidMinor details.slaDueAt details.priority details.firstResponseAt details.renewalDates details.rentDueAt createdAt created_at source').lean();
-  result[m]={count:docs.length,byStatus:docs.reduce((a,d)=>{a[d.status]=(a[d.status]||0)+1;return a;},{}),weekly:docs.filter(d=>new Date(d.createdAt||d.created_at)>new Date(Date.now()-7*DAY)).length};
-  if(m==='purchase_receipt'&&(await grants(req,m)).some(g=>!['field_sales','agent'].includes(g.role)))result[m].confirmedMinor=docs.filter(d=>d.status==='confirmed').reduce((a,d)=>a+(d.amountMinor||0),0);
-  if(m==='property_unit'&&role(req)==='agent'){const visible=await rows(req,m);result[m]={count:visible.length,byStatus:{available:visible.length},weekly:0};}
-  if(m==='ticket')result[m].overdue=docs.filter(d=>!d.details.firstResponseAt&&new Date(d.details.slaDueAt)<new Date()).length;
-  if(m==='tenancy')result[m].arrears=docs.filter(d=>d.details.rentDueAt&&arrearsBand(d.details.rentDueAt,new Date())&&d.paidMinor<d.amountMinor).length;
+  if(m==='property_unit'&&role(req)==='agent'){const visible=await rows(req,m);result[m]={count:visible.length,byStatus:{available:visible.length},weekly:0};continue;}
+  const confirmed=m==='purchase_receipt'&&(await grants(req,m)).some(g=>!['field_sales','agent'].includes(g.role));
+  const metrics=await model.aggregate(dashboardPipeline(model.find(filter).cast(model),m,new Date(),confirmed));
+  result[m]=dashboardTotals(metrics,m,confirmed);
  }
  const audience=[{userId:req.user.id},{roles:{$in:operationalRoles(req.user)}}];if(role(req)==='buyer'&&req.user.clientId)audience.push({clientId:String(req.user.clientId)});const notices=await OikNotice.find({$or:audience,...(role(req)==='hr'?{module:{$in:Object.keys(p).filter(m=>p[m].scope!=='none')}}:{})}).sort({createdAt:-1}).limit(50).select('title message module recordId createdAt').lean();
  res.json({metrics:result,notices});

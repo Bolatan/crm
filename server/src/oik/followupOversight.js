@@ -23,18 +23,23 @@ async function staffNames(ids){
 }
 export async function managementAlerts(req,now=new Date()){
  const roles=await managerRoles(req);
- const alerts=new Map();
+ const alerts=new Map(),queryCache=new Map();
  for(const role of [...roles].sort((a,b)=>supervisorDelay(a)-supervisorDelay(b))){
   const scope=await scoped(req,'lead',null,'read',[role]);
   const deadline=new Date(+now-supervisorDelay(role)*60000).toISOString();
-  const leads=await Lead.find({$and:[scope,scheduleFilter,{owner:{$nin:[null,req.user.id]},'custom_fields.nextActionDate':{$lte:deadline}}]}).select(scheduleFields).sort(sort).limit(100).lean();
-  const names=await staffNames([...new Set(leads.map(l=>String(l.owner)))]);
+  // Roles with identical scopes and escalation delay share a single query. Preserve the
+  // original priority and role-specific dismissal keys.
+  const key=JSON.stringify([scope,deadline]);
+  if(!queryCache.has(key))queryCache.set(key,await Lead.find({$and:[scope,scheduleFilter,{owner:{$nin:[null,req.user.id]},'custom_fields.nextActionDate':{$lte:deadline}}]}).select(scheduleFields).sort(sort).limit(100).lean());
+  const leads=queryCache.get(key);
   for(const lead of leads){
    const alert=escalationAlert(lead,req.user.id,role,now);
-   if(alert&&!alerts.has(alert.leadId))alerts.set(alert.leadId,{...alert,staffName:names.get(String(lead.owner))||'Assigned staff'});
+   if(alert&&!alerts.has(alert.leadId))alerts.set(alert.leadId,{alert,owner:String(lead.owner)});
   }
  }
- return [...alerts.values()].sort((a,b)=>a.dueAt.localeCompare(b.dueAt)).slice(0,100);
+ const selected=[...alerts.values()].sort((a,b)=>a.alert.dueAt.localeCompare(b.alert.dueAt)).slice(0,100);
+ const names=await staffNames([...new Set(selected.map(row=>row.owner))]);
+ return selected.map(({alert,owner})=>({...alert,staffName:names.get(owner)||'Assigned staff'}));
 }
 export async function managementSnapshot(req,now=new Date(),action='read'){
  let roles=await managerRoles(req);
