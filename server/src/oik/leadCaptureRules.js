@@ -50,6 +50,6 @@ export function metaCaptureRepairs(identity,data,leadId){
  const name=actualFormName(data.form_name,identity.formId),submitted=validCaptureDate(data.submission_time);
  const ops=[];
  if(name)ops.push({updateOne:{filter:{...exact,$or:[{form_name:null},{form_name:/^\s*$/},{form_name:identity.formId},{form_name:'Form '+identity.formId}]},update:{$set:{form_name:name}},timestamps:false}});
- if(submitted)ops.push({updateOne:{filter:{...exact,submission_time:{$ne:submitted}},update:{$set:{submission_time:submitted}},timestamps:false}});
+ if(submitted)ops.push({updateOne:{filter:{...exact,submission_time:{$ne:submitted}},update:{$set:{submission_time:submitted,capture_sort_at:submitted}},timestamps:false}});
  return ops;
 }

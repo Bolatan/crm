@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import {BellRing,X} from 'lucide-react';
+import {followupRefreshDelay} from '@/lib/oik-visible-refresh.mjs';
 
 type Alert={key:string;leadId:string;leadName:string;action:string;dueAt:string;minutesUntil:number;management?:boolean;staffName?:string;dateOnly?:boolean};
 const STORAGE_KEY='oik-followup-popup-dismissed-v1';
@@ -14,27 +15,29 @@ export default function LeadFollowupPopups({onOpenLeads}:{onOpenLeads:(id:string
  const [dismissed,setDismissed]=useState<string[]>([]);
  const dismissalRef=useRef<string[]>([]);
  useEffect(()=>{
-  let stopped=false,inFlight=false,controller:AbortController|null=null;
+  let stopped=false,inFlight=false,controller:AbortController|null=null,timer:number|undefined,delay=120000;
+  const active=()=>document.visibilityState==='visible'&&document.hasFocus();
+  const clear=()=>{if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
+  const arm=()=>{clear();if(!stopped&&active())timer=window.setTimeout(()=>void poll(),delay);};
   const syncDismissals=()=>{const saved=readDismissals();dismissalRef.current=Array.from(new Set([...dismissalRef.current,...saved])).slice(-200);setDismissed(dismissalRef.current);};
   syncDismissals();
   const poll=async()=>{
-   if(stopped||inFlight||document.visibilityState!=='visible')return;
+   clear();if(stopped||inFlight||!active())return;
    inFlight=true;controller=new AbortController();
    try{
     // A passive read: never renew the user's security session or trigger email delivery.
     const res=await fetch('/backend/v1/oik/lead-followup-alerts',{credentials:'same-origin',cache:'no-store',signal:controller.signal});
     if(res.status===401||res.status===403){stopped=true;setAlerts([]);return;}
     if(!res.ok)throw Error('Unable to check follow-up reminders');
-    const data=await res.json();if(!stopped)setAlerts(Array.isArray(data.alerts)?data.alerts:[]);
-   }catch{if(!stopped)setAlerts([]);}
-   finally{inFlight=false;controller=null;}
+    const data=await res.json();if(!stopped){const next=Array.isArray(data.alerts)?data.alerts:[];setAlerts(next);delay=followupRefreshDelay(next);}
+   }catch{delay=120000;}
+   finally{inFlight=false;controller=null;arm();}
   };
   void poll();
-  const timer=window.setInterval(()=>void poll(),30000);
-  const onFocus=()=>void poll();
+  const onFocus=()=>{if(active())void poll();else clear();};
   const onStorage=(event:StorageEvent)=>{if(event.key===STORAGE_KEY)syncDismissals();};
-  window.addEventListener('focus',onFocus);document.addEventListener('visibilitychange',onFocus);window.addEventListener('storage',onStorage);
-  return()=>{stopped=true;controller?.abort();window.clearInterval(timer);window.removeEventListener('focus',onFocus);document.removeEventListener('visibilitychange',onFocus);window.removeEventListener('storage',onStorage);};
+  window.addEventListener('focus',onFocus);window.addEventListener('blur',onFocus);document.addEventListener('visibilitychange',onFocus);window.addEventListener('storage',onStorage);
+  return()=>{stopped=true;controller?.abort();clear();window.removeEventListener('focus',onFocus);window.removeEventListener('blur',onFocus);document.removeEventListener('visibilitychange',onFocus);window.removeEventListener('storage',onStorage);};
  },[]);
  function dismiss(key:string){
   const next=Array.from(new Set([...dismissalRef.current,...readDismissals(),key])).slice(-200);

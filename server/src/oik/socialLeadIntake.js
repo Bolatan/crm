@@ -16,6 +16,7 @@ import {runInTransaction} from '../services/tx.js';
 import {audit} from './models.js';
 import {enabled} from './policy.js';
 import {metaCaptureRepairs} from './leadCaptureRules.js';
+import {captureSortExpression} from './cpuReadRules.js';
 import {assignCapturedLeads} from './leadAutomation.js';
 import {leadSyncSince,processLeadBatch} from './realtimeLeadRules.js';
 import {autoFormPage,newMetaForms,discoveryPages,pendingInitialSync} from './metaFormDiscoveryRules.js';
@@ -383,6 +384,13 @@ export async function runSocialLeadSync(now=new Date()){
   try{const fresh=await Connector.findById(c._id),binding=selectedLeadForm(fresh,p.pageId,f.formId,now);if(binding&&needsMetaInterestRecovery(fresh,binding.form)){total.recoveryAttempted++;accumulate(await syncLeadForm(fresh,p.pageId,f.formId,{now,days:90}));}}catch{total.errors++;}
  }
  if(createdIds.length)await assignCapturedLeads(createdIds,{budgetMs:6000});
+ // Bounded maintenance only after ingestion/recovery. Unmigrated rows remain visible.
+ if(Date.now()-start<20000){
+  try{
+   const legacy=await Lead.find({capture_sort_at:null}).sort({_id:1}).limit(500).select('_id').maxTimeMS(2000).lean();
+   if(legacy.length)await Lead.updateMany({_id:{$in:legacy.map(l=>l._id)},capture_sort_at:null},[{$set:{capture_sort_at:captureSortExpression}}],{timestamps:false,maxTimeMS:2000});
+  }catch{total.errors++;}
+ }
  return total;
 }
 
