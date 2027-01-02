@@ -2,6 +2,8 @@
 import {useCallback,useEffect,useState} from 'react';
 import Link from 'next/link';
 import {apiFetch} from '@/lib/api';
+import {useOikVisibleRefresh} from '@/lib/use-oik-visible-refresh';
+import {OIK_REFRESH_MS} from '@/lib/oik-visible-refresh.mjs';
 
 type Provider={provider:string;configured:boolean;callbackValid:boolean;redirectUri:string|null;redirectEnv:string};
 type LeadForm={id:string;name:string;enabled:boolean;autoDiscoveredAt?:string|null;lastSyncedAt?:string|null;lastAttemptAt?:string|null;lastSyncError?:string|null;lastBackfillAt?:string|null;recoveryPending?:boolean;recoveryState?:string;recoveryAttemptCount?:number;recoveryLastError?:string|null;recoveryNextRetryAt?:string|null;recoveryBackfillAttemptAt?:string|null;recoveryBackfillAt?:string|null;recoveryInterestsRestored?:number;recoveryCursorAt?:string|null;recoveryRangeEnd?:string|null};
@@ -23,15 +25,20 @@ async function call(path='',method='GET',body?:unknown){
 export default function SocialConnections(){
  const [data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const [recoveryProgress,setRecoveryProgress]=useState('');
+ const [loadingConnections,setLoadingConnections]=useState(true);
  const [origin,setOrigin]=useState('');
  const [webhookChecks,setWebhookChecks]=useState<Record<string,WebhookCheck>>({});
  const [settings,setSettings]=useState<Record<string,string>>({});
  const [wabaSettings,setWabaSettings]=useState<Record<string,string>>({});
- const refresh=useCallback(async()=>{try{const d:Data=await call();setData(d);setWabaSettings(Object.fromEntries(d.connectors.map(c=>[c.id,c.whatsappBusinessAccountId||''])));setSettings(Object.fromEntries(d.connectors.map(c=>[c.id,c.provider==='meta'?c.phoneNumberId:c.authorUrn])));}catch(e){setError((e as Error).message);}},[]);
+ const refresh=useCallback(async()=>{setLoadingConnections(true);try{const d:Data=await call();setData(d);setWabaSettings(Object.fromEntries(d.connectors.map(c=>[c.id,c.whatsappBusinessAccountId||''])));setSettings(Object.fromEntries(d.connectors.map(c=>[c.id,c.provider==='meta'?c.phoneNumberId:c.authorUrn])));}catch(e){setError((e as Error).message);}finally{setLoadingConnections(false);}},[]);
  useEffect(()=>{setOrigin(window.location.origin);const q=new URLSearchParams(window.location.search);const status=q.get('status');if(status==='connected')setMessage('OAuth account connected. Review the discovered destinations below.');else if(status==='denied')setError('Authorization was cancelled or denied.');else if(status==='failed')setError('OAuth could not verify the account or discover its assets. Check app configuration and authorize again.');if(status)window.history.replaceState(null,'',window.location.pathname);void refresh();},[refresh]);
  // Refresh recovery diagnostics without resetting unsaved account settings.
  const refreshRecovery=useCallback(async()=>{const d:Data=await call();setData(d);},[]);
- useEffect(()=>{if(busy)return;let running=false;const tick=async()=>{if(document.hidden||running)return;running=true;try{await refreshRecovery();}catch{}finally{running=false;}};const timer=window.setInterval(()=>void tick(),60000);const visible=()=>{if(!document.hidden)void tick();};document.addEventListener('visibilitychange',visible);return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};},[busy,refreshRecovery]);
+ const {refreshing,refreshNow}=useOikVisibleRefresh({intervalMs:OIK_REFRESH_MS.social,enabled:!busy&&!loadingConnections&&Boolean(data),initial:false,load:async(manual,isCurrent)=>{
+  if(manual)setError('');
+  try{const d:Data=await call();if(isCurrent())setData(d);}
+  catch(e){if(manual&&isCurrent())setError((e as Error).message);}
+ }});
  const forms=data?.connectors.filter(c=>c.provider==='meta').flatMap(c=>c.pages.filter(p=>p.enabled).flatMap(p=>(p.forms||[]).filter(f=>f.enabled).map(f=>({c,p,f}))))||[];
  const pending=forms.filter(({f})=>f.recoveryPending!==false);
  const eligible=pending.filter(({c,p,f})=>['connected','expiring'].includes(c.status)&&p.hasPageToken&&f.recoveryState!=='running'&&f.recoveryState!=='blocked');
@@ -74,7 +81,7 @@ export default function SocialConnections(){
  const connect=async(provider:string,id?:string)=>{setBusy(true);setError('');setMessage('');try{const d=await call('/'+provider+'/oauth/start','POST',id?{connectorId:id}:{});window.location.assign(d.url);}catch(e){setError((e as Error).message);setBusy(false);}};
  return <main className="min-h-screen bg-slate-50 text-slate-900"><div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-8">
  <div className="flex flex-wrap gap-4 text-sm"><Link href="/oik" className="text-emerald-800 underline">Back to OiK workspace</Link><Link href="/oik/social-publishing" className="text-emerald-800 underline">Social Media Publishing</Link></div>
- <header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Social Connections &amp; OAuth</h1><p className="text-sm text-slate-600">Connect, reconnect and configure approved business accounts. Access tokens stay on the server.</p></div><button className={secondary} disabled={busy} onClick={()=>{setError('');void refresh();}}>Refresh</button></header>
+ <header className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Social Connections &amp; OAuth</h1><p className="text-sm text-slate-600">Connect, reconnect and configure approved business accounts. Access tokens stay on the server.</p><p className="text-xs text-slate-500">Diagnostics refresh every 5 minutes while visible.</p></div><button type="button" className={secondary} disabled={busy||loadingConnections||refreshing} onClick={()=>{if(data)refreshNow();else{setError('');void refresh();}}}>{loadingConnections||refreshing?'Refreshing…':'Refresh now'}</button></header>
  {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}{message&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</p>}
  {!data&&!error&&<p>Loading connections…</p>}
  {data&&forms.length>0&&<section className="rounded-xl border bg-white p-4 sm:p-6 space-y-3">
