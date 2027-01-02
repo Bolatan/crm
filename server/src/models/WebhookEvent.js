@@ -28,6 +28,8 @@ const webhookEventSchema = new Schema(
     lastAttemptAt: { type: Date, default: null },
     deadLetter: { type: Boolean, default: false },
     awaitingFormDiscovery:{type:Boolean,default:false},
+    processingToken:{type:String,default:null,select:false},
+    processingUntil:{type:Date,default:null},
     alertedAt: { type: Date, default: null },
     logs: { type: [attemptLogSchema], default: [] },
     leadId: { type: Schema.Types.ObjectId, ref: 'Lead' },

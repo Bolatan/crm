@@ -27,8 +27,8 @@ test('new forms use 72-hour first incremental sync and are prioritized without c
  assert.equal(pendingInitialSync({...f,lastSyncedAt:now}),false);
 });
 test('daily discovery rotates least recently scanned Pages and excludes opt-outs',()=>{
- const c=connector(page({lastFormDiscoveryAt:now}));c.pages.push(page({pageId:'second'}),page({pageId:'paused',autoImportNewLeadForms:false}));
- assert.deepEqual(discoveryPages([c],now).map(({p})=>p.pageId),['second','123']);
+ const c=connector(page({lastFormDiscoveryAt:now}));c.pages.push(page({pageId:'second'}),page({pageId:'stale',lastFormDiscoveryAt:new Date(+now-21*3600000)}),page({pageId:'paused',autoImportNewLeadForms:false}));
+ assert.deepEqual(discoveryPages([c],now).map(({p})=>p.pageId),['second','stale']);
 });
 test('manual discovery and OAuth reconnect preserve opt-outs, mapping and disabled form tombstones',()=>{
  const p=page({autoImportNewLeadForms:false});const fresh=page({forms:[{formId:'old'},{formId:'new'},{formId:'archived',status:'ARCHIVED'}]});
