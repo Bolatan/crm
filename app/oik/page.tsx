@@ -380,7 +380,7 @@ function Dashboard({meta}:{meta:Meta}){
  const [data,setData]=useState<Record<string,any>>({});const [notices,setNotices]=useState<any[]>([]);const [err,setErr]=useState('');useEffect(()=>{
   let active=true,inFlight=false;
   const refresh=async()=>{if(!active||inFlight||document.hidden)return;inFlight=true;try{const d=await call('/dashboard');if(active){setData(d.metrics);setNotices(d.notices||[]);setErr('');}}catch(e){if(active)setErr((e as Error).message);}finally{inFlight=false;}};
-  void refresh();const timer=window.setInterval(()=>void refresh(),30000);
+  void refresh();const timer=window.setInterval(()=>void refresh(),60000);
   const visible=()=>{if(!document.hidden)void refresh();};document.addEventListener('visibilitychange',visible);
   return()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
  },[]);
@@ -422,7 +422,7 @@ export default function OikWorkspace(){
    if(requestedLead&&!rows.some(r=>r.id===requestedLead)){const single=await call('/record/lead/'+requestedLead);rows=[single.record,...rows];}
    if(active)setRecords(rows);
   }catch{/* preserve existing list on a transient background refresh failure */}finally{inFlight=false;}};
-  const timer=window.setInterval(()=>void poll(),20000);
+  const timer=window.setInterval(()=>void poll(),30000);
   const visible=()=>{if(!document.hidden)void poll();};document.addEventListener('visibilitychange',visible);
   return()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
  },[module,meta,busy,form,assignment,conversion,bulkBusy,passwordForm,requestedLead]);

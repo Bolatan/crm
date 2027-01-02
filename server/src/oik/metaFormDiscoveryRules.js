@@ -1,3 +1,4 @@
+import {pageDiscoveryDue,providerCreatedAt} from './leadCpuRules.js';
 import {usableConnection,providerId} from './socialLeadRules.js';
 // Enabled, authorized Meta Pages opt in by default; an explicit opt-out wins.
 // Existing disabled forms are never re-enabled by automatic discovery.
@@ -9,11 +10,11 @@ export function newMetaForms(connector,pageId,forms,now=new Date()){
  const page=autoFormPage(connector,pageId,now);
  if(!page)return [];
  const known=new Set((page.forms||[]).map(f=>String(f.formId)));
- const additions=[];for(const f of forms||[]){if(!f||!providerId(f.formId)||known.has(f.formId)||f.status&&f.status!=='ACTIVE')continue;known.add(f.formId);additions.push({...f,enabled:true,autoDiscoveredAt:now,initialSyncFrom:new Date(+now-72*3600000)});}return additions;
+ const additions=[];for(const f of forms||[]){if(!f||!providerId(f.formId)||known.has(f.formId)||f.status&&f.status!=='ACTIVE')continue;known.add(f.formId);additions.push({...f,enabled:true,autoDiscoveredAt:now,providerCreatedAt:providerCreatedAt(f.providerCreatedAt,now),initialSyncFrom:new Date(+now-72*3600000)});}return additions;
 }
 export const pendingInitialSync=f=>Boolean(f?.autoDiscoveredAt&&!f.lastSyncedAt);
 export function discoveryPages(connectors,now=new Date()){
- return connectors.flatMap(c=>(c.pages||[]).filter(p=>autoFormPage(c,p.pageId,now)).map(p=>({c,p}))).sort((a,b)=>+new Date(a.p.lastFormDiscoveryAt||0)-+new Date(b.p.lastFormDiscoveryAt||0));
+ return connectors.flatMap(c=>(c.pages||[]).filter(p=>autoFormPage(c,p.pageId,now)&&pageDiscoveryDue(p,now)).map(p=>({c,p}))).sort((a,b)=>+new Date(a.p.lastFormDiscoveryAt||0)-+new Date(b.p.lastFormDiscoveryAt||0));
 }
 const fieldNames=fields=>Array.isArray(fields)?fields.map(f=>typeof f==='string'?f:f?.name).filter(x=>typeof x==='string'):[];
 export const confirmedSubscribe=body=>body?.success===true||body?.success==='true';

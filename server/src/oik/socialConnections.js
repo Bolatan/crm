@@ -100,7 +100,7 @@ router.post('/:id/lead-sync',async(req,res)=>{
  if(today&&(days||recoveryOnly))fail(422,'Today recovery cannot be combined with historical backfill');
  const binding=selectedLeadForm(c,pageId,formId);if(!binding)fail(422,'Select an enabled discovered form on an active connection');
  if(recoveryOnly&&(days!==90||!needsMetaInterestRecovery(c,binding.form)))return res.json({skipped:true});
- let result;try{result=await syncLeadForm(c,pageId,formId,{days,today});}catch(error){fail(502,c.provider==='meta'?recoveryFailureReason(error):'Provider lead retrieval failed; verify account permissions');}
+ let result;try{result=await syncLeadForm(c,pageId,formId,{days,today,manual:true});}catch(error){fail(502,c.provider==='meta'?recoveryFailureReason(error):'Provider lead retrieval failed; verify account permissions');}
  await audit(req,'social_lead_sync','social_connections',c.id,{after:{pageId,formId,days,today,...result}});res.json(result);
 });
 router.post('/:id/lead-retry',async(req,res)=>{
@@ -110,7 +110,7 @@ router.post('/:id/lead-retry',async(req,res)=>{
 export async function getSocialChannelSettings(session=null){const config=await OikConfig.findOne({key:'social-channel-settings'}).session(session).lean();return channelSettings(config?.value);}
 router.get('/',async(req,res)=>{
  const rows=await Connector.find({provider:{$in:PROVIDERS}}).sort({updatedAt:-1});
- const now=new Date(),retryable={$and:[{$ne:['$awaitingFormDiscovery',true]},{$ne:['$deadLetter',true]},{$lt:[{$ifNull:['$attempts',0]},6]}]},due={$and:[retryable,{$or:[{$eq:[{$ifNull:['$nextRetryAt',null]},null]},{$lte:['$nextRetryAt',now]}]}]};
+ const now=new Date(),retryable={$and:[{$ne:['$awaitingFormDiscovery',true]},{$ne:['$deadLetter',true]},{$lt:[{$ifNull:['$attempts',0]},6]}]},due={$and:[retryable,{$or:[{$eq:[{$ifNull:['$nextRetryAt',null]},null]},{$lte:['$nextRetryAt',now]}]},{$or:[{$eq:[{$ifNull:['$processingUntil',null]},null]},{$lte:['$processingUntil',now]}]}]};
  const queue=await WebhookEvent.aggregate([{$match:{connectorId:{$in:rows.map(c=>c._id)},externalId:/^oik:/,status:{$in:['received','failed']}}},{$group:{_id:'$connectorId',pending:{$sum:{$cond:[retryable,1,0]}},due:{$sum:{$cond:[due,1,0]}},held:{$sum:{$cond:[{$eq:['$awaitingFormDiscovery',true]},1,0]}},failed:{$sum:{$cond:[{$eq:['$status','failed']},1,0]}},deadLetter:{$sum:{$cond:[{$or:[{$eq:['$deadLetter',true]},{$gte:[{$ifNull:['$attempts',0]},6]}]},1,0]}},nextRetryAt:{$min:{$cond:[{$and:[retryable,{$gt:['$nextRetryAt',now]}]},'$nextRetryAt',null]}}}}]);
  const queueByConnector=new Map(queue.map(q=>[String(q._id),{pending:q.pending,due:q.due,held:q.held,failed:q.failed,deadLetter:q.deadLetter,nextRetryAt:q.nextRetryAt}]));
  res.json({channels:await getSocialChannelSettings(),connectors:rows.map(c=>({...publicConnector(c),leadQueue:queueByConnector.get(String(c._id))||{pending:0,due:0,held:0,failed:0,deadLetter:0,nextRetryAt:null}})),providers:PROVIDERS.map(provider=>({

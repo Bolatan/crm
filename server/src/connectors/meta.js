@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {metaTimeFilters,narrowMetaFieldError,providerCreatedAt} from '../oik/leadCpuRules.js';
 import {metaWebhookEvents} from '../oik/realtimeLeadRules.js';
 import {confirmedSubscribe,appWebhookDiagnostic,pageWebhookDiagnostic} from '../oik/metaFormDiscoveryRules.js';
 import { BaseConnector, BACKFILL_MAX_DAYS } from './base.js';
@@ -5,8 +7,12 @@ import { applyFieldMapping, safeKey } from '../services/mapping.js';
 import { decryptSecret, verifyHmacSignature } from '../services/crypto.js';
 
 const FULL_FIELDS =
-  'created_time,id,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,field_data,platform,is_organic';
+  'created_time,id,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,field_data,platform';
 const BASIC_FIELDS = 'created_time,id,ad_id,form_id,field_data';
+// Short-lived capability cache only; no raw lead data or access token is cached.
+const basicLeadMode=new Map();
+function leadFieldKey(token,fields){return createHash('sha256').update(token+'|'+graphVersion()+'|'+fields).digest('hex');}
+function rememberBasic(key){if(basicLeadMode.size>=256)basicLeadMode.delete(basicLeadMode.keys().next().value);basicLeadMode.set(key,Date.now()+30*60000);}
 
 function graphVersion() {
   return process.env.META_GRAPH_VERSION || 'v25.0';
@@ -129,6 +135,7 @@ export class MetaConnector extends BaseConnector {
         formId: String(f.id),
         formName: f.name || `Form ${f.id}`,
         status: f.status || 'ACTIVE',
+        providerCreatedAt:providerCreatedAt(f.created_time),
         placement: hasIg ? 'both' : 'facebook',
         enabled: true,
         questions: (f.questions ?? []).map((q) => ({
@@ -173,13 +180,13 @@ export class MetaConnector extends BaseConnector {
     const token=decryptSecret(page.pageAccessToken);if(!token)throw Error('No access token');
     const forms=[];let after=null;
     for(let i=0;i<4&&Date.now()<deadline;i++){
-      const response=await graphFetch(`${encodeURIComponent(page.pageId)}/leadgen_forms`,{fields:'id,name,status,questions',limit:100,...(after?{after}:{})},{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(Math.max(1,Math.min(4000,deadline-Date.now())))});
+      const response=await graphFetch(`${encodeURIComponent(page.pageId)}/leadgen_forms`,{fields:'id,name,status,questions,created_time',limit:100,...(after?{after}:{})},{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(Math.max(1,Math.min(4000,deadline-Date.now())))});
       if(!response.ok){const e=Error('Graph API '+response.status+': request failed');e.providerCode=Number((await response.json().catch(()=>({})))?.error?.code);throw e;}
       const body=await response.json();if(!Array.isArray(body.data))throw Error('Meta lead response incomplete');
       for(const raw of body.data){
        if(!raw?.id)continue;
        const id=String(raw.id);if(formId&&id!==formId)continue;
-       forms.push({formId:id,formName:String(raw.name||'Form '+id).slice(0,200),status:raw.status||'ACTIVE',placement:page.instagramAccountId?'both':'facebook',questions:(Array.isArray(raw.questions)?raw.questions:[]).filter(q=>q&&(q.key||q.type||q.label)).map(q=>({key:safeKey(q.key||q.type||q.label),label:q.label||q.key||q.type||'',type:q.type||'CUSTOM'}))});
+       forms.push({formId:id,formName:String(raw.name||'Form '+id).slice(0,200),status:raw.status||'ACTIVE',providerCreatedAt:providerCreatedAt(raw.created_time),placement:page.instagramAccountId?'both':'facebook',questions:(Array.isArray(raw.questions)?raw.questions:[]).filter(q=>q&&(q.key||q.type||q.label)).map(q=>({key:safeKey(q.key||q.type||q.label),label:q.label||q.key||q.type||'',type:q.type||'CUSTOM'}))});
        if(formId)return {forms,complete:true};
       }
       if(!body.paging?.next)return {forms,complete:true};
@@ -218,15 +225,15 @@ export class MetaConnector extends BaseConnector {
     if (!token) throw new Error('META_PAGE_ACCESS_TOKEN or connected Meta OAuth token must be set');
 
     const fields = process.env.META_LEAD_FIELDS || FULL_FIELDS;
-    let res = await graphFetch(externalId, { fields, access_token: token });
-    if (res.status === 400) {
-      res = await graphFetch(externalId, { fields: BASIC_FIELDS, access_token: token });
+    const key=leadFieldKey(token,fields),basic=(basicLeadMode.get(key)||0)>Date.now();
+    let res=await graphFetch(externalId,{fields:basic?BASIC_FIELDS:fields},{headers:{Authorization:'Bearer '+token}});
+    let body=await res.json().catch(()=>({}));
+    if(!basic&&fields!==BASIC_FIELDS&&narrowMetaFieldError(res.status,body)){
+      res=await graphFetch(externalId,{fields:BASIC_FIELDS},{headers:{Authorization:'Bearer '+token}});
+      body=await res.json().catch(()=>({}));if(res.ok)rememberBasic(key);
     }
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      const error=new Error(`Graph API ${res.status}: request failed`);error.providerCode=Number(body?.error?.code);throw error;
-    }
-    return res.json();
+    if(!res.ok){const error=new Error(`Graph API ${res.status}: request failed`);error.providerCode=Number(body?.error?.code);throw error;}
+    return body;
   }
 
   extractAnswers(raw) {
@@ -296,28 +303,27 @@ export class MetaConnector extends BaseConnector {
     };
   }
 
-  async pollLeads({ connector, page, form, since, strictComplete=false }) {
+  async pollLeads({ connector, page, form, since, until=null, strictComplete=false, deadline=null }) {
     const token = decryptSecret(page?.pageAccessToken || connector.accessToken) || process.env.META_PAGE_ACCESS_TOKEN;
     if (!token) throw new Error('No access token available to poll Meta form');
 
-    const sinceEpoch = since ? Math.floor(new Date(since).getTime() / 1000) : null;
     const params = {
       fields: FULL_FIELDS,
       limit: 100,
       access_token: token,
     };
-    if (sinceEpoch) {
-      params.filtering = JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: sinceEpoch - 1 }]);
-    }
+    const filters=metaTimeFilters(since,until);if(filters.length)params.filtering=JSON.stringify(filters);
 
     const collected = [];
     let nextUrl = null;
     let pagesVisited = 0;
 
     do {
-      const res = nextUrl
-        ? await fetch(nextUrl, { signal: AbortSignal.timeout(10_000) })
-        : await graphFetch(`${encodeURIComponent(form.formId)}/leads`, params);
+      if(deadline&&Date.now()>=deadline)throw Error('Meta pagination limit reached within execution budget');
+      const signal=AbortSignal.timeout(deadline?Math.max(1,Math.min(10000,deadline-Date.now())):10000);
+      // Follow only Meta HTTPS pagination links, never a different origin.
+      if(nextUrl&&new URL(nextUrl).origin!=='https://graph.facebook.com')throw Error('Meta lead response incomplete');
+      const res = nextUrl ? await fetch(nextUrl,{signal}) : await graphFetch(`${encodeURIComponent(form.formId)}/leads`,params,{signal});
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const error=new Error(`Graph poll ${res.status}: request failed`);
@@ -340,7 +346,7 @@ export class MetaConnector extends BaseConnector {
       }
       nextUrl = body?.paging?.next ?? null;
       pagesVisited += 1;
-    } while (nextUrl && pagesVisited < 25);
+    } while (nextUrl && pagesVisited < (deadline?10:25));
     if(nextUrl&&strictComplete)throw new Error('Meta lead pagination limit reached; narrow the sync window');
 
     return collected;

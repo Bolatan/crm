@@ -39,7 +39,7 @@ export function recoveryStatus(connector,page,form,now=new Date()){
  const eligible=Boolean(selectedLeadForm(connector,String(page.pageId),String(form.formId),now));
  const attempt=form.recoveryBackfillAttemptAt?new Date(form.recoveryBackfillAttemptAt):null;
  const running=pending&&form.recoveryAttemptState==='running'&&attempt&&+now-+attempt<120000;
- const state=!page.enabled||!form.enabled?'disabled':!pending?'complete':!eligible?'blocked':running?'running':attempt?'retry':'pending';
+ const state=!page.enabled||!form.enabled?'disabled':!pending?'complete':!eligible?'blocked':running?'running':form.recoveryAttemptState==='pending'?'pending':attempt?'retry':'pending';
  // Checked against vercel.json: production poll is daily at 00:00 UTC (01:00 WAT).
  const next=new Date(now);next.setUTCHours(0,0,0,0);next.setUTCDate(next.getUTCDate()+1);
  return {recoveryPending:pending,recoveryState:state,recoveryAttemptCount:form.recoveryAttemptCount||0,
@@ -47,7 +47,7 @@ export function recoveryStatus(connector,page,form,now=new Date()){
   recoveryNextRetryAt:eligible&&pending?next:null};
 }
 export function dueLeadForms(connectors,now){
- return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>Number(Boolean(b.f.autoDiscoveredAt&&!b.f.lastSyncedAt))-Number(Boolean(a.f.autoDiscoveredAt&&!a.f.lastSyncedAt))||(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
+ return connectors.filter(c=>usableConnection(c,now)).flatMap(c=>c.pages.flatMap(p=>p.forms.filter(f=>selectedLeadForm(c,p.pageId,f.formId,now)&&(!f.syncLeaseUntil||+new Date(f.syncLeaseUntil)<=+now)&&(!f.lastAttemptAt||+now-+new Date(f.lastAttemptAt)>=c.pollIntervalMinutes*60000)).map(f=>({c,p,f})))).sort((a,b)=>Number(Boolean(b.f.autoDiscoveredAt&&!b.f.lastSyncedAt))-Number(Boolean(a.f.autoDiscoveredAt&&!a.f.lastSyncedAt))||(+new Date(a.f.lastAttemptAt||0))-(+new Date(b.f.lastAttemptAt||0)));
 }
 const txt=(v,max=500)=>typeof v==='string'?v.trim().slice(0,max):v==null?null:String(v).slice(0,max);
 function safeFields(value){
